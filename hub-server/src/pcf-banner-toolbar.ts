@@ -29,8 +29,13 @@ const TOOLBAR = `<script id="pahub-banner-toolbar">
     exportItem.innerHTML = (exportBtn.querySelector('svg')?.outerHTML || '') + '<span>Export to Builder</span>';
     exportItem.setAttribute('role', 'menuitem');
     exportItem.addEventListener('click', () => { close(); exportBtn.click(); });
+    const waitItem = document.createElement('button');
+    waitItem.type = 'button'; waitItem.id = 'pahub-io-export-wait'; waitItem.setAttribute('role', 'menuitem');
+    waitItem.innerHTML = (exportBtn.querySelector('svg')?.outerHTML || '') + '<span>Export and set Waiting Reply</span>';
+    waitItem.title = 'Export to Builder and move this drawing from Reviewing to Waiting Reply';
+    waitItem.addEventListener('click', () => { close(); if (typeof window.hubExportMark === 'function') window.hubExportMark(); });
     importBtn.setAttribute('role', 'menuitem');
-    panel.append(exportItem, importBtn);
+    panel.append(exportItem, waitItem, importBtn);
     group.append(exportBtn, trigger, panel);
     function items() { return [...panel.querySelectorAll('button')].filter(b => !b.disabled); }
     function open(focusFirst) {

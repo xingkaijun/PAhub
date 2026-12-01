@@ -161,6 +161,12 @@ PAPC 图纸行与托管 PCF 均有 **Export to Builder**。托管 PCF 提供 **I
 | POST /imports，step=preview | 上传 HTML 字符串，返回清单与签名 previewToken |
 | POST /imports，step=apply | 携 token、同一 HTML、UUID batchId、冲突 choices 确认 |
 
+项目级只读接口（/api/pcf/:projectId/exports/…）：`GET batches` 返回 Send All 压缩包记录（batchId、文件名、时间、含 PCF/跳过数量和完整 drawingIds，权限 builder.export），用同一 batchId 和 drawingIds 再 POST `exports/batch` 即可重新生成同名压缩包，不新增记录；`GET pending` 返回状态为 Waiting Reply 的图纸及其最新未导回的导出时间和已等天数（权限 view；没有导出记录时 exportedAt 为 null）。
+
+`POST exports` 可带 `markWaitingReply: true`（仅 builder 模式）：导出成功后，只有 PAPC 状态为 Reviewing 的图纸转为 Waiting Reply（写 STATUS 审计，来源 Builder export，并清空该图 tracker 勾选）；其它状态原样保留，返回 `drawingStatus` 说明结果。默认不带该参数时导出不改状态。
+
+导入预览返回 `unanswered`：导出轮次（及可写的历史轮次）中仍为 open、且 Builder 返回文件与服务器都没有回复的意见。应用导入时，对每个有新回复的轮次，若 roundRegister 的 replyDate 为空，则在同一批 ops 中写入当天日期（项目时区）；已有日期不覆盖。
+
 鉴权沿用 Bearer / 限图 X-PCF-Token；写操作与在线 ops 共用每图 serial。上传 HTML 只抽取唯一 pcf-data JSON，不执行来信中的脚本。documentId、exportId 必须与本图、导出记录相符，mode 必须为 builder，否则拒绝。作废拒绝；已导入会提示，需 overwrite=true，仍正常三方合并。
 
 ### 基线文件、保留和剥离

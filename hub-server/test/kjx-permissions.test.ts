@@ -161,6 +161,8 @@ const ROUTE_EXAMPLES: readonly RouteExample[] = [
   ['GET','/api/pcf/proj-test-001/index','view','viewer'],
   ['GET','/api/pcf/proj-test-001/presence','view','viewer'],
   ['POST','/api/pcf/proj-test-001/exports/batch','builder.export','manager'],
+  ['GET','/api/pcf/proj-test-001/exports/batches','builder.export','manager'],
+  ['GET','/api/pcf/proj-test-001/exports/pending','view','viewer'],
   ['GET','/pcf/proj-test-001/dwg-001','view','viewer'],
   ['HEAD','/pcf/proj-test-001/dwg-001','view','viewer'],
   ['GET','/pcf/proj-test-001/dwg-001/images/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','view','viewer'],

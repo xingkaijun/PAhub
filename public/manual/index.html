@@ -510,7 +510,8 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <h3>船东：导出给船厂</h3>
 <ul>
 <li><b>批量：</b>Tracker 的 Send All（管理员），改状态并下载压缩包。</li>
-<li><b>单张：</b>在线 PCF 的 EXPORT ▾ → Export to Builder，下载一个 HTML。单张导出不会改主表状态，要转 Waiting Reply 请管理员在主表改。</li>
+<li><b>单张：</b>在线 PCF 的 EXPORT ▾ → Export to Builder，下载一个 HTML。Export to Builder 只导出，不改主表状态。要同时转 Waiting Reply，用同一菜单里的 Export and set Waiting Reply（确认后执行）：只有处于 Reviewing 的图纸会改，并清空审图人勾选；其它状态保持原样。</li>
+<li><b>跟进：</b>Tracker 右上角的 Shipyard：Waiting for reply 列出正在等船厂回复的图纸和已等天数（7 天起黄色，14 天起红色）；Send All history 可重新下载以前的压缩包。</li>
 <li><b>发送：</b>把文件作为邮件附件发给船厂，文件是自包含的，图片都在里面。</li>
 </ul>
 <figure class="shot"><img src="/manual/img/builder-1.jpg" loading="lazy" decoding="async" alt="EXPORT 下拉菜单"><figcaption>EXPORT 下拉：Export to Builder 和 Import Builder Reply</figcaption></figure>

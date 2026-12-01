@@ -43,6 +43,8 @@ export const PCF_POLICIES: RoutePolicy[] = [
   { method: 'GET', pattern: /^\/api\/pcf\/[^/]+\/[^/]+\/initiators$/, capability: 'pcf.comment.edit_any', sample: '/api/pcf/P/D/initiators' },
   { method: 'GET', pattern: /^\/api\/pcf\/[^/]+\/(index|presence)$/, capability: 'view', sample: '/api/pcf/P/index' },
   { method: 'POST', pattern: /^\/api\/pcf\/[^/]+\/exports\/batch$/, capability: 'builder.export', sample: '/api/pcf/P/exports/batch' },
+  { method: 'GET', pattern: /^\/api\/pcf\/[^/]+\/exports\/batches$/, capability: 'builder.export', sample: '/api/pcf/P/exports/batches' },
+  { method: 'GET', pattern: /^\/api\/pcf\/[^/]+\/exports\/pending$/, capability: 'view', sample: '/api/pcf/P/exports/pending' },
   ...['GET', 'HEAD'].flatMap(method => [
     { method, pattern: /^\/pcf\/[^/]+\/[^/]+$/, capability: 'view' as const, sample: '/pcf/P/D' },
     { method, pattern: /^\/pcf\/[^/]+\/[^/]+\/images\/[a-f0-9]{64}$/, capability: 'view' as const, sample: '/pcf/P/D/images/' + 'a'.repeat(64) },

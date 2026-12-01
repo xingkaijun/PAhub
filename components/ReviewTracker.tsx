@@ -9,6 +9,7 @@ import { differenceInCalendarDays, format, isAfter } from 'date-fns';
 import type { Drawing } from '../types';
 import { AdminLoginDialog } from './AdminLoginDialog';
 import { buildReviewTrackerCsv } from '../lib/tracker-csv';
+import { ShipyardPanel } from './ShipyardPanel';
 
 const ADMIN_REQUIRED = 'Administrator permission required';
 
@@ -493,6 +494,7 @@ export const ReviewTracker: React.FC = () => {
                     </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
+                    {activeProjectId && <ShipyardPanel projectId={activeProjectId} canDownload={session?.mode === 'kjx' ? can('builder.export') : isEditMode} buttonClassName={`${softActionClass} bg-white/80 text-teal-700 border-white/80 hover:bg-white hover:border-teal-200 hover:text-teal-800`} />}
                     {lastSendBatch?.projectId === activeProjectId && (
                         <button
                             onClick={retryBatchDownload}

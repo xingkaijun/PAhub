@@ -92,7 +92,10 @@ test('later Builder exports permit unanswered historical replies, preserve compl
     const rejected = exchange.preview(p, d, { html: replaceData(savedHTML, forged) }); assert.equal(rejected.ownerTampered, true);
     assert.equal([...rejected.automatic,...rejected.conflicts].some((x:any)=>x.roundId==='done-r1'), false);
     const body = { step: 'apply', html: savedHTML, previewToken: preview.previewToken, batchId: randomUUID(), choices: {} };
-    const applied = exchange.apply(p, d, body, actor); assert.equal(applied.result.applied.length, 3);
+    // 3 Builder replies (rounds 2 and 3) plus one registered Builder reply date for each of those 2 rounds.
+    const applied = exchange.apply(p, d, body, actor); assert.equal(applied.result.applied.length, 5);
+    const registered = storage.load(p, d).data.roundRegister;
+    for (const round of [2, 3]) assert.match(registered.find((x: any) => x.round === round)?.replyDate ?? '', /^\d{4}-\d{2}-\d{2}$/);
     const live = storage.load(p, d).data; assert.equal(live.comments[0].rounds[0].reply.text, 'Late reply pending-r1');
     assert.equal(live.comments.find((c:any)=>c.id==='done').rounds[0].reply.text, 'Completed reply'); assert.deepEqual(errors, []);
     assert.equal(exchange.apply(p, d, body, actor).replayed, true);

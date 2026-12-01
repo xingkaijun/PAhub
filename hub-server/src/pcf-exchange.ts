@@ -9,6 +9,7 @@ import { cleanContent, entity, applyOps, fail, safeId, cleanupLegacyImport, init
 import { validateJSON } from './pcf-schema.ts';
 import { completeData, completeExport, mergeComplete, restoreServerClocks } from './pcf-complete-merge.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
+import { PROJECT_TIME_ZONE } from '../../lib/deadline.ts';
 
 function canonical(v: any): string {
   return JSON.stringify(v, (_k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x);
@@ -43,6 +44,9 @@ function hasReplyContent(r: any): boolean {
     .replace(/[\s​-‍﻿]/g, '');
   return Boolean(text || htmlText || r.reply.images.length);
 }
+// A malformed returned reply must not abort a preview; treat it as unanswered.
+function replied(r: any): boolean { try { return hasReplyContent(r); } catch { return false; } }
+const todayInProject = () => new Intl.DateTimeFormat('en-CA', { timeZone: PROJECT_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 function unansweredPastRounds(data: PcfData, round: number): string[] {
   return data.comments.filter((c: any) => c.status === 'open').flatMap((c: any) =>
     c.rounds.filter((r: any) => r.number < round && !hasReplyContent(r)).map((r: any) => r.id));
@@ -65,6 +69,7 @@ function ignoredDiff(base: any, returned: any, prefix = ''): string[] {
   if (!base || !returned || typeof base !== 'object' || typeof returned !== 'object') return [prefix];
   return [...new Set([...Object.keys(base), ...Object.keys(returned)])].flatMap(k => ignoredDiff(base[k], returned[k], prefix ? prefix + '.' + k : k)).slice(0, 500);
 }
+export type UnansweredItem = { commentId: string; roundId: string; commentNumber: number; round: number };
 export type MergeItem = { id: string; commentId: string; roundId: string; commentNumber: number; field: 'body'|'images'|'deleted'; base: any; builder: any; server: any; reason: string };
 // What a Builder reply apply wrote, for callers that log or react to it (status, audit).
 export type BuilderApplyInfo = { exportId: string; batchId: string; ops: any[] };
@@ -81,6 +86,26 @@ export class PcfExchange {
   private mac(v: any) { return createHmac('sha256', this.secret).update('pcf-export-v1:' + canonical(v)).digest('hex'); }
   private matches(a: string, b: string) { return /^[a-f0-9]{64}$/.test(a || '') && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex')); }
   list(p: string, d: string) { this.storage.load(p, d); return this.storage.db.prepare('SELECT * FROM pcf_exports WHERE project_id=? AND drawing_id=? ORDER BY exported_at DESC,export_id DESC').all(p, d); }
+  // Send All archives, newest first. drawingIds are the full original selection, so the same
+  // batchId can regenerate the identical archive later (see batch()).
+  batches(p: string) {
+    const rows = this.storage.db.prepare('SELECT batch_id,filename,manifest_json FROM pcf_export_batches WHERE project_id=? ORDER BY rowid DESC LIMIT 100').all(p) as any[];
+    return rows.map(row => {
+      const manifest: any[] = JSON.parse(row.manifest_json), exported = manifest.filter(x => x.status === 'exported');
+      const first: any = exported.length ? this.storage.db.prepare('SELECT exported_at FROM pcf_exports WHERE export_id=?').get(exported[0].exportId) : undefined;
+      return { batchId: row.batch_id, filename: row.filename, createdAt: first?.exported_at ?? null, exported: exported.length, skipped: manifest.length - exported.length, drawingIds: manifest.map(x => x.drawingId) };
+    });
+  }
+  // Drawings that are Waiting Reply, with their newest still-open export (if any).
+  pendingReplies(p: string) {
+    const rows = this.storage.db.prepare(`SELECT d.id AS drawingId,d.custom_id AS customId,d.drawing_no AS drawingNo,d.title,d.discipline,d.current_round AS round,
+      e.export_id AS exportId,e.exported_at AS exportedAt,e.exported_by_name AS exportedBy
+      FROM drawings d LEFT JOIN pcf_exports e ON e.project_id=d.project_id AND e.drawing_id=d.id AND e.status='exported'
+        AND e.export_id=(SELECT x.export_id FROM pcf_exports x WHERE x.project_id=d.project_id AND x.drawing_id=d.id AND x.status='exported' ORDER BY x.exported_at DESC,x.export_id DESC LIMIT 1)
+      WHERE d.project_id=? AND d.status='Waiting Reply' AND COALESCE(d._deleted,0)=0 ORDER BY e.exported_at IS NULL,e.exported_at,d.drawing_no`).all(p) as any[];
+    const now = Date.now();
+    return rows.map(row => ({ ...row, daysWaiting: row.exportedAt ? Math.max(0, Math.floor((now - Date.parse(row.exportedAt)) / 86400000)) : null }));
+  }
   private record(p: string, d: string, id: string) {
     uuid(id); const row: any = this.storage.db.prepare('SELECT * FROM pcf_exports WHERE export_id=? AND project_id=? AND drawing_id=?').get(id, p, d);
     if (!row) fail('exportId does not belong to this drawing', 409); return row;
@@ -233,11 +258,14 @@ export class PcfExchange {
     // stored document use the reference form, so an inline image equals the stored reference of the same bytes.
     const baseRefs = comparableImages(base), returnedRefs = comparableImages(returned);
     const writable = new Set<string>(Array.isArray(base.export?.writableRounds) ? base.export.writableRounds : []);
+    const unanswered: UnansweredItem[] = [];
     for (const bc of baseRefs.comments) for (const br of bc.rounds) {
       if (bc.status !== 'open' || (br.number !== round && !writable.has(br.id))) continue;
       const rr = returnedRefs.comments.find((c: any) => c.id === bc.id)?.rounds.find((r: any) => r.id === br.id);
       if (!rr) continue;
       const builder = cleanContent(rr.reply), sc = live.data.comments.find((c: any) => c.id === bc.id), sr = sc?.rounds.find((r: any) => r.id === br.id);
+      // Open record the Builder was asked to answer, still without any reply on either side.
+      if (sc && sr && sc.status === 'open' && !replied(rr) && !replied(sr)) unanswered.push({ commentId: bc.id, roundId: br.id, commentNumber: sc.number, round: br.number });
       if (!sr) {
         if (!equal(br.reply, builder)) conflicts.push({ id: br.id + ':deleted', commentId: bc.id, roundId: br.id, commentNumber: bc.number, field: 'deleted', base: br.reply, builder, server: null, reason: 'Server deleted this record; choosing Builder restores it' });
         continue;
@@ -251,7 +279,7 @@ export class PcfExchange {
     }
     const payload = { p, d, exportId: record.export_id, rev: live.rev, hash: hash(body.html), expires: Date.now() + 30 * 60000 };
     const token = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    return { exportId: record.export_id, baseRev: record.base_rev, serverRev: live.rev, round, ownerTampered, repeated: record.status === 'imported', automatic, conflicts, ignored, previewToken: token + '.' + this.mac(payload) };
+    return { exportId: record.export_id, baseRev: record.base_rev, serverRev: live.rev, round, ownerTampered, repeated: record.status === 'imported', automatic, conflicts, ignored, unanswered, previewToken: token + '.' + this.mac(payload) };
   }
   private completeBaseline(p: string, d: string, returned: PcfData, live: { data: PcfData; rev: number }) {
     if (returned.documentId !== live.data.documentId) fail('documentId does not match this drawing', 409);
@@ -392,7 +420,7 @@ export class PcfExchange {
         if (choice.choice === 'server') return [];
         return [{ item, value: choice.choice === 'merge' ? choice.value : item.builder }];
       })];
-      const live = this.storage.load(p, d), ops: Op[] = [], restored = new Set(), updates = new Map<string, any>();
+      const live = this.storage.load(p, d), ops: Op[] = [], restored = new Set(), updates = new Map<string, any>(), repliedRounds = new Set<number>();
       for (const { item, value } of selected) {
         let c = live.data.comments.find((c: any) => c.id === item.commentId), r = c?.rounds.find((r: any) => r.id === item.roundId);
         if (item.field === 'deleted') {
@@ -408,10 +436,18 @@ export class PcfExchange {
         else if (item.field === 'body') Object.assign(valueNow, bodyPart(value));
         else valueNow.images = value;
         updates.set(item.roundId, cleanContent(valueNow));
+        if (Number.isSafeInteger(r.number)) repliedRounds.add(r.number);
       }
       for (const [roundId, value] of updates) {
         const item = selected.find(x => x.item.roundId === roundId)!.item;
         ops.push({ type: 'content.set', commentId: item.commentId, roundId, side: 'reply', value, baseRev: entity(live.data, 'round:' + roundId + ':reply').rev });
+      }
+      // Record the Builder reply date for each answered round that has none yet. A date already
+      // registered (typed by hand or from an earlier import) is never overwritten.
+      const replyDate = todayInProject();
+      for (const number of [...repliedRounds].sort((a, b) => a - b)) {
+        if (live.data.roundRegister.find((x: any) => x.round === number)?.replyDate) continue;
+        ops.push({ type: 'roundRegister.set', round: number, value: { replyDate }, baseRev: entity(live.data, 'register:' + number).rev });
       }
       const actor = { clientId: requestedBy.clientId, clientName: 'Builder import (' + preview.exportId + ')', ip: requestedBy.ip };
       const check = applyOps(structuredClone(live.data), ops, actor, live.rev + 1);

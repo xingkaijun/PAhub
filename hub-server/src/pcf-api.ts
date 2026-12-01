@@ -5,6 +5,7 @@ import { PcfRealtime } from './pcf-realtime.ts';
 import { PcfExchange } from './pcf-exchange.ts';
 import { TEMPLATE_VERSION, renderTemplate } from './pcf-template.ts';
 import { completeBuilderReplyImport } from './pcf-builder-replies.ts';
+import { markWaitingReplyOnExport } from './drawing-status.ts';
 import { commentFocusHTML } from './pcf-comment-focus.ts';
 import { bannerToolbarHTML } from './pcf-banner-toolbar.ts';
 import type { AdminSession } from './admin-session.ts';
@@ -89,6 +90,10 @@ export class PcfApi {
         'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(bundle.filename),
         'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       } });
+    }
+    if (!page && d === 'exports' && ['batches', 'pending'].includes(tail) && request.method === 'GET') {
+      if (!this.bearer(request)) return json({ error: 'Unauthorized' }, 401);
+      return json(tail === 'batches' ? this.exchange.batches(p) : this.exchange.pendingReplies(p));
     }
     safeId(d);
     if (page) {
@@ -204,7 +209,13 @@ export class PcfApi {
         case 'GET exports': return json(this.exchange.list(p, d));
         case 'POST exports': {
           if (body.mode !== undefined && !['builder', 'complete'].includes(body.mode)) fail('Export mode must be builder or complete');
-          return json(body.mode === 'complete' ? this.exchange.createComplete(p, d, this.actor(body, ip)) : this.exchange.create(p, d, this.actor(body, ip)));
+          if (body.markWaitingReply === true) {
+            if (body.mode === 'complete') fail('Only a Builder export can set Waiting Reply');
+            if (!this.kjx && this.requiresAdmin(request)) return json({ error: 'Administrator permission required' }, 403);
+          }
+          if (body.mode === 'complete') return json(this.exchange.createComplete(p, d, this.actor(body, ip)));
+          const record = this.exchange.create(p, d, this.actor(body, ip));
+          return json(body.markWaitingReply === true ? { ...record, drawingStatus: markWaitingReplyOnExport(this.storage, this.realtime, p, d, record.exportId) } : record);
         }
         case 'POST imports': {
           if (body.step === 'preview') return json(this.exchange.preview(p, d, body));

@@ -406,7 +406,9 @@ test('phase 9: Excel formula-leading user fields are string cells and no credent
     const allXml = [...files.values()].join('\n'), rows = sheetRows(files);
     assert.equal(rows.length, comments.length + 1);
     for (const [name, value] of files) if (/^xl\/worksheets\//.test(name)) assert.doesNotMatch(value, /<f(?:\s|>)/, 'no executable formulas in ' + name);
-    for (const value of [...dangerous, '=P9-FORMULA', '+Dangerous title', '@Reviewer', JSON.stringify(['-FormulaTag'])]) {
+    const header = rows[0].map(cell => cell.value);
+    for (const removed of ['Drawing ID', 'Comment ID', 'Tags JSON', 'Record key']) assert.ok(!header.includes(removed), removed + ' is not an Excel column');
+    for (const value of [...dangerous, '=P9-FORMULA', '+Dangerous title', '@Reviewer']) {
       const cells = rows.slice(1).flat().filter(cell => cell.value === value || cell.value === "'" + value);
       assert.ok(cells.length >= 1, 'formula-like content retained as text: ' + value);
       assert.ok(cells.every(cell => ['s', 'str', 'inlineStr'].includes(cell.type)), 'formula-like values must be typed strings');

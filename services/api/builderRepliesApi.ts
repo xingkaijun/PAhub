@@ -4,7 +4,7 @@ import { projectResource } from './projectsApi';
 export interface BuilderReplyRow {
   id: string; fileName: string; importSetId?: string; drawingId?: string; drawingNo?: string; title?: string;
   tags?: string[]; round?: number | string; newReplies?: number; automatic?: number; conflicts?: number;
-  papcStatus?: string; statusNote?: string; category: string; reason?: string; ownerTampered?: boolean;
+  noReply?: number[]; papcStatus?: string; statusNote?: string; category: string; reason?: string; ownerTampered?: boolean;
 }
 export interface BuilderReplyResult { id: string; category: string; conflicts?: number; status?: string; reason?: string }
 const resource = (projectId: string, action: string) => projectResource(projectId, 'builder-replies/' + action);

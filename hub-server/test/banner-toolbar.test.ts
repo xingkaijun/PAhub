@@ -80,6 +80,8 @@ test('Import/Export are one split button: Export is the default, Import lives in
     trigger.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
     assert.equal(panel.hidden,false); assert.equal(f.doc.activeElement,f.doc.getElementById('pahub-io-export'));
     panel.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    assert.equal(f.doc.activeElement,f.doc.getElementById('pahub-io-export-wait'));
+    panel.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
     assert.equal(f.doc.activeElement,f.doc.getElementById('pahub-import'));
     f.doc.getElementById('pahub-import')!.click(); assert.equal(imported,1); assert.equal(panel.hidden,true);
     trigger.click(); f.doc.body.click(); assert.equal(panel.hidden,true);

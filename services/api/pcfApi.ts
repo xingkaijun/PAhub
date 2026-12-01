@@ -2,6 +2,8 @@ import { apiClient, type ApiClient } from './apiClient';
 
 export interface PcfIndexEntry { drawing_id: string; [key: string]: unknown }
 export interface PcfPresence { drawings: Record<string, unknown[]> }
+export interface SendBatch { batchId: string; filename: string; createdAt: string | null; exported: number; skipped: number; drawingIds: string[] }
+export interface PendingReply { drawingId: string; customId: string | null; drawingNo: string | null; title: string | null; discipline: string | null; round: string | null; exportId: string | null; exportedAt: string | null; exportedBy: string | null; daysWaiting: number | null }
 export interface BatchExport { drawingIds: string[]; batchId: string; clientId: string; clientName: string }
 const projectResource = (projectId: string) => 'pcf/' + encodeURIComponent(projectId);
 
@@ -13,6 +15,8 @@ export function createPcfApi(client: ApiClient) {
       if (!client.hasToken()) return;
       await client.request(projectResource(projectId) + '/' + encodeURIComponent(drawingId) + '/session', { method: 'POST', signal });
     },
+    listBatches: (projectId: string, signal?: AbortSignal) => client.json<SendBatch[]>(projectResource(projectId) + '/exports/batches', { signal }),
+    listPending: (projectId: string, signal?: AbortSignal) => client.json<PendingReply[]>(projectResource(projectId) + '/exports/pending', { signal }),
     exportBatch: (projectId: string, payload: BatchExport, signal?: AbortSignal) => client.download(projectResource(projectId) + '/exports/batch', 'PAhub_SendAll.zip', { method: 'POST', json: payload, signal }),
   };
 }

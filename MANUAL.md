@@ -23,7 +23,7 @@ GUIDE 的中文页是主要操作手册，English 提供对应快速说明。以
 
 reviewer/viewer 主表保持常规小字号、列样式、状态徽标，未授权字段不能进入编辑态。Assignees 使用同样头像圆点，悬停查看姓名；有权限时点击下拉勾选，纯只读时无勾选入口。ID 优先解析、唯一旧姓名兼容；不能解析的 UUID 显示 **Unknown reviewer**，请管理人员重新分配，不自动猜测重名身份。
 
-reviewer 只能勾/取消自己实际分配的账号 ID；其他栏置灰。项目成员 manager 与 admin 可代勾已分配人员，审计记录 Actor 和被操作人。旧姓名不是 kjx sub，须重新分配正确 ID 才可本人勾选。Ready 不是已发送；APR 是手动标记。单张导出不改状态，船厂回复导回仅 Waiting Reply → Reviewing。
+reviewer 只能勾/取消自己实际分配的账号 ID；其他栏置灰。项目成员 manager 与 admin 可代勾已分配人员，审计记录 Actor 和被操作人。旧姓名不是 kjx sub，须重新分配正确 ID 才可本人勾选。Ready 不是已发送；APR 是手动标记。单张导出默认不改状态；用导出菜单里的 Export and set Waiting Reply 才会把 Reviewing 的图纸转为 Waiting Reply（并清空审图人勾选，其它状态不动）。船厂回复导回仅 Waiting Reply → Reviewing。Tracker 右上角 Shipyard 可查看等待回复的图纸及已等天数，并重新下载以前的 Send All 压缩包。
 
 ### Team Setup 与 Config
 
@@ -122,7 +122,9 @@ ZIP 含每张有 PCF 图纸的船厂版 HTML 和带 BOM 的 manifest.csv；无 P
 
 ## 导出与导入船厂回复
 
-单张或 Send All 导出均生成船厂版：Owner 和非可写内容锁定，只能填写当前轮次未关闭意见的 Builder 回复。船厂保存 HTML 后回传，系统不负责邮件发送。
+单张或 Send All 导出均生成船厂版：Owner 和非可写内容锁定，只能填写当前轮次未关闭意见的 Builder 回复。船厂保存 HTML 后回传，系统不负责邮件发送。导回预览会列出本轮仍无回复的意见（No reply yet）；应用后，有新回复的轮次会记录回复日期，已登记的日期不会被覆盖。
+
+PCF 页面还有两个整理工具：筛选栏的人员下拉（Owner 或 Builder 姓名）可只看某人的意见；Close shown 会关闭当前筛选结果里所有未关闭的意见（确认后执行，仅 manager 及以上）。
 
 在 PCF 的 Exchanges 中上传回传 HTML，先 Preview，检查自动合并、冲突和忽略项，再确认导入。Owner 不导入；只读内容被改会显示完整性警告，需要管理员确认才能忽略其改动。服务器在预览后改变会要求重新预览。不要打开不可信来信执行脚本，应直接上传解析。HMAC 是篡改检测，不是加密或身份签名。
 

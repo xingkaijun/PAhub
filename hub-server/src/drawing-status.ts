@@ -7,6 +7,19 @@ import type { PcfStorage } from './pcf-storage.ts';
 import { getProjectConfiguration } from './project-read.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
 
+// Caller holds storage.serial(projectId, drawingId). Used by a single Builder export that asks for it:
+// only a drawing in Reviewing moves to Waiting Reply (its tracker checks are cleared, as Send All does);
+// any other status is left alone, so exporting an Approved drawing never downgrades it.
+export function markWaitingReplyOnExport(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, exportId: string): string {
+  const row: any = storage.db.prepare('SELECT status FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(projectId, drawingId);
+  if (!row) fail('Drawing not found', 404);
+  if (row.status !== 'Reviewing') return `status unchanged (${row.status})`;
+  transitionDrawingStatus(storage, realtime, projectId, drawingId, 'Waiting Reply', `Builder export (${exportId})`);
+  storage.db.prepare('UPDATE review_tracker SET done=0,done_at=NULL WHERE project_id=? AND drawing_id=? AND COALESCE(done,0)!=0').run(projectId, drawingId);
+  realtime.projectChanged(projectId, drawingId, ['status', 'tracker']);
+  return 'Waiting Reply';
+}
+
 // Caller must hold storage.serial(projectId, drawingId). Builder imports already do.
 export function transitionDrawingStatus(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, status: ReviewStatus, source = 'app', actor: Actor = { clientId: 'drawing-status', clientName: source, ip: '' }) {
   if (!['Pending', 'Reviewing', 'Waiting Reply', 'Approved'].includes(status)) fail('Invalid drawing status');
