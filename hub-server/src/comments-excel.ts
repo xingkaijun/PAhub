@@ -4,7 +4,7 @@ import { createContext, Script } from 'node:vm';
 import { ROOT_DIR } from './config.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
 
-type Sheet = { add(values: string[]): void };
+type Sheet = { add(values: string[]): void; headers: string[]; rows: string[][] };
 type Writer = {
   makeSheet(name: string, headers: string[]): Sheet;
   workbook(sheets: Sheet[]): Promise<Blob>;
@@ -48,24 +48,21 @@ function scalar(value: unknown): string {
 }
 const array = (value: unknown): any[] => Array.isArray(value) ? value : [];
 const roundLabel = (value: unknown) => roundToLetters(scalar(value));
-function tags(value: unknown): string {
-  return Array.isArray(value) ? JSON.stringify(value.filter(tag => typeof tag === 'string')) : scalar(value);
-}
 
 /** Export the complete supplied filtered result, not just its visible UI page. */
 export async function exportCommentsExcel(result: any): Promise<Buffer> {
   const { makeSheet, workbook } = trustedWriter();
   const comments = makeSheet('Comments', [
-    'Drawing ID', 'Drawing number', 'Drawing title', 'Discipline', 'Drawing status',
-    'Comment ID', 'Comment number', 'Round', 'Comment status', 'Tags JSON',
+    'Drawing number', 'Drawing title', 'Discipline', 'Drawing status',
+    'Comment number', 'Round', 'Comment status',
     'Owner name', 'Owner date', 'Owner comment text', 'Builder reply text',
     'Builder reply date', 'Updated at', 'Open days', 'Has images',
   ]);
   for (const comment of array(result?.comments)) {
     const c = comment ?? {};
     comments.add([
-      scalar(c.drawingId), scalar(c.drawingNo), scalar(c.drawingTitle), scalar(c.discipline), scalar(c.drawingStatus),
-      scalar(c.commentId), scalar(c.number), roundLabel(c.round), scalar(c.status), tags(c.tags),
+      scalar(c.drawingNo), scalar(c.drawingTitle), scalar(c.discipline), scalar(c.drawingStatus),
+      scalar(c.number), roundLabel(c.round), scalar(c.status),
       scalar(c.ownerName), scalar(c.ownerDate), scalar(c.ownerComment), scalar(c.builderReply),
       scalar(c.builderReplyDate), scalar(c.updatedAt), scalar(c.openDays), scalar(c.hasImages),
     ]);
@@ -73,31 +70,36 @@ export async function exportCommentsExcel(result: any): Promise<Buffer> {
 
   const statistics = makeSheet('Statistics', [
     'Section', 'Discipline', 'Comment status', 'Round', 'Drawing status', 'Ageing band',
-    'Drawing ID', 'Drawing number', 'Total', 'Open', 'Closed', 'Count', 'Warning text',
+    'Drawing number', 'Total', 'Open', 'Closed', 'Count', 'Warning text',
   ]);
   const s = result?.statistics ?? {};
-  statistics.add(['Summary', '', '', '', '', '', '', '', scalar(s.total), scalar(s.open), scalar(s.closed), '', '']);
+  statistics.add(['Summary', '', '', '', '', '', '', scalar(s.total), scalar(s.open), scalar(s.closed), '', '']);
   for (const row of array(s.byDiscipline)) {
-    statistics.add(['By discipline', scalar(row?.discipline), scalar(row?.status), '', '', '', '', '', '', '', '', scalar(row?.count), '']);
+    statistics.add(['By discipline', scalar(row?.discipline), scalar(row?.status), '', '', '', '', '', '', '', scalar(row?.count), '']);
   }
   for (const row of array(s.byRound)) {
-    statistics.add(['By round', '', '', roundLabel(row?.round), '', '', '', '', '', '', '', scalar(row?.count), '']);
+    statistics.add(['By round', '', '', roundLabel(row?.round), '', '', '', '', '', '', scalar(row?.count), '']);
   }
   for (const row of array(s.byDrawingStatus)) {
-    statistics.add(['By drawing status', '', '', '', scalar(row?.drawingStatus), '', '', '', '', '', '', scalar(row?.count), '']);
+    statistics.add(['By drawing status', '', '', '', scalar(row?.drawingStatus), '', '', '', '', '', scalar(row?.count), '']);
   }
   for (const row of array(s.ageing)) {
-    statistics.add(['Ageing', '', '', '', '', scalar(row?.band), '', '', '', '', '', scalar(row?.count), '']);
+    statistics.add(['Ageing', '', '', '', '', scalar(row?.band), '', '', '', '', scalar(row?.count), '']);
   }
   for (const row of array(s.topDrawings)) {
-    statistics.add(['Top drawings', '', '', '', '', '', scalar(row?.drawingId), scalar(row?.drawingNo), scalar(row?.total), scalar(row?.open), scalar(row?.closed), '', '']);
+    statistics.add(['Top drawings', '', '', '', '', '', scalar(row?.drawingNo), scalar(row?.total), scalar(row?.open), scalar(row?.closed), '', '']);
   }
   for (const row of array(result?.warnings)) {
-    statistics.add(['Warnings', '', '', '', '', '', scalar(row?.drawingId), scalar(row?.drawingNo), '', '', '', '', scalar(row?.message)]);
+    statistics.add(['Warnings', '', '', '', '', '', scalar(row?.drawingNo), '', '', '', '', scalar(row?.message)]);
   }
   // makeSheet adds Record key / Part / Parts, splitting every long value at
   // 32767 UTF-16 units without cutting a surrogate pair. Cells remain inlineStr
   // (including =, +, -, @ prefixes); no formulas or raw JSON/attachment export.
+  // Drop the exporter's internal Record key column (third from last).
+  for (const sheet of [comments, statistics]) {
+    const at = sheet.headers.indexOf('Record key');
+    if (at >= 0) { sheet.headers.splice(at, 1); for (const row of sheet.rows) row.splice(at, 1); }
+  }
   const blob = await workbook([comments, statistics]);
   return Buffer.from(await blob.arrayBuffer());
 }
