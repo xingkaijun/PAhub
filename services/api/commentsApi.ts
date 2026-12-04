@@ -1,8 +1,8 @@
-import type { CommentsFilters, CommentsResponse, CommentsStreamState } from '../../types/comments';
+import type { CommentRound, CommentsFilters, CommentsPageQuery, CommentsPageResponse, CommentsResponse, CommentsStreamState } from '../../types/comments';
 import { apiClient, downloadFilename, type ApiClient } from './apiClient';
 import { projectResource } from './projectsApi';
 
-/** Shared by list and XLSX export. Pagination and sorting are local only. */
+/** Shared filters for the full register, pages, and XLSX export. */
 export function commentsQuery(filters: CommentsFilters): string {
   const query = new URLSearchParams();
   const keys: Array<keyof CommentsFilters> = [
@@ -32,6 +32,33 @@ export function createCommentsApi(client: ApiClient) {
       throw new Error('The server returned an invalid comments register. Check Phase 9 API availability.');
     }
     return data;
+  }
+
+  async function fetchCommentsPage(projectId: string, filters: CommentsFilters, page: CommentsPageQuery, signal: AbortSignal): Promise<CommentsPageResponse> {
+    const params = new URLSearchParams(commentsQuery(filters));
+    params.set('mode', 'page');
+    params.set('page', String(page.page));
+    params.set('pageSize', String(page.pageSize));
+    params.set('sort', page.sort);
+    params.set('direction', page.direction);
+    const response = await client.request(projectResource(projectId, 'comments') + '?' + params, {
+      headers: { Accept: 'application/json' }, cache: 'no-cache', signal,
+    });
+    const data = await response.json() as CommentsPageResponse;
+    if (!Array.isArray(data.comments) || !data.pagination || !data.options || !Array.isArray(data.warnings)) {
+      throw new Error('The server returned an invalid comments page.');
+    }
+    return data;
+  }
+
+  async function fetchCommentRounds(projectId: string, drawingId: string, commentId: string, signal: AbortSignal): Promise<CommentRound[]> {
+    const resource = 'drawings/' + encodeURIComponent(drawingId) + '/comments/' + encodeURIComponent(commentId) + '/rounds';
+    const response = await client.request(projectResource(projectId, resource), {
+      headers: { Accept: 'application/json' }, cache: 'no-store', signal,
+    });
+    const data = await response.json() as { rounds: CommentRound[] };
+    if (!Array.isArray(data.rounds)) throw new Error('The server returned an invalid round history.');
+    return data.rounds;
   }
 
   async function exportCommentsXlsx(
@@ -112,8 +139,8 @@ export function createCommentsApi(client: ApiClient) {
     };
   }
 
-  return { fetchComments, exportCommentsXlsx, subscribeToCommentChanges };
+  return { fetchComments, fetchCommentsPage, fetchCommentRounds, exportCommentsXlsx, subscribeToCommentChanges };
 }
 
 export const commentsApi = createCommentsApi(apiClient);
-export const { fetchComments, exportCommentsXlsx, subscribeToCommentChanges } = commentsApi;
+export const { fetchComments, fetchCommentsPage, fetchCommentRounds, exportCommentsXlsx, subscribeToCommentChanges } = commentsApi;

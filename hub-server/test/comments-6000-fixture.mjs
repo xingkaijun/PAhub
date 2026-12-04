@@ -41,6 +41,10 @@ const measure = async (suffix = 'comments', headers = {}) => {
 };
 const cold = await measure(); assert.equal(JSON.parse(cold.body).comments.length, 6000); assert.equal(cold.profiles[0].parsedFiles, 200);
 const warm = await measure(); assert.equal(warm.profiles[0].parsedFiles, 0);
+const firstPage = await measure('comments?mode=page');
+const { comments: firstRows, pagination } = JSON.parse(firstPage.body);
+assert.deepEqual(pagination, { page: 1, pageSize: 25, total: 6000 }); assert.equal(firstRows.length, 25);
+assert.ok(firstPage.bytes < warm.bytes / 20, 'first page must send substantially less than all 6,000 rows');
 const revalidate = await measure('comments', { 'If-None-Match': warm.etag }); assert.equal(revalidate.status, 304);
 const current = await json('/api/pcf/' + project + '/' + first.id + '/data');
 const saved = await json('/api/pcf/' + project + '/' + first.id + '/ops', { baseRev: current.rev, batchId: randomUUID(), ops: [{ type: 'content.set', commentId: first.cid, roundId: first.rid, side: 'owner', baseRev: current.data.hub.entities['round:' + first.rid + ':owner'].rev, value: content('Single changed PCF marker for incremental cache validation') }] });
@@ -49,5 +53,5 @@ const changed = await measure(); assert.equal(changed.profiles[0].parsedFiles, 1
 assert.ok(JSON.parse(changed.body).comments.some(row => row.ownerComment.includes('incremental cache')));
 const excel = await measure('comments.xlsx'); assert.equal(excel.status, 200);
 const clean = ({ body, etag, ...result }) => result;
-console.log(JSON.stringify({ url: origin, project, projectName: name, dataDir: dir, cold: clean(cold), warm: clean(warm), revalidate: clean(revalidate), changed: clean(changed), excel: clean(excel), comments: 6000, drawings: 200 }));
+console.log(JSON.stringify({ url: origin, project, projectName: name, dataDir: dir, cold: clean(cold), warm: clean(warm), firstPage: clean(firstPage), revalidate: clean(revalidate), changed: clean(changed), excel: clean(excel), comments: 6000, drawings: 200 }));
 process.on('SIGINT', async () => { await hub.close(); process.exit(0); });

@@ -72,4 +72,36 @@ export interface CommentsFilters {
   openOlderThanDays?: number | string;
 }
 
+export const commentsPageSizes = [25, 50, 100] as const;
+export const commentsSortKeys = ['drawingTitle', 'discipline', 'drawingStatus', 'number', 'round', 'status', 'tags', 'ownerName', 'ownerComment', 'builderReply', 'updatedAt'] as const;
+export type CommentsSortKey = typeof commentsSortKeys[number];
+export interface CommentsPageQuery {
+  page: number;
+  pageSize: typeof commentsPageSizes[number];
+  sort: CommentsSortKey;
+  direction: 'asc' | 'desc';
+}
+
+export interface CommentRound {
+  round: number;
+  ownerName: string;
+  ownerComment: string;
+  ownerDate: string;
+  ownerHasImages: boolean;
+  builderName: string;
+  builderReply: string;
+  builderReplyDate: string;
+  builderHasImages: boolean;
+}
+
+export interface CommentsPageRow extends Pick<ProjectComment, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'commentId' | 'number' | 'status' | 'tags' | 'updatedAt' | 'hasImages'> {
+  firstRound: CommentRound | null;
+  roundCount: number;
+}
+
+export interface CommentsPageResponse extends Pick<CommentsResponse, 'options' | 'coverage' | 'warnings' | 'generatedAt'> {
+  comments: CommentsPageRow[];
+  pagination: { page: number; pageSize: CommentsPageQuery['pageSize']; total: number };
+}
+
 export type CommentsStreamState = 'connecting' | 'live' | 'offline';

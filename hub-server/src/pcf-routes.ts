@@ -4,7 +4,7 @@ import { safeId } from './pcf-model.ts';
 import { transitionDrawingStatus } from './drawing-status.ts';
 import type { PcfApi } from './pcf-api.ts';
 import { PcfBuilderReplies } from './pcf-builder-replies.ts';
-import { ProjectComments } from './comments-register.ts';
+import { ProjectComments, parseCommentsPageQuery } from './comments-register.ts';
 import { exportCommentsExcel } from './comments-excel.ts';
 import { compressBody, negotiateEncoding, COMPRESS_MIN_BYTES, type Encoding } from './http.ts';
 import { PCF_POLICIES, BUILDER_POLICIES } from './capabilities.ts';
@@ -23,7 +23,9 @@ export function registerPcfRoutes(router: Router, pcf: PcfApi, adminPassword?: s
     return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } });
   router.add({ pattern: /^\/api\/projects\/([^/]+)\/comments(\.xlsx)?$/, methods: ['GET'], policies: [{method:'GET',capability:'view'}], handle: async ctx => {
-    const p = safeId(ctx.params[0]), result = comments.query(p,ctx.url.searchParams);
+    const p = safeId(ctx.params[0]);
+    const page = ctx.params[1] ? undefined : parseCommentsPageQuery(ctx.url.searchParams);
+    const result = comments.query(p, ctx.url.searchParams, page);
     if (ctx.params[1]) return new Response(await exportCommentsExcel(result), { headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="Comments-' + p + '.xlsx"', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     } });
@@ -44,6 +46,10 @@ export function registerPcfRoutes(router: Router, pcf: PcfApi, adminPassword?: s
       return new Response(new Uint8Array(bytes), { headers: { ...headers, 'Content-Encoding': encoding, 'Content-Length': String(bytes.length) } });
     }
     return new Response(body, { headers });
+  } });
+  router.add({ pattern: /^\/api\/projects\/([^/]+)\/drawings\/([^/]+)\/comments\/([^/]+)\/rounds$/, methods: ['GET'], policies: [{method:'GET',capability:'view'}], handle: ctx => {
+    const [p, d, c] = ctx.params;
+    return Response.json({ rounds: comments.rounds(p, d, c) }, { headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   } });
   router.add({ pattern: /^\/api\/projects\/([^/]+)\/events$/, methods: ['GET'], policies: [{method:'GET',capability:'view'}], handle: ctx => pcf.realtime.projectStream(safeId(ctx.params[0]),ctx.request.signal,() => !router.options.projectSession || router.options.projectSession.allowed(ctx.request,safeId(ctx.params[0]))) });
   router.add({ pattern: /^\/api\/projects\/([^/]+)\/builder-replies(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+))?$/, auth: 'none', policies: BUILDER_POLICIES, handle: async ctx => {

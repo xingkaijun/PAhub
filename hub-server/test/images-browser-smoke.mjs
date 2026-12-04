@@ -65,8 +65,13 @@ try {
   assert.ok(viewerBox.dialogW < viewerBox.imgW + 80, `image dialog should fit image width, got ${viewerBox.dialogW} for ${viewerBox.imgW}px image`);
   assert.equal(viewerBox.overflowX, false);
   assert.equal(viewerBox.overflowY, false);
+  await host.locator('#large-image').click();
+  assert.equal(await host.locator('#image-dialog').evaluate(dialog => dialog.open), true, 'clicking inside keeps the preview open');
+  await host.mouse.click(10, 10);
+  await host.waitForFunction(() => !document.querySelector('#image-dialog').open && !document.querySelector('#large-image').hasAttribute('src'));
+  await host.locator('.image-card img').first().click();
   await host.keyboard.press('Escape');
-  await host.waitForFunction(() => !document.querySelector('#large-image').hasAttribute('src'));
+  await host.waitForFunction(() => !document.querySelector('#image-dialog').open && !document.querySelector('#large-image').hasAttribute('src'));
   // Print Excel in the hub gets the image bytes (re-inlined in the browser).
   const printDownload = host.waitForEvent('download');
   await host.locator('#excel-menu-btn').click(); await host.locator('#print-xlsx-btn').click();
@@ -83,6 +88,10 @@ try {
   await builder.goto(pathToFileURL(exportedPath).href); await builder.locator('#builder-notice').waitFor();
   await waitImagesLoaded(builder, 1);
   assert.match((await images(builder))[0].src, /^data:image\/png;base64,/);
+  await builder.locator('.image-card img').first().click();
+  await builder.locator('#image-dialog[open]').waitFor();
+  await builder.mouse.click(10, 10);
+  await builder.waitForFunction(() => !document.querySelector('#image-dialog').open);
   await builder.locator('.editor[data-side="reply"]').first().fill('Builder reply with a photo');
   await pasteImage(builder, '.editor[data-side="reply"]', '#d1242f', 'BUILDER');
   await waitImagesLoaded(builder, 2);

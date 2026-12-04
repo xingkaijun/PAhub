@@ -259,6 +259,86 @@ test('phase 9: one latest-round row uses newest nonempty owner/reply, business d
   } finally { await f.cleanup(); }
 });
 
+test('comments pages apply global filters and stable sorting before slicing', async () => {
+  const f = await fixture(); try {
+    f.drawing('a', project, { title: 'Equipment 10' });
+    f.drawing('z', project, { title: 'Equipment 2' });
+    const first = Array.from({ length: 27 }, (_, index) => comment(`First drawing ${index}`, { tags: ['Safety'] }));
+    const second = Array.from({ length: 31 }, (_, index) => comment(`Second drawing ${index}`, { tags: [index === 0 ? 'Other' : 'Safety'] }));
+    await f.store('a', documentData(first)); await f.store('z', documentData(second));
+    const list = { mode: 'page', sort: 'drawingTitle', direction: 'asc', tag: 'Safety' };
+    const page1 = await f.query(params(list));
+    const page2 = await f.query(params({ ...list, page: '2' }));
+    const last = await f.query(params({ ...list, page: '100' }));
+    assert.deepEqual(page1.pagination, { page: 1, pageSize: 25, total: 57 });
+    assert.deepEqual(page2.pagination, { page: 2, pageSize: 25, total: 57 });
+    assert.deepEqual(last.pagination, { page: 3, pageSize: 25, total: 57 });
+    assert.deepEqual([...page1.comments, ...page2.comments, ...last.comments].map(row => row.commentId), [...second.slice(1), ...first].map(row => row.id));
+    assert.deepEqual(page1.options.tags, ['Other', 'Safety']);
+    assert.deepEqual((await f.query(params({ ...list, q: 'absent', page: '9' }))).pagination, { page: 1, pageSize: 25, total: 0 });
+    const page50 = await f.query(params({ ...list, direction: 'desc', pageSize: '50' }));
+    assert.equal(page50.comments.length, 50); assert.equal(page50.comments[0].commentId, first[0].id);
+    for (const [name, value] of [['pageSize', '999'], ['sort', 'not a column'], ['page', '0'], ['direction', 'invalid']]) {
+      assert.equal((await f.get(project, params({ ...list, [name]: value }))).status, 400);
+    }
+    assert.equal((await f.get(project, new URLSearchParams('mode=page&sort=number&sort=round'))).status, 400);
+    const full = await f.query(params({ tag: 'Safety' }));
+    assert.equal(full.statistics.total, 57); assert.equal(full.comments.length, 57);
+    assert.equal(Object.hasOwn(full.comments[0], 'firstRound'), false);
+    const excel = await f.get(project, params(list), 'comments.xlsx');
+    assert.equal(excel.status, 200);
+    assert.equal(sheetRows(zipText(Buffer.from(await excel.arrayBuffer()))).length, 58);
+    const request = params(list), response = await f.get(project, request);
+    const etag = response.headers.get('etag'); assert.ok(etag); await response.arrayBuffer();
+    const before = { ...f.auth, 'If-None-Match': etag };
+    assert.equal((await f.get(project, request, 'comments', before)).status, 304);
+    second[1].rounds[0].owner.text = 'Updated first round';
+    await f.store('z', documentData(second));
+    const changed = await f.get(project, request, 'comments', before);
+    assert.equal(changed.status, 200); assert.notEqual(changed.headers.get('etag'), etag);
+    assert.equal((await changed.json()).comments[0].firstRound.ownerComment, 'Updated first round');
+  } finally { await f.cleanup(); }
+});
+
+test('comments page pairs first-round content and loads complete surviving rounds separately', async () => {
+  const f = await fixture(apiToken); try {
+    f.drawing('history');
+    const removed = round(1, 'Removed round');
+    const blank = round(2);
+    const first = round(3, 'Check this layout');
+    first.owner.images = [{ id: randomUUID(), name: 'drawing.png', mime: 'image/png', data: 'data:image/png;base64,AA==', width: 1, height: 1 }];
+    const followup = round(4, 'Noted', 'Full reply — ' + 'text '.repeat(80) + 'searchable tail');
+    const deleted = comment('Removed comment');
+    const active = comment('', { rounds: [first, followup, removed, blank] });
+    const data = documentData([active, deleted], { roundRegister: [{ round: 3, ownerDate: '2026-02-03', replyDate: '2026-02-04' }, { round: 4, ownerDate: '2026-03-04', replyDate: '2026-03-05' }] });
+    data.hub.tombstones = [{ id: removed.id }, { id: deleted.id }];
+    await f.store('history', data, project, false);
+    const page = await f.query(params({ mode: 'page', round: 'D', q: 'searchable tail' }));
+    assert.equal(page.pagination.total, 1);
+    assert.deepEqual(page.comments[0].firstRound, {
+      round: 3, ownerName: 'Reviewer 王', ownerComment: 'Check this layout', ownerDate: '2026-02-03', ownerHasImages: true,
+      builderName: 'Builder 李', builderReply: '', builderReplyDate: '', builderHasImages: false,
+    });
+    assert.equal(page.comments[0].roundCount, 3);
+    const full = await f.query();
+    assert.equal(full.comments[0].ownerComment, 'Noted');
+    assert.equal(full.comments[0].builderReply.length, 200);
+    const resource = `drawings/history/comments/${active.id}/rounds`;
+    assert.equal((await f.get(project, params({}), resource, {})).status, 401);
+    assert.equal((await f.get(otherProject, params({}), resource)).status, 404);
+    assert.equal((await f.get(project, params({}), `drawings/history/comments/${deleted.id}/rounds`)).status, 404);
+    const response = await f.get(project, params({}), resource);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.doesNotMatch(body, /data:image|"html"|Removed round/);
+    const { rounds } = JSON.parse(body);
+    assert.deepEqual(rounds.map((item: any) => item.round), [2, 3, 4]);
+    assert.equal(rounds[2].builderReply, followup.reply.text); assert.equal(rounds[2].builderReplyDate, '2026-03-05');
+    f.db.prepare('UPDATE drawings SET _deleted=1 WHERE id=?').run('history');
+    assert.equal((await f.get(project, params({}), resource)).status, 404);
+  } finally { await f.cleanup(); }
+});
+
 test('phase 9: absent business dates fall back to creation/round update and closed age is null', async () => {
   const f = await fixture(); try {
     f.drawing('fallback'); const createdAt = dateAgo(16) + 'T00:00:00.000Z', updatedAt = dateAgo(3) + 'T12:00:00.000Z';

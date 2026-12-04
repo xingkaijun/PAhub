@@ -1,7 +1,8 @@
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { PcfStorage } from './pcf-storage.ts';
-import { fail, safeId, roundNumber } from './pcf-model.ts';
+import { fail, safeId, roundNumber, type PcfData } from './pcf-model.ts';
+import { commentsPageSizes, commentsSortKeys, type CommentRound, type CommentsPageQuery, type CommentsPageResponse, type CommentsPageRow, type CommentsSortKey } from '../../types/comments.ts';
 
 export type CommentRow = {
   drawingId: string; drawingNo: string; drawingTitle: string; discipline: string; drawingStatus: string;
@@ -9,15 +10,83 @@ export type CommentRow = {
   ownerName: string; ownerDate: string; ownerComment: string; builderReply: string; builderReplyDate: string;
   createdAt: string; updatedAt: string; openDays: number | null; hasImages: boolean;
 };
-type DerivedComment = Omit<CommentRow, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'openDays'> & { search: string };
+type RoundSummary = Pick<CommentsPageRow, 'firstRound' | 'roundCount'>;
+type DerivedComment = Omit<CommentRow, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'openDays'> & RoundSummary & { search: string };
 type Entry = { signature: string; comments: DerivedComment[] };
-type SearchRow = CommentRow & { search: string };
+type SearchRow = CommentRow & RoundSummary & { search: string };
 type Options = { disciplines: string[]; drawingStatuses: string[]; commentStatuses: string[]; rounds: number[]; tags: string[] };
 type Coverage = { totalActiveDrawings: number; parsedPcfDrawings: number; missingPcfDrawings: number; unreadablePcfDrawings: number };
-type CommentsResult = { comments: CommentRow[]; statistics: ReturnType<typeof commentStatistics>; options: Options; coverage: Coverage; warnings: { drawingId: string; drawingNo: string; message: string }[]; generatedAt: string };
+type CommentsResult = { comments: CommentRow[]; statistics: ReturnType<typeof commentStatistics>; options: Options; coverage: Coverage; warnings: { drawingId: string; drawingNo: string; message: string }[]; generatedAt: string } | CommentsPageResponse;
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 const isClosed = (status: string) => status.toLowerCase() === 'closed';
 const latestDate = (values: string[]) => values.filter(v => Number.isFinite(Date.parse(v))).sort((a, b) => Date.parse(b) - Date.parse(a))[0] || '';
+const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+const replyPreview = (value: string) => Array.from(value).slice(0, 200).join('');
+
+export function parseCommentsPageQuery(params: URLSearchParams): CommentsPageQuery | undefined {
+  if (!params.has('mode')) return;
+  const read = (key: string, fallback: string) => {
+    const values = params.getAll(key);
+    if (values.length > 1) fail('Invalid comments ' + key);
+    return values[0] ?? fallback;
+  };
+  if (read('mode', '') !== 'page') fail('Invalid comments mode');
+  const page = read('page', '1'), pageSize = read('pageSize', '25');
+  if (!/^[1-9]\d*$/.test(page) || !Number.isSafeInteger(Number(page))) fail('Invalid comments page');
+  const size = commentsPageSizes.find(value => String(value) === pageSize);
+  if (!size) fail('Invalid comments pageSize');
+  const rawSort = read('sort', 'updatedAt');
+  const sort = commentsSortKeys.find(value => value === rawSort);
+  if (!sort) fail('Invalid comments sort');
+  const direction = read('direction', 'desc');
+  if (direction !== 'asc' && direction !== 'desc') fail('Invalid comments direction');
+  return { page: Number(page), pageSize: size, sort, direction };
+}
+
+function sortValue(row: SearchRow, key: CommentsSortKey): string | number | null {
+  if (key === 'drawingTitle') return row.drawingTitle.trim() || row.drawingNo.trim() || null;
+  if (key === 'tags') return row.tags.join(', ');
+  if (key === 'ownerName') return row.firstRound?.ownerName.trim() || null;
+  if (key === 'ownerComment' || key === 'builderReply' || key === 'round') return row.firstRound?.[key] ?? null;
+  if (key === 'updatedAt') {
+    const value = Date.parse(row.updatedAt);
+    return Number.isNaN(value) ? null : value;
+  }
+  return row[key];
+}
+
+function pageRow({ drawingId, drawingNo, drawingTitle, discipline, drawingStatus, commentId, number, status, tags, updatedAt, hasImages, firstRound, roundCount }: SearchRow): CommentsPageRow {
+  return { drawingId, drawingNo, drawingTitle, discipline, drawingStatus, commentId, number, status, tags, updatedAt, hasImages, firstRound, roundCount };
+}
+
+function readDocument(json: string): PcfData {
+  const data = JSON.parse(json);
+  if (data.schemaVersion !== '1.0' || !data.project || !Array.isArray(data.comments) || !Number.isSafeInteger(data.hub?.rev) || data.hub.rev < 1) fail('Invalid stored PCF document');
+  return data;
+}
+
+function liveRounds(comment: PcfData, tombstones: Set<string>): PcfData[] {
+  if (!Array.isArray(comment.rounds)) fail('Invalid stored PCF comment');
+  return comment.rounds.filter((round: PcfData) => !tombstones.has(round.id)).sort((a: PcfData, b: PcfData) => b.number - a.number).map((round: PcfData) => {
+    if (!Number.isInteger(round.number) || round.number < 1 || typeof round.owner?.text !== 'string' || typeof round.reply?.text !== 'string' || !Array.isArray(round.owner.images) || !Array.isArray(round.reply.images)) fail('Invalid stored PCF round');
+    return round;
+  });
+}
+
+const roundRegistration = (data: PcfData, round?: PcfData) => (data.roundRegister || []).find((row: PcfData) => row.round === round?.number);
+const hasContent = (side: PcfData) => Boolean(side.text.trim() || side.images.length);
+const ownerDate = (data: PcfData, comment: PcfData, round?: PcfData) => text(roundRegistration(data, round)?.ownerDate) || text(round?.createdAt) || text(comment.createdAt);
+const replyDate = (data: PcfData, round: PcfData) => text(roundRegistration(data, round)?.replyDate) || text(data.hub.entities?.['round:' + round.id + ':reply']?.at) || text(round.updatedAt);
+
+function roundDetails(data: PcfData, comment: PcfData, round: PcfData): CommentRound {
+  return {
+    round: round.number,
+    ownerName: text(round.initiator), ownerComment: round.owner.text,
+    ownerDate: hasContent(round.owner) ? ownerDate(data, comment, round) : '', ownerHasImages: round.owner.images.length > 0,
+    builderName: text(round.responder), builderReply: round.reply.text,
+    builderReplyDate: hasContent(round.reply) ? replyDate(data, round) : '', builderHasImages: round.reply.images.length > 0,
+  };
+}
 
 export function commentStatistics(comments: CommentRow[]) {
   const disciplines = new Map<string, { discipline: string; status: string; count: number }>();
@@ -54,7 +123,7 @@ export class ProjectComments {
   private serialized = new WeakMap<CommentsResult, { body: string; etag: string }>();
   constructor(readonly storage: PcfStorage) {}
 
-  query(projectId: string, params = new URLSearchParams(), now = Date.now()) {
+  query(projectId: string, params = new URLSearchParams(), pageQuery?: CommentsPageQuery, now = Date.now()) {
     const started = performance.now();
     let parsedFiles = 0;
     const p = safeId(projectId), db = this.storage.db;
@@ -117,8 +186,10 @@ export class ProjectComments {
     for (const file of this.cache.keys()) if (file.startsWith(projectPath) && !live.has(file)) this.cache.delete(file);
     while (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
     const snapshot = this.projects.get(p)!;
-    const keyParams = new URLSearchParams(params); keyParams.sort();
-    const key = keyParams.toString(), cached = snapshot.results.get(key);
+    const keyParams = new URLSearchParams(params);
+    for (const key of ['mode', 'page', 'pageSize', 'sort', 'direction']) keyParams.delete(key);
+    keyParams.sort();
+    const key = JSON.stringify([keyParams.toString(), pageQuery]), cached = snapshot.results.get(key);
     if (cached) {
       if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: true });
       return cached;
@@ -133,8 +204,24 @@ export class ProjectComments {
     const older = params.get('openOlderThanDays');
     if (older !== null && older !== '' && (!/^\d+$/.test(older) || !Number.isSafeInteger(Number(older)))) fail('Invalid openOlderThanDays filter');
     const q = (params.get('q') || '').trim().toLocaleLowerCase();
-    const comments = all.filter(row => matches('discipline', row.discipline) && matches('drawingStatus', row.drawingStatus) && matches('commentStatus', row.status) && (!rounds.length || rounds.includes(row.round)) && (!values('tag').length || values('tag').some(tag => row.tags.includes(tag))) && (!q || row.search.includes(q)) && (!older || row.openDays !== null && row.openDays > Number(older))).map(({ search: _search, ...row }) => row);
-    const result = { comments, statistics: commentStatistics(comments), options, coverage, warnings, generatedAt: new Date(now).toISOString() };
+    const matched = all.filter(row => matches('discipline', row.discipline) && matches('drawingStatus', row.drawingStatus) && matches('commentStatus', row.status) && (!rounds.length || rounds.includes(row.round)) && (!values('tag').length || values('tag').some(tag => row.tags.includes(tag))) && (!q || row.search.includes(q)) && (!older || row.openDays !== null && row.openDays > Number(older)));
+    const meta = { options, coverage, warnings, generatedAt: new Date(now).toISOString() };
+    let result: CommentsResult;
+    if (pageQuery) {
+      const { pageSize, sort, direction } = pageQuery;
+      const sorted = matched.map(row => ({ row, value: sortValue(row, sort) })).sort((a, b) => {
+        const left = a.value, right = b.value;
+        if (left === null && right !== null) return 1;
+        if (right === null && left !== null) return -1;
+        const order = left === null && right === null ? 0 : typeof left === 'number' && typeof right === 'number' ? left - right : collator.compare(String(left), String(right));
+        return order * (direction === 'asc' ? 1 : -1) || collator.compare(a.row.drawingNo, b.row.drawingNo) || a.row.number - b.row.number || a.row.drawingId.localeCompare(b.row.drawingId) || a.row.commentId.localeCompare(b.row.commentId);
+      });
+      const total = sorted.length, page = Math.min(pageQuery.page, Math.max(1, Math.ceil(total / pageSize)));
+      result = { comments: sorted.slice((page - 1) * pageSize, page * pageSize).map(({ row }) => pageRow(row)), pagination: { page, pageSize, total }, ...meta };
+    } else {
+      const comments = matched.map(({ search: _search, firstRound: _firstRound, roundCount: _roundCount, ...row }) => row);
+      result = { comments, statistics: commentStatistics(comments), ...meta };
+    }
     snapshot.results.set(key, result);
     while (snapshot.results.size > 16) snapshot.results.delete(snapshot.results.keys().next().value!);
     if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: false });
@@ -151,32 +238,48 @@ export class ProjectComments {
     return payload;
   }
 
+  rounds(projectId: string, drawingId: string, commentId: string): CommentRound[] {
+    const p = safeId(projectId), d = safeId(drawingId), c = safeId(commentId);
+    if (!this.storage.db.prepare('SELECT 1 FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(p, d)) fail('Drawing not found', 404);
+    let data: PcfData;
+    try {
+      data = readDocument(readFileSync(this.storage.file(p, d), 'utf8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail('PCF not found', 404);
+      fail('PCF could not be read or parsed', 422);
+    }
+    const tombstones = new Set<string>((data.hub.tombstones || []).map((t: PcfData) => t.id));
+    const comment = data.comments.find((item: PcfData) => item.id === c && !tombstones.has(item.id));
+    if (!comment) fail('Comment not found', 404);
+    return liveRounds(comment, tombstones).reverse().map(round => roundDetails(data, comment, round));
+  }
+
   private derive(json: string): DerivedComment[] {
-    const data = JSON.parse(json);
-    if (data.schemaVersion !== '1.0' || !data.project || !Array.isArray(data.comments) || !Number.isSafeInteger(data.hub?.rev) || data.hub.rev < 1) fail('Invalid stored PCF document');
-    const tombstones = new Set((data.hub.tombstones || []).map((t: any) => t.id));
+    const data = readDocument(json);
+    const tombstones = new Set<string>((data.hub.tombstones || []).map((t: PcfData) => t.id));
     const ids = new Set<string>();
-    return data.comments.filter((c: any) => !tombstones.has(c.id)).map((c: any) => {
+    return data.comments.filter((c: PcfData) => !tombstones.has(c.id)).map((c: PcfData) => {
       safeId(c.id);
-      if (ids.has(c.id) || !Array.isArray(c.rounds) || typeof c.status !== 'string' || !Number.isFinite(c.number) || c.tags && (!Array.isArray(c.tags) || c.tags.some((t: unknown) => typeof t !== 'string'))) fail('Invalid stored PCF comment');
+      if (ids.has(c.id) || typeof c.status !== 'string' || !Number.isFinite(c.number) || c.tags && (!Array.isArray(c.tags) || c.tags.some((t: unknown) => typeof t !== 'string'))) fail('Invalid stored PCF comment');
       ids.add(c.id);
-      const rounds = c.rounds.filter((r: any) => !tombstones.has(r.id)).sort((a: any, b: any) => b.number - a.number);
-      for (const r of rounds) {
-        if (!Number.isInteger(r.number) || r.number < 1 || !r.owner || !r.reply || typeof r.owner.text !== 'string' || typeof r.reply.text !== 'string' || !Array.isArray(r.owner.images) || !Array.isArray(r.reply.images)) fail('Invalid stored PCF round');
-      }
-      const owner = rounds.find((r: any) => r.owner.text.trim() || r.owner.images.length);
-      const reply = rounds.find((r: any) => r.reply.text.trim() || r.reply.images.length);
-      const register = (r: any) => (data.roundRegister || []).find((row: any) => row.round === r?.number);
+      const rounds = liveRounds(c, tombstones);
+      const owner = rounds.find(r => hasContent(r.owner));
+      const reply = rounds.find(r => hasContent(r.reply));
+      let first = rounds.at(-1);
+      for (const round of rounds) if (hasContent(round.owner) || hasContent(round.reply)) first = round;
+      const firstRound = first ? roundDetails(data, c, first) : null;
+      if (firstRound) firstRound.builderReply = replyPreview(firstRound.builderReply);
       const number = rounds[0]?.number || Number(data.project.currentRound) || 1;
       return {
         commentId: c.id, number: c.number, round: number, status: c.status, tags: c.tags || [],
-        ownerName: text(owner?.initiator), ownerDate: text(register(owner)?.ownerDate) || text(owner?.createdAt) || text(c.createdAt),
-        ownerComment: text(owner?.owner.text), builderReply: Array.from(text(reply?.reply.text)).slice(0, 200).join(''),
-        builderReplyDate: reply ? text(register(reply)?.replyDate) || text(data.hub.entities?.['round:' + reply.id + ':reply']?.at) || text(reply.updatedAt) : '',
-        updatedAt: latestDate([text(c.updatedAt), ...rounds.map((r: any) => text(r.updatedAt))]) || text(data.updatedAt),
+        ownerName: text(owner?.initiator), ownerDate: ownerDate(data, c, owner),
+        ownerComment: text(owner?.owner.text), builderReply: replyPreview(text(reply?.reply.text)),
+        builderReplyDate: reply ? replyDate(data, reply) : '',
+        updatedAt: latestDate([text(c.updatedAt), ...rounds.map(r => text(r.updatedAt))]) || text(data.updatedAt),
         createdAt: text(c.createdAt),
-        hasImages: rounds.some((r: any) => r.owner.images.length || r.reply.images.length),
-        search: [c.number, number, c.status, ...(c.tags || []), ...rounds.flatMap((r: any) => [r.owner.text, r.reply.text, r.initiator, r.responder])].join('\n').toLocaleLowerCase(),
+        hasImages: rounds.some(r => r.owner.images.length || r.reply.images.length),
+        search: [c.number, number, c.status, ...(c.tags || []), ...rounds.flatMap(r => [r.owner.text, r.reply.text, r.initiator, r.responder])].join('\n').toLocaleLowerCase(),
+        firstRound, roundCount: rounds.length,
       };
     });
   }

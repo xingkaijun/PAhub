@@ -31,7 +31,7 @@ const keys = ['PORT', 'PAHUB_DATA_DIR', 'PAPC_DB_PATH', 'API_TOKEN'];
 const old = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 Object.assign(process.env, { PORT: String(port), PAHUB_DATA_DIR: dataDir, PAPC_DB_PATH: dbPath, API_TOKEN: '', ADMIN_PASSWORD: '' });
 let hub, browser, page;
-const errors = [], apiFailures = [], commentRequests = [];
+const errors = [], apiFailures = [], commentRequests = [], roundRequests = [];
 const screenshots = [];
 let origin = 'http://127.0.0.1:8082';
 const blank = text => ({ text, html: text, fill: '', images: [] });
@@ -82,6 +82,13 @@ try {
   addDrawing.run(machineId, projectId, machineNo, 'Machinery Phase 9', 'Machinery', 'Waiting Reply', 'A');
   addDrawing.run(noPcfId, projectId, 'P9-NO-PCF-' + suffix, 'No PCF should be created', 'Electrical', 'Pending', 'A');
   await seedDrawing(hullId, [selected, closed, wrongTag]); await seedDrawing(machineId, [machinery]);
+  const followupId = randomUUID(), followupReply = 'Later reply text. '.repeat(20) + 'Full history tail';
+  await ops(hullId, [
+    { type: 'round.add', commentId: selected.commentId, id: followupId },
+    { type: 'content.set', commentId: selected.commentId, roundId: followupId, side: 'owner', baseRev: 0, value: blank('Noted in follow-up') },
+    { type: 'content.set', commentId: selected.commentId, roundId: followupId, side: 'reply', baseRev: 0, value: blank(followupReply) },
+    { type: 'round.meta', commentId: selected.commentId, roundId: followupId, field: 'initiator', baseRev: 0, value: 'Follow-up reviewer' },
+  ]);
   const seeded = await json('/api/projects/' + projectId + '/comments');
   assert.equal(seeded.comments.length, 4); assert.equal(seeded.statistics.open, 3); assert.equal(seeded.statistics.closed, 1);
   browser = await chromium.launch({ headless: true, channel: process.env.PAHUB_BROWSER_CHANNEL || 'chromium' });
@@ -98,6 +105,7 @@ try {
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.pathname === '/api/projects/' + projectId + '/comments') commentRequests.push({ method: request.method(), query: url.search });
+    if (url.pathname.endsWith('/comments/' + selected.commentId + '/rounds')) roundRequests.push(url.pathname);
   });
   await page.goto(origin + '/');
   await page.getByRole('button').filter({ hasText: projectName }).first().waitFor();
@@ -111,6 +119,21 @@ try {
   assert.equal(await register.getByRole('columnheader', { name: 'Issued by' }).count(), 1);
   assert.equal(await register.getByRole('columnheader', { name: 'Open days' }).count(), 0);
   assert.equal(await register.locator('tbody tr').first().getByText('审图员王', { exact: true }).count(), 1);
+  const summaryRow = register.getByRole('row', { name: 'Open comment 1 for ' + hullNo, exact: true });
+  const historyButton = summaryRow.getByRole('button', { name: '2 rounds', exact: true });
+  assert.match(await summaryRow.innerText(), /核实阀门及燃气管路/);
+  assert.doesNotMatch(await summaryRow.innerText(), /Noted in follow-up|Follow-up reviewer|Later reply text/);
+  assert.equal(new URLSearchParams(commentRequests[0].query).get('mode'), 'page');
+  assert.deepEqual(roundRequests, [], 'first page does not fetch round history');
+  await historyButton.press('Enter');
+  const history = register.getByRole('region', { name: 'Round history' });
+  await history.getByText(followupReply, { exact: true }).waitFor();
+  assert.deepEqual(await history.getByRole('heading', { level: 5 }).allTextContents(), ['Round A', 'Round B']);
+  assert.equal(roundRequests.length, 1);
+  assert.equal(await summaryRow.getByRole('button', { name: 'Hide rounds' }).getAttribute('aria-expanded'), 'true');
+  await screenshot(page, 'comments-round-history');
+  await summaryRow.getByRole('button', { name: 'Hide rounds' }).click();
+  assert.equal(await history.count(), 0);
   console.log('Comments initial snapshot:', (await register.innerText()).slice(0, 2200));
   await screenshot(page, 'comments-all');
   await screenshot(page, 'comments-light');
@@ -123,7 +146,7 @@ try {
   await page.getByLabel('Discipline', { exact: true }).selectOption('Hull');
   await page.getByLabel('Drawing status', { exact: true }).selectOption('Under Review');
   await page.getByLabel('Comment status', { exact: true }).selectOption('open');
-  await page.getByLabel('Round', { exact: true }).selectOption('1');
+  await page.getByLabel('Latest round', { exact: true }).selectOption('2');
   await page.getByLabel('Tag', { exact: true }).selectOption('Safety');
   await page.getByLabel('Search all round text', { exact: true }).fill('Phase9');
   const filteredPromise = page.waitForResponse(response => {
@@ -141,7 +164,8 @@ try {
   await page.getByRole('button', { name: /^Export (?:Excel|XLSX)$/i }).click();
   const exportResponse = await exportResponsePromise; assert.equal(exportResponse.status(), 200);
   const exportUrl = new URL(exportResponse.url());
-  for (const [key, value] of Object.entries({ discipline: 'Hull', drawingStatus: 'Under Review', commentStatus: 'open', round: '1', tag: 'Safety', q: 'Phase9' })) assert.equal(exportUrl.searchParams.get(key), value, 'export keeps loaded filter ' + key);
+  for (const [key, value] of Object.entries({ discipline: 'Hull', drawingStatus: 'Under Review', commentStatus: 'open', round: '2', tag: 'Safety', q: 'Phase9' })) assert.equal(exportUrl.searchParams.get(key), value, 'export keeps loaded filter ' + key);
+  assert.equal(exportUrl.searchParams.has('mode'), false, 'export is not limited to the visible page');
   const download = await downloadPromise; assert.equal(await download.failure(), null); assert.match(download.suggestedFilename(), /\.xlsx$/i);
   const bytes = await readFile(await download.path()); assert.equal(bytes.readUInt32LE(0), 0x04034b50, 'real XLSX ZIP download');
   await screenshot(page, 'comments-export');
@@ -189,6 +213,29 @@ try {
   addDrawing.run(pagedId, projectId, 'P9-PAGED-' + suffix, 'Pagination focus', 'Hull', 'Under Review', 'A');
   const pagedRows = Array.from({ length: 30 }, (_, n) => row('Pagination comment ' + (n + 1), ['Safety'], n === 29));
   await seedDrawing(pagedId, pagedRows);
+  const listPath = '/api/projects/' + projectId + '/comments';
+  const resetPage = page.waitForResponse(response => new URL(response.url()).pathname === listPath);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  const resetResult = await (await resetPage).json();
+  assert.deepEqual(resetResult.pagination, { page: 1, pageSize: 25, total: 34 });
+  assert.equal(resetResult.comments.length, 25);
+  await register.getByText('34 matching comments', { exact: true }).waitFor();
+  const nextPage = page.waitForResponse(response => new URL(response.url()).pathname === listPath && new URL(response.url()).searchParams.get('page') === '2');
+  await page.getByRole('button', { name: 'Next page' }).click();
+  const nextResult = await (await nextPage).json();
+  assert.equal(nextResult.pagination.page, 2); assert.equal(nextResult.comments.length, 9);
+  const firstPageIds = new Set(resetResult.comments.map(item => item.commentId));
+  assert.ok(nextResult.comments.every(item => !firstPageIds.has(item.commentId)));
+  await register.getByText('26–34 of 34 comments', { exact: true }).waitFor();
+  assert.equal(await register.locator('tbody tr').count(), 9);
+  assert.equal(await page.getByRole('button', { name: 'Next page' }).isDisabled(), true);
+  const listUrl = url => url.pathname === listPath;
+  await page.route(listUrl, route => route.abort('failed'), { times: 1 });
+  await page.getByRole('button', { name: 'Previous page' }).click();
+  await page.getByText('Showing the previous successful results.', { exact: false }).waitFor();
+  assert.equal(await register.getByText('26–34 of 34 comments', { exact: true }).count(), 1);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await register.getByText('1–25 of 34 comments', { exact: true }).waitFor();
   const paged = await context.newPage();
   await paged.goto(origin + '/pcf/' + projectId + '/' + pagedId + '#comment=' + pagedRows[29].commentId);
   await paged.locator('[data-comment-focus="true"]').waitFor();

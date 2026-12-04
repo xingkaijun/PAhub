@@ -146,6 +146,7 @@ const ROUTE_EXAMPLES: readonly RouteExample[] = [
   ['POST','/api/projects/proj-test-001/drawings/dwg-001/status','drawing.update','manager'],
   ['GET','/api/projects/proj-test-001/comments','view','viewer'],
   ['GET','/api/projects/proj-test-001/comments.xlsx','view','viewer'],
+  ['GET','/api/projects/proj-test-001/drawings/dwg-001/comments/example/rounds','view','viewer'],
   ['GET','/api/projects/proj-test-001/events','view','viewer'],
   ['GET','/api/projects/proj-test-001/review-tracker','view','viewer'],
   ['PUT','/api/projects/proj-test-001/review-tracker','tracker.edit','reviewer'],
