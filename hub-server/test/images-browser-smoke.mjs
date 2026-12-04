@@ -47,11 +47,26 @@ try {
   const served = await imageResponse; assert.equal(served.status(), 200); assert.match(served.headers()['cache-control'], /immutable/);
   await waitImagesLoaded(host, 1);
   assert.match((await images(host))[0].src, new RegExp('/pcf/proj-test-001/dwg-005/images/' + ownerRef.hash + '$'));
-  // Viewer uses the same source.
+  // Viewer uses the same source and adapts dialog dimensions to the image.
   await host.locator('.image-card img').first().click();
   await host.waitForFunction(() => { const img = document.querySelector('#large-image'); return img && img.complete && img.naturalWidth > 0; });
   assert.match(await host.locator('#large-image').getAttribute('src'), /\/images\/[a-f0-9]{64}$/);
+  const viewerBox = await host.evaluate(() => {
+    const dlg = document.querySelector('#image-dialog');
+    const img = document.querySelector('#large-image');
+    const body = dlg.querySelector('.dialog-body');
+    return {
+      dialogW: dlg.getBoundingClientRect().width,
+      imgW: img.getBoundingClientRect().width,
+      overflowX: body.scrollWidth > body.clientWidth,
+      overflowY: body.scrollHeight > body.clientHeight,
+    };
+  });
+  assert.ok(viewerBox.dialogW < viewerBox.imgW + 80, `image dialog should fit image width, got ${viewerBox.dialogW} for ${viewerBox.imgW}px image`);
+  assert.equal(viewerBox.overflowX, false);
+  assert.equal(viewerBox.overflowY, false);
   await host.keyboard.press('Escape');
+  await host.waitForFunction(() => !document.querySelector('#large-image').hasAttribute('src'));
   // Print Excel in the hub gets the image bytes (re-inlined in the browser).
   const printDownload = host.waitForEvent('download');
   await host.locator('#excel-menu-btn').click(); await host.locator('#print-xlsx-btn').click();

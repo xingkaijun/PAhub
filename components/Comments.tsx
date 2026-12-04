@@ -11,9 +11,9 @@ const inputClass = inventoryStyles.input;
 const emptyOptions: CommentsOptions = { disciplines: [], drawingStatuses: [], commentStatuses: [], rounds: [], tags: [] };
 const numberFormat = new Intl.NumberFormat('en');
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
-type SortKey = 'drawingNo' | 'discipline' | 'drawingStatus' | 'number' | 'round' | 'status' | 'tags' | 'ownerName' | 'ownerComment' | 'builderReply' | 'updatedAt';
+type SortKey = 'drawingTitle' | 'discipline' | 'drawingStatus' | 'number' | 'round' | 'status' | 'tags' | 'ownerName' | 'ownerComment' | 'builderReply' | 'updatedAt';
 const columns: Array<{ key: SortKey; label: string; width: string }> = [
-  { key: 'drawingNo', label: 'Drawing', width: 'min-w-[180px]' },
+  { key: 'drawingTitle', label: 'Drawing', width: 'min-w-[200px]' },
   { key: 'discipline', label: 'Discipline', width: 'min-w-[100px]' },
   { key: 'drawingStatus', label: 'Dwg Status', width: 'min-w-[112px]' },
   { key: 'number', label: 'No', width: 'min-w-[58px]' },
@@ -32,6 +32,7 @@ function pcfLink(projectId: string, drawingId: string, commentId?: string): stri
 }
 
 function sortValue(row: ProjectComment, key: SortKey): string | number | null {
+  if (key === 'drawingTitle') return row.drawingTitle.trim() || row.drawingNo.trim() || null;
   if (key === 'tags') return row.tags.join(', ');
   if (key === 'ownerName') return row.ownerName.trim() || null;
   if (key === 'updatedAt') {
@@ -252,7 +253,7 @@ export const Comments: React.FC<{ projectId: string | null }> = ({ projectId }) 
                   onClick={event => { if (!(event.target as HTMLElement).closest('a,button') && !window.getSelection()?.toString()) openRow(); }}
                   onKeyDown={event => { if (event.target === event.currentTarget && event.key === 'Enter') openRow(); }}
                   className={inventoryStyles.row + ' ' + inventoryStyles.rowHover + ' cursor-pointer align-top focus-visible:outline-teal-500'}>
-                  <td className="max-w-[240px] px-3 py-3 pl-5"><a className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline focus-visible:outline-teal-500" href={href} target="_blank" rel="noopener noreferrer">{row.drawingNo || 'Untitled drawing'}<ExternalLink size={10} className="shrink-0" /></a><p className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-slate-500" title={row.drawingTitle}>{row.drawingTitle}</p></td>
+                  <td className="max-w-[260px] px-3 py-3 pl-5"><a className="inline-flex items-start gap-1 font-semibold leading-snug text-teal-700 hover:underline focus-visible:outline-teal-500" href={href} target="_blank" rel="noopener noreferrer" title={row.drawingTitle || row.drawingNo}><span className="line-clamp-2">{row.drawingTitle || row.drawingNo || 'Untitled drawing'}</span><ExternalLink size={10} className="mt-0.5 shrink-0" /></a>{row.drawingTitle && row.drawingNo && <p className="mt-1 truncate text-[10px] leading-relaxed text-slate-500" title={row.drawingNo}>{row.drawingNo}</p>}</td>
                   <td className="px-3 py-3 text-[11px]">{row.discipline || '—'}</td>
                   <td className="px-3 py-3"><span className={inventoryBadgeClass(row.drawingStatus)}>{row.drawingStatus || '—'}</span></td>
                   <td className="px-3 py-3 tabular-nums"><a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold text-teal-700 hover:underline" aria-label={'Open comment ' + row.number + ' for ' + row.drawingNo}>{row.number}</a>{row.hasImages && <span className="mt-2 flex text-slate-400" title="Images available in PCF"><Image size={12} aria-label="Has images" /></span>}</td>
