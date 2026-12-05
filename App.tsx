@@ -630,8 +630,8 @@ const App: React.FC = () => {
       </main >
 
       {/* Footer */}
-      < footer className="bg-white/40 backdrop-blur-md border-t border-slate-200/50 px-8 py-3 text-[8px] font-[1000] uppercase tracking-[0.3em] text-slate-400 flex flex-col md:flex-row justify-between no-print items-center shrink-0" >
-        <div className="flex items-center gap-8">
+      < footer className="bg-white/40 backdrop-blur-md border-t border-slate-200/50 px-8 py-2.5 text-[8px] font-[1000] uppercase tracking-[0.3em] text-slate-400 flex flex-col md:flex-row flex-wrap gap-2 justify-between no-print items-center shrink-0" >
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
           <div className="flex items-center gap-2">
             <span className="text-slate-300 font-bold tracking-normal">© 2025</span>
             <span className="text-slate-900 tracking-[0.4em]">PG SHIPMANAGEMENT</span>
@@ -644,10 +644,10 @@ const App: React.FC = () => {
             <div className="w-1 h-1 bg-teal-500 rounded-full" />
             Developped by Kevin @ Newbuilding
           </div>
+          <SaveStatusBar />
         </div>
 
-        <div className="flex items-center gap-8 mt-2 md:mt-0">
-
+        <div className="flex items-center gap-4 mt-2 md:mt-0">
           <div className="flex items-center gap-1.5 text-slate-300 group">
             <Code size={12} className="group-hover:text-teal-500 transition-colors" />
             <span className="tracking-widest">PA-V3.1-LTD</span>
@@ -660,7 +660,6 @@ const App: React.FC = () => {
 
       {/* Unsaved Changes Indicator */}
       <UnsavedChangesIndicator />
-      <SaveStatusBar />
     </div >
   );
 };

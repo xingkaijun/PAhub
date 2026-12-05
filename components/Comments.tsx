@@ -43,28 +43,49 @@ function RoundHistory({ projectId, drawingId, commentId, id, href }: { projectId
     return () => controller.abort();
   }, [projectId, drawingId, commentId]);
 
-  return <section id={id} aria-label="Round history" aria-busy={!rounds && !error} className="w-[min(66rem,calc(100vw-5rem))] space-y-3 py-1">
+  return <section id={id} aria-label="Round history" aria-busy={!rounds && !error} className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h4 className="font-bold text-slate-800">Round history</h4>
-      <a className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline" href={href} target="_blank" rel="noopener noreferrer">Open in PCF <ExternalLink size={10} aria-hidden="true" /></a>
-    </div>
-    {error ? <p role="alert" className="text-rose-800">{error}</p> : !rounds ? <p role="status" className="text-slate-500">Loading round history…</p> : !rounds.length ? <p className="text-slate-500">No rounds recorded.</p> : rounds.map(round => <div key={round.round} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-      <h5 className="mb-2 font-semibold text-teal-800">Round {roundToLetters(round.round)}</h5>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <RoundMessage label="Owner comment" text={round.ownerComment} name={round.ownerName} date={round.ownerDate} hasImages={round.ownerHasImages} />
-        <RoundMessage label="Builder reply" text={round.builderReply} name={round.builderName} date={round.builderReplyDate} hasImages={round.builderHasImages} />
+      <div className="flex items-center gap-2">
+        <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-700">Round history</h4>
+        {rounds && rounds.length > 0 && <span className={inventoryStyles.badge + ' border-teal-200 bg-teal-50 text-teal-700'}>{rounds.length} {rounds.length === 1 ? 'round' : 'rounds'}</span>}
       </div>
-    </div>)}
+      <a className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[10px] font-bold text-teal-700 shadow-xs transition-colors hover:border-teal-200 hover:bg-teal-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500" href={href} target="_blank" rel="noopener noreferrer">Open in PCF <ExternalLink size={11} aria-hidden="true" /></a>
+    </div>
+    {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[11px] text-rose-800">{error}</p>
+      : !rounds ? <p role="status" className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-[11px] text-slate-500">Loading round history…</p>
+      : !rounds.length ? <p className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-[11px] text-slate-500">No rounds recorded.</p>
+      : <div className="space-y-2.5">{rounds.map((round, index) => {
+        const letter = roundToLetters(round.round);
+        const isLatest = rounds.length > 1 && index === rounds.length - 1;
+        return <article key={round.round} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-teal-200 bg-teal-50 px-1.5 text-[10px] font-black text-teal-700">{letter || round.round}</span>
+              <h5 className="text-[11px] font-bold text-slate-800">Round {letter}</h5>
+            </div>
+            {isLatest && <span className={inventoryStyles.badge + ' border-teal-200 bg-teal-50 text-teal-700'}>Latest</span>}
+          </header>
+          <div className="grid divide-y divide-slate-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+            <RoundMessage label="Owner comment" tone="owner" text={round.ownerComment} name={round.ownerName} date={round.ownerDate} hasImages={round.ownerHasImages} />
+            <RoundMessage label="Builder reply" tone="builder" text={round.builderReply} name={round.builderName} date={round.builderReplyDate} hasImages={round.builderHasImages} />
+          </div>
+        </article>;
+      })}</div>}
   </section>;
 }
 
-function RoundMessage({ label, text, name, date, hasImages }: { label: string; text: string; name: string; date: string; hasImages: boolean }) {
+function RoundMessage({ label, tone, text, name, date, hasImages }: { label: string; tone: 'owner' | 'builder'; text: string; name: string; date: string; hasImages: boolean }) {
   const metadata = [name, date && safeFormatDate(date, 'dd MMM yyyy')].filter(Boolean).join(' · ');
-  return <div className="min-w-0">
-    <div className="font-semibold text-slate-700">{label}</div>
-    {metadata && <p className="mt-1 text-[10px] text-slate-500">{metadata}</p>}
-    <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed">{text || (hasImages ? 'See attached images in PCF.' : '—')}</p>
-    {!!text && hasImages && <p className="mt-1 text-[10px] text-slate-500">Images available in PCF</p>}
+  return <div className="min-w-0 px-4 py-3">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+        <span className={`h-1.5 w-1.5 rounded-full ${tone === 'owner' ? 'bg-[var(--inventory-accent,#006a63)]' : 'bg-slate-400'}`} aria-hidden="true" />
+        {label}
+      </span>
+      {metadata && <span className="text-[10px] text-slate-400">{metadata}</span>}
+    </div>
+    <p className={`mt-2 whitespace-pre-wrap break-words text-[11px] leading-relaxed ${text ? 'text-slate-700' : 'text-slate-400'}`}>{text || (hasImages ? 'See attached images in PCF.' : '—')}</p>
+    {!!text && hasImages && <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-500"><Image size={11} aria-hidden="true" />Images available in PCF</p>}
   </div>;
 }
 
@@ -247,7 +268,7 @@ export const Comments: React.FC<{ projectId: string | null }> = ({ projectId }) 
           <h3 className="text-xs font-bold text-slate-700">Comments register <span className="ml-2 font-normal text-slate-400">{numberFormat.format(total)} matching comments</span></h3>
           <span role="status" className="text-[10px] text-slate-400">{loading ? 'Loading register…' : 'Click a row to open its comment in a new PCF tab.'}</span>
         </div>
-        <div className={'max-h-[max(28rem,calc(100dvh-10rem))] flex-none overflow-auto transition-opacity motion-reduce:transition-none ' + (loading && result ? 'opacity-50' : '')} tabIndex={0} role="region" aria-label="Scrollable comments table">
+        <div className={'max-h-[max(28rem,calc(100dvh-10rem))] flex-none overflow-auto transition-opacity motion-reduce:transition-none ' + (loading && result ? 'opacity-50' : '')} style={{ containerType: 'inline-size' }} tabIndex={0} role="region" aria-label="Scrollable comments table">
           <table className="w-full border-collapse text-left text-xs">
             <caption className="sr-only">Project comments, first round per comment. Sort using column headings and expand rows for round history.</caption>
             <thead className="sticky top-0 z-10 bg-slate-50 text-[10px] font-bold text-slate-500">
@@ -268,19 +289,19 @@ export const Comments: React.FC<{ projectId: string | null }> = ({ projectId }) 
                 return <React.Fragment key={rowKey}><tr tabIndex={0} aria-label={'Open comment ' + row.number + ' for ' + row.drawingNo}
                   onClick={event => { if (!(event.target as HTMLElement).closest('a,button') && !window.getSelection()?.toString()) openRow(); }}
                   onKeyDown={event => { if (event.target === event.currentTarget && event.key === 'Enter') openRow(); }}
-                  className={inventoryStyles.row + ' ' + inventoryStyles.rowHover + ' cursor-pointer align-top focus-visible:outline-teal-500'}>
-                  <td className="max-w-[260px] px-3 py-3 pl-5"><a className="inline-flex items-start gap-1 font-semibold leading-snug text-teal-700 hover:underline focus-visible:outline-teal-500" href={href} target="_blank" rel="noopener noreferrer" title={row.drawingTitle || row.drawingNo}><span className="line-clamp-2">{row.drawingTitle || row.drawingNo || 'Untitled drawing'}</span><ExternalLink size={10} className="mt-0.5 shrink-0" /></a>{row.drawingTitle && row.drawingNo && <p className="mt-1 truncate text-[10px] leading-relaxed text-slate-500" title={row.drawingNo}>{row.drawingNo}</p>}</td>
+                  className={inventoryStyles.row + ' ' + (isExpanded ? 'bg-teal-50' : inventoryStyles.rowHover) + ' cursor-pointer align-top focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500'}>
+                  <td className={'max-w-[260px] px-3 py-3 pl-5' + (isExpanded ? ' shadow-[inset_3px_0_0_0_var(--inventory-accent,#006a63)]' : '')}><a className="inline-flex items-start gap-1 font-semibold leading-snug text-teal-700 hover:underline focus-visible:outline-teal-500" href={href} target="_blank" rel="noopener noreferrer" title={row.drawingTitle || row.drawingNo}><span className="line-clamp-2">{row.drawingTitle || row.drawingNo || 'Untitled drawing'}</span><ExternalLink size={10} className="mt-0.5 shrink-0" /></a>{row.drawingTitle && row.drawingNo && <p className="mt-1 truncate text-[10px] leading-relaxed text-slate-500" title={row.drawingNo}>{row.drawingNo}</p>}</td>
                   <td className="px-3 py-3 text-[11px]">{row.discipline || '—'}</td>
                   <td className="px-3 py-3"><span className={inventoryBadgeClass(row.drawingStatus)}>{row.drawingStatus || '—'}</span></td>
                   <td className="px-3 py-3 tabular-nums"><a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold text-teal-700 hover:underline" aria-label={'Open comment ' + row.number + ' for ' + row.drawingNo}>{row.number}</a>{row.hasImages && <span className="mt-2 flex text-slate-400" title="Images available in PCF"><Image size={12} aria-label="Has images" /></span>}</td>
-                  <td className="px-3 py-3"><span className={inventoryBadgeClass(roundLabel, 'round')}>{roundLabel}</span>{row.roundCount > 0 && <button type="button" className="mt-1 flex items-center gap-1 whitespace-nowrap text-[10px] font-semibold text-teal-700 hover:underline focus-visible:outline-teal-500" aria-expanded={isExpanded} aria-controls={isExpanded ? historyId : undefined} disabled={loading} onClick={() => setExpanded(isExpanded ? null : rowKey)}>{isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{isExpanded ? 'Hide rounds' : `${row.roundCount} ${row.roundCount === 1 ? 'round' : 'rounds'}`}</button>}</td>
+                  <td className="px-3 py-3"><div className="flex flex-col items-start gap-1.5"><span className={inventoryBadgeClass(roundLabel, 'round')}>{roundLabel}</span>{row.roundCount > 0 && <button type="button" className={'inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-1 ' + (isExpanded ? 'border-transparent bg-[var(--inventory-accent,#006a63)] text-white shadow-xs' : row.roundCount > 1 ? 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100/70' : 'border-slate-200 bg-white text-slate-500 hover:border-teal-200 hover:text-teal-700')} aria-expanded={isExpanded} aria-controls={isExpanded ? historyId : undefined} disabled={loading} onClick={() => setExpanded(isExpanded ? null : rowKey)}>{isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}{isExpanded ? 'Hide rounds' : `${row.roundCount} ${row.roundCount === 1 ? 'round' : 'rounds'}`}</button>}</div></td>
                   <td className="px-3 py-3"><span className={inventoryBadgeClass(row.status)}>{statusLabel(row.status)}</span></td>
                   <td className="px-3 py-3"><div className="flex max-w-[180px] flex-wrap gap-1">{row.tags.length ? row.tags.map(tag => <span key={tag} className={inventoryBadgeClass(tag, 'tag')}>{tag}</span>) : '—'}</div></td>
                   <td className="px-3 py-3 text-[11px] text-slate-600">{first?.ownerName || '—'}</td>
                   <td className="max-w-[360px] px-3 py-3">{first?.ownerDate && <p className="mb-1 text-[10px] text-slate-400">{safeFormatDate(first.ownerDate, 'dd MMM yyyy')}</p>}<p className="line-clamp-12 whitespace-pre-wrap break-words text-[11px] leading-relaxed" title={first?.ownerComment}>{first?.ownerComment || (first?.ownerHasImages ? 'See attached images in PCF.' : '—')}</p></td>
                   <td className="max-w-[360px] px-3 py-3">{first?.builderReplyDate && <p className="mb-1 text-[10px] text-slate-400">{safeFormatDate(first.builderReplyDate, 'dd MMM yyyy')}</p>}<p className="line-clamp-12 whitespace-pre-wrap break-words text-[11px] leading-relaxed" title={first?.builderReply}>{first?.builderReply || (first?.builderHasImages ? 'See attached images in PCF.' : '—')}</p></td>
                   <td className="whitespace-nowrap px-3 py-3 text-[10px] text-slate-500" title={row.updatedAt}>{safeFormatDate(row.updatedAt, 'dd MMM yyyy')}<p className="mt-1 text-slate-400">{safeFormatDate(row.updatedAt, 'HH:mm')}</p></td>
-                </tr>{isExpanded && <tr><td colSpan={columns.length} className="bg-slate-50 px-5 py-3"><RoundHistory projectId={projectId} drawingId={row.drawingId} commentId={row.commentId} id={historyId} href={href} /></td></tr>}</React.Fragment>;
+                </tr>{isExpanded && <tr className="bg-slate-50"><td colSpan={columns.length} className="bg-slate-50 p-0 align-top"><div className="sticky left-0 bg-slate-50 px-5 py-4 shadow-[inset_3px_0_0_0_var(--inventory-accent,#006a63)] sm:px-7" style={{ width: '100cqw', maxWidth: '100%' }}><RoundHistory projectId={projectId} drawingId={row.drawingId} commentId={row.commentId} id={historyId} href={href} /></div></td></tr>}</React.Fragment>;
               })}
               {!pageRows.length && <tr><td colSpan={columns.length} className="px-5 py-14 text-center text-sm text-slate-400">{loading ? 'Loading comments…' : error && !result ? 'Comments are unavailable. Use Refresh to try again.' : result ? 'No comments match the loaded filters.' : 'Load the comments register to get started.'}</td></tr>}
             </tbody>
