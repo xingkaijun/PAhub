@@ -1,0 +1,793 @@
+/*
+ * Scoped pure-CSS extensions for PAhub Inventory Demo (nbins-ui)
+ * Uses --nb-* design tokens exclusively; zero Tailwind utilities.
+ */
+
+/* ---------- Hero Progress & Actions ---------- */
+.paHeroRulerWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 170px;
+  padding: 8px 12px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.paHeroRulerHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.paHeroRulerPct {
+  font-family: var(--nb-serif);
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--nb-accent-ink);
+  line-height: 1;
+}
+
+/* ---------- Command Terminal ---------- */
+.paTerminal {
+  margin-top: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.paTerminal:focus-within {
+  border-color: var(--nb-accent);
+  box-shadow: var(--nb-focus-ring), var(--nb-sh-1);
+}
+
+.paTerminalForm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.paTerminalIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  flex-shrink: 0;
+}
+
+.paTerminal.isReadOnly .paTerminalIcon {
+  background: var(--nb-st-neutral-bg);
+  color: var(--nb-st-neutral);
+}
+
+.paTerminalInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--nb-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nb-ink-1);
+  outline: none;
+}
+
+.paTerminalInput::placeholder {
+  color: var(--nb-muted-1);
+  font-weight: 500;
+}
+
+.paTerminalInput:disabled {
+  cursor: not-allowed;
+  color: var(--nb-muted-1);
+}
+
+.paTerminalHints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--nb-line-1);
+}
+
+.paTerminalHintLabel {
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.paTerminalChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 999px;
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.paTerminalChip:hover {
+  border-color: var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+}
+
+.paTerminalChip span {
+  font-family: var(--nb-sans);
+  font-weight: 600;
+  color: var(--nb-muted-1);
+}
+
+/* ---------- Grouped Status Filter Strip ---------- */
+.paModeGroups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: var(--nb-card);
+  border: 1px solid var(--nb-line-1);
+  border-radius: 12px;
+  box-shadow: var(--nb-sh-1);
+}
+
+.paModeDivider {
+  width: 1px;
+  height: 20px;
+  background: var(--nb-line-2);
+  margin: 0 3px;
+}
+
+.paProgressPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid var(--nb-accent-line);
+  border-radius: 999px;
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.paModeToneWarn.isActive {
+  border-color: var(--nb-st-warn);
+  background: var(--nb-st-warn);
+  color: #ffffff;
+}
+
+.paModeToneDanger.isActive {
+  border-color: var(--nb-st-danger);
+  background: var(--nb-st-danger);
+  color: #ffffff;
+}
+
+.paModeToneInfo.isActive {
+  border-color: var(--nb-st-info);
+  background: var(--nb-st-info);
+  color: #ffffff;
+}
+
+/* ---------- Inventory Table Enhancements ---------- */
+.paTable {
+  min-width: 1120px;
+}
+
+.paTable th,
+.paTable td {
+  padding: 7px 6px;
+}
+
+.paTable td.cellCheckbox {
+  width: 30px;
+  text-align: center;
+}
+
+.paColId { width: 64px; }
+.paColCode { width: 124px; }
+.paColVer { width: 44px; text-align: center; }
+.paColRd { width: 38px; text-align: center; }
+.paColDisc { width: 112px; }
+.paColTitle { width: 220px; }
+.paColDate { width: 70px; text-align: center; }
+.paColWait { width: 48px; text-align: center; }
+.paColDeadline { width: 76px; }
+.paColDays { width: 52px; text-align: center; }
+.paColAssignees { width: 82px; }
+.paColStatus { width: 108px; text-align: center; }
+.paColCmt { width: 48px; text-align: center; }
+.paColOpen { width: 48px; text-align: center; }
+.paColCheck { width: 48px; text-align: center; }
+.paColActions { width: 34px; text-align: right; }
+
+.paIdCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.paRemarkDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.paRemarkDot--urgent { background: var(--nb-st-danger); box-shadow: 0 0 0 3px var(--nb-st-danger-bg); }
+.paRemarkDot--hold { background: var(--nb-st-warn); box-shadow: 0 0 0 3px var(--nb-st-warn-bg); }
+.paRemarkDot--tag { background: var(--nb-st-info); box-shadow: 0 0 0 3px var(--nb-st-info-bg); }
+.paRemarkDot--note { background: var(--nb-accent); box-shadow: 0 0 0 3px var(--nb-accent-soft); }
+
+.paCodeLink {
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--nb-accent-ink);
+  white-space: nowrap;
+}
+
+.paTitleCell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.paTitleText {
+  font-weight: 600;
+  color: var(--nb-ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paPcfDot {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.paChipCode {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--nb-surface-strong);
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--nb-ink-2);
+}
+
+.paDiscTag {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--nb-ink-2);
+}
+
+.paSortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.paSortBtn:hover {
+  color: var(--nb-accent);
+}
+
+.paAvatarGroup {
+  display: inline-flex;
+  align-items: center;
+}
+
+.paAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--nb-accent);
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+}
+
+.paAvatar + .paAvatar {
+  margin-left: -6px;
+}
+
+.paAvatarUnset {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.paStatusSelectWrap {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.paStatusSelectWrap select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.paStatusSelectWrap select:disabled {
+  cursor: not-allowed;
+}
+
+.paOverdueHint {
+  font-family: var(--nb-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--nb-st-danger);
+}
+
+.paMetricPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+}
+
+.paMetricPill--danger { background: var(--nb-st-danger-bg); color: var(--nb-st-danger); }
+.paMetricPill--warn { background: var(--nb-st-warn-bg); color: var(--nb-st-warn); }
+.paMetricPill--success { background: var(--nb-st-success-bg); color: var(--nb-st-success); }
+.paMetricPill--muted { background: transparent; color: var(--nb-muted-1); font-weight: 500; }
+
+.paDeadlineText {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+}
+
+.paDeadlineText.isOverdue {
+  color: var(--nb-st-danger);
+  font-weight: 700;
+}
+
+.paCheckBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--nb-line);
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.paCheckBtn:hover:not(:disabled) {
+  transform: scale(1.06);
+  border-color: var(--nb-accent-line);
+}
+
+.paCheckBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.paCheckBtn.isSynced {
+  border-color: var(--nb-st-success);
+  background: var(--nb-st-success);
+  color: #ffffff;
+}
+
+.paCheckBtn.isPendingSync {
+  border-color: var(--nb-st-info);
+  background: var(--nb-st-info);
+  color: #ffffff;
+}
+
+.paRowDangerBtn {
+  color: var(--nb-muted-1);
+}
+
+.paRowDangerBtn:hover:not(:disabled) {
+  color: var(--nb-st-danger);
+  border-color: #fecdd3;
+  background: var(--nb-st-danger-bg);
+}
+
+/* ---------- Warm-Paper Drawer Helpers ---------- */
+.paDrawerMetaGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.paDrawerMetaCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.paDrawerMetaCell strong {
+  font-family: var(--nb-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.paSectionCard {
+  background: var(--nb-paper-card);
+  border: 1px solid var(--nb-paper-line);
+  border-radius: 14px;
+  padding: 15px 16px;
+  box-shadow: var(--nb-paper-sh-1);
+}
+
+.paSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.paSectionTitle {
+  margin: 0;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-ink-2);
+}
+
+.paFormGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.paField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.paField label {
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.paInput {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-radius-sm);
+  background: #ffffff;
+  color: var(--nb-ink-1);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.paInput:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  box-shadow: var(--nb-focus-ring);
+}
+
+.paInput:disabled,
+.paInput[readonly] {
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  cursor: not-allowed;
+}
+
+.paAssigneeWrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.paAssigneeChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--nb-paper-line);
+  border-radius: 999px;
+  background: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.paAssigneeChip.isSelected {
+  border-color: var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+}
+
+.paTrackerBadge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nb-st-neutral-bg);
+  color: var(--nb-st-neutral);
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.paTrackerBadge.isDone {
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+}
+
+.paRemarkList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paRemarkRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--nb-paper-card);
+  border: 1px solid var(--nb-paper-line);
+  border-left: 3px solid var(--nb-accent);
+  border-radius: 10px;
+}
+
+.paRemarkRow--urgent { border-left-color: var(--nb-st-danger); background: #fff9f8; }
+.paRemarkRow--hold { border-left-color: var(--nb-st-warn); background: #fffcf5; }
+.paRemarkRow--tag { border-left-color: var(--nb-st-info); background: #f8fbff; }
+
+.paRemarkRow.isResolved {
+  opacity: 0.6;
+}
+
+.paRemarkRow.isResolved .paRemarkContent {
+  text-decoration: line-through;
+}
+
+.paRemarkContent {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--nb-ink-1);
+}
+
+.paRemarkDate {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+  white-space: nowrap;
+}
+
+.paQuickTagBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.paDialogList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paDialogRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 10px;
+  background: var(--nb-card-soft);
+}
+
+.paTeamRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 10px;
+  background: var(--nb-card-soft);
+}
+
+@media (max-width: 1120px) {
+  .summaryGrid.summaryGrid--wide-second {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .summaryGrid.summaryGrid--wide-second .summaryCard:nth-child(2) {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 760px) {
+  .summaryGrid.summaryGrid--wide-second {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .summaryGrid.summaryGrid--wide-second .summaryCard:nth-child(2) {
+    order: 10;
+    grid-column: 1 / -1;
+  }
+  .summaryGrid.summaryGrid--wide-second .summaryCard:nth-child(6) {
+    grid-column: 1 / -1;
+  }
+  .paTable { min-width: 0; }
+  .paTable .paColVer,
+  .paTable .paColRd,
+  .paTable .paColDate,
+  .paTable .paColWait,
+  .paTable .paColDays,
+  .paTable .paColStatus,
+  .paTable .paColCmt,
+  .paTable .paColOpen,
+  .paTable .paColCheck,
+  .paTable .paColActions {
+    width: auto;
+    text-align: left;
+  }
+  .paTable tbody td.cellCheckbox::before,
+  .paTable tbody td.cellReport::before {
+    display: none;
+  }
+  .paTable tbody td.cellReport {
+    top: 8px;
+    right: 8px;
+  }
+  .paDrawerMetaGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .paFormGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nbSegGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .paModeDivider { display: none; }
+}
+
+/* ---------- Print Sheet (Formal A4 Header & List) ---------- */
+.paPrintSheet {
+  display: none;
+}
+
+@media print {
+  .shell { display: none !important; }
+  .paPrintSheet {
+    display: block !important;
+    width: 210mm;
+    margin: 0 auto;
+    padding: 14mm;
+    background: #ffffff;
+    color: #0f172a;
+  }
+  .paPrintHeader {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+    border-bottom: 2px solid #0f172a;
+  }
+  .paPrintBrand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .paPrintBrand h1 {
+    margin: 2px 0 0;
+    font-family: var(--nb-serif);
+    font-size: 24px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .paPrintRef {
+    text-align: right;
+    font-family: var(--nb-mono);
+    font-size: 10px;
+    color: var(--nb-muted-1);
+  }
+  .paPrintBanner {
+    display: flex;
+    justify-content: space-between;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    border: 1px solid var(--nb-accent-line);
+    border-radius: 8px;
+    background: var(--nb-accent-soft);
+    font-family: var(--nb-mono);
+    font-size: 10px;
+    color: var(--nb-accent-ink);
+  }
+  .paPrintTable th,
+  .paPrintTable td {
+    padding: 5px 6px;
+    font-size: 9.5px;
+    border-bottom: 1px solid #cbd5e1;
+  }
+}
