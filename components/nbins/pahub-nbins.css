@@ -829,7 +829,145 @@
   }
 }
 
+/* ---------- Header Identity Menu \u0026 Auth Notice ---------- */
+.paIdentity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.paIdentityName {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.paIdentityRole {
+  display: inline-block;
+  margin-left: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(204, 251, 241, 0.9);
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  vertical-align: 1px;
+}
+
+.paIdentityBtn {
+  gap: 6px;
+}
+
+.paIdentityChevron {
+  transition: transform 0.18s var(--nb-ease);
+}
+
+.paIdentityChevron.isOpen {
+  transform: rotate(180deg);
+}
+
+.paIdentityMenu {
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 176px;
+  padding: 6px;
+  background: var(--nb-card);
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-r-card);
+  box-shadow: var(--nb-shadow-pop);
+  color: var(--nb-ink-1);
+  font-family: var(--nb-sans);
+  font-size: 12px;
+  text-align: left;
+}
+
+.paIdentityMenuForm {
+  display: block;
+  margin: 0;
+}
+
+.paIdentityMenuItem {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--nb-radius-sm);
+  background: transparent;
+  color: var(--nb-ink-1);
+  font-family: var(--nb-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.paIdentityMenuItem:hover,
+.paIdentityMenuItem:focus-visible {
+  outline: none;
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+}
+
+.paAuthNotice {
+  position: fixed;
+  left: 50%;
+  top: 12px;
+  z-index: 100;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 10px 12px;
+  background: var(--nb-st-warn-bg);
+  border: 1px solid var(--nb-line);
+  border-left: 3px solid var(--nb-st-warn);
+  border-radius: var(--nb-r-card);
+  box-shadow: var(--nb-sh-2);
+  color: var(--nb-st-warn);
+  font-family: var(--nb-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.paAuthNoticeText {
+  color: var(--nb-ink-1);
+  overflow-wrap: anywhere;
+}
+
+.paAuthNoticeClose {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--nb-radius-sm);
+  background: transparent;
+  color: var(--nb-st-warn);
+  font-family: var(--nb-sans);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.paAuthNoticeClose:hover {
+  background: color-mix(in srgb, var(--nb-st-warn) 12%, transparent);
+}
+
 @media print {
+  .paAuthNotice {
+    display: none !important;
+  }
   .paShell {
     height: auto !important;
     overflow: visible !important;
