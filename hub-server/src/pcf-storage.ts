@@ -1,5 +1,5 @@
 import { writeAudit } from './audit.ts';
-import { readFileSync, readdirSync, unlinkSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, unlinkSync, existsSync } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -14,8 +14,14 @@ import * as modelV26 from './pcf-v26.ts';
 import { validateJSON } from './pcf-schema.ts';
 import { initData, reconcile, roundNumber, roundLabel, registerFields, fail, type PcfData, type Actor, type RequestActor, type Op, applyOps } from './pcf-model.ts';
 
+function fileSignature(file: string) {
+  const s = statSync(file, { bigint: true });
+  return [s.mtimeNs, s.ctimeNs, s.size].join(':');
+}
+
 export class PcfStorage {
   private queues = new Map<string, Promise<unknown>>();
+  private indexVerified = new Map<string, { sig: string; rev: number; filePath: string }>();
   readonly images: PcfImageStore;
   constructor(readonly db: DatabaseSync, readonly dataDir: string, private readonly now: () => number = Date.now) { this.images = new PcfImageStore(dataDir); }
   file(p: string, d: string) { return path.join(this.dataDir, 'pcf', p, d + '.json'); }
@@ -44,14 +50,37 @@ export class PcfStorage {
   index(p: string) {
     // Also repair a crash between file rename and SQLite commit on project listing.
     const dir = path.join(this.dataDir, 'pcf', p);
-    if (existsSync(dir)) for (const name of readdirSync(dir)) if (/^[A-Za-z0-9_-]+\.(json|html)$/.test(name)) {
-      const id = name.slice(0, -5); if (this.db.prepare('SELECT 1 FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(p, id)) this.load(p, id);
+    if (existsSync(dir)) {
+      const activeIds = new Set(
+        (this.db.prepare('SELECT id FROM drawings WHERE project_id=? AND COALESCE(_deleted,0)=0').all(p) as Array<{ id: string }>).map(row => String(row.id)),
+      );
+      const metaById = new Map(
+        (this.db.prepare('SELECT drawing_id,rev,file_path FROM pcf_index WHERE project_id=?').all(p) as Array<{ drawing_id: string; rev: number; file_path: string }>)
+          .map(row => [String(row.drawing_id), row]),
+      );
+      const seen = new Set<string>();
+      for (const name of readdirSync(dir)) {
+        if (!/^[A-Za-z0-9_-]+\.(json|html)$/.test(name)) continue;
+        const id = name.slice(0, -5);
+        if (seen.has(id) || !activeIds.has(id)) continue;
+        seen.add(id);
+        const target = this.storedFile(p, id);
+        if (!existsSync(target)) continue;
+        const sig = fileSignature(target);
+        const relative = path.relative(this.dataDir, target).split(path.sep).join('/');
+        const cached = this.indexVerified.get(p + '/' + id);
+        const meta = metaById.get(id);
+        if (!cached || !meta || cached.sig !== sig || Number(meta.rev) !== cached.rev || meta.file_path !== relative || cached.filePath !== relative) {
+          this.load(p, id);
+        }
+      }
     }
     return this.db.prepare("SELECT * FROM pcf_index WHERE project_id=? ORDER BY drawing_id").all(p);
   }
   load(p: string, d: string) {
     this.drawing(p, d); const file = this.storedFile(p, d);
     if (!existsSync(file)) fail('PCF not found', 404);
+    const sig = fileSignature(file);
     const text = readFileSync(file, 'utf8'), data = this.storedData(file, text), rev = Number(data.hub?.rev);
     if (!Number.isSafeInteger(rev) || rev < 1) fail('Invalid stored PCF revision', 500);
     // Legacy inline images (before hub:migrate-pcf-images) are served as references; the next save persists them.
@@ -62,6 +91,7 @@ export class PcfStorage {
       if (meta && Number(meta.rev) > rev) fail('PCF file/index revision mismatch; restore backup', 500);
       this.transaction(() => this.indexWrite(p, d, data));
     }
+    this.indexVerified.set(p + '/' + d, { sig, rev, filePath: relative });
     return { data, rev };
   }
   /** load() with every image reference re-inlined as a data URL, for self-contained offline copies. */
@@ -109,6 +139,8 @@ export class PcfStorage {
     catch (e) { if (renamed) { if (old) atomicWrite(file, old); else unlinkSync(file); } history?.rollback(); throw e; }
     // Retention is maintenance after a successful write; never reject an already committed save.
     try { history?.commit(data.hub.rev); } catch (error) { console.warn('PCF history retention deferred', error); }
+    const relative = path.relative(this.dataDir, file).split(path.sep).join('/');
+    this.indexVerified.set(p + '/' + d, { sig: fileSignature(file), rev: data.hub.rev, filePath: relative });
     return data.hub.rev;
   }
   // Status transitions use the same document transaction, clocks and history as PCF edits.

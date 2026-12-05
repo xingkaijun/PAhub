@@ -1,9 +1,12 @@
 import { createHmac, createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PcfStorage, parseHTML, atomicWrite } from './pcf-storage.ts';
-import { createZip } from './zip.ts';
-import { renderTemplate } from './pcf-template.ts';
+import { atomicWriteAsync } from './atomic-write.ts';
+import { scriptJSON } from './pcf-html.ts';
+import { createZipAsync } from './zip.ts';
+import { currentTemplate, splitDataBlock } from './pcf-template.ts';
 import { comparableImages } from './pcf-images.ts';
 import { cleanContent, entity, applyOps, fail, safeId, cleanupLegacyImport, initData, type Actor, type PcfData, type Op } from './pcf-model.ts';
 import { validateJSON } from './pcf-schema.ts';
@@ -42,10 +45,16 @@ export function externalData(source: PcfData): PcfData {
     approvalControl: pick(source.approvalControl, ['lastOpen','source','reason']), settings: pick(source.settings, ['fontSize','autoSaveSeconds']),
   };
 }
+let cachedStandaloneSplit: { source: string; prefix: string; suffix: string } | undefined;
 export function standaloneHTML(data: PcfData) {
-  const html = renderTemplate(data).replace(/\/\/ PAhub adapter:[\s\S]*?(?=^const TEXT_COLORS=)/m, 'const hubMode=false,hubBase=null;function hubMark(){}\n');
-  const start = html.indexOf('if(hubMode){data=hubExternal(data);'), end = html.indexOf("root.querySelector('#pcf-data')", start);
-  return start < 0 ? html : html.slice(0,start) + html.slice(end);
+  const source = currentTemplate();
+  if (!cachedStandaloneSplit || cachedStandaloneSplit.source !== source) {
+    const html = source.replace(/\/\/ PAhub adapter:[\s\S]*?(?=^const TEXT_COLORS=)/m, 'const hubMode=false,hubBase=null;function hubMark(){}\n');
+    const start = html.indexOf('if(hubMode){data=hubExternal(data);'), end = html.indexOf("root.querySelector('#pcf-data')", start);
+    const stripped = start < 0 ? html : html.slice(0, start) + html.slice(end);
+    cachedStandaloneSplit = { source, ...splitDataBlock(stripped) };
+  }
+  return cachedStandaloneSplit.prefix + scriptJSON(data) + cachedStandaloneSplit.suffix;
 }
 function hasReplyContent(r: any): boolean {
   const text = String(r?.reply?.text || '').replace(/[\s​-‍﻿]/g, '');
@@ -62,19 +71,30 @@ function unansweredPastRounds(data: PcfData, round: number): string[] {
     c.rounds.filter((r: any) => r.number < round && !hasReplyContent(r)).map((r: any) => r.id));
 }
 function readonlyPart(data: PcfData, round: number) {
-  const copy = structuredClone(data); delete copy.updatedAt;
+  const copy: any = { ...data };
+  delete copy.updatedAt;
   const writable = new Set<string>(Array.isArray(copy.export?.writableRounds) ? copy.export.writableRounds : []);
   if (copy.export) {
-    delete copy.export.ownerHmac;
+    const exp: any = { ...copy.export };
+    delete exp.ownerHmac;
     // Builder-generated envelope fields are not Owner business data.
-    for (const field of ['replyClientId', 'replySeq', 'replyGeneratedAt']) delete copy.export[field];
+    for (const field of ['replyClientId', 'replySeq', 'replyGeneratedAt']) delete exp[field];
+    copy.export = exp;
   }
-  for (const c of copy.comments || []) {
-    delete c.updatedAt;
-    for (const r of c.rounds || []) {
-      delete r.updatedAt;
-      if (c.status === 'open' && (r.number === round || writable.has(r.id))) delete r.reply;
-    }
+  if (Array.isArray(copy.comments)) {
+    copy.comments = copy.comments.map((c: any) => {
+      const commentCopy: any = { ...c };
+      delete commentCopy.updatedAt;
+      if (Array.isArray(commentCopy.rounds)) {
+        commentCopy.rounds = commentCopy.rounds.map((r: any) => {
+          const roundCopy: any = { ...r };
+          delete roundCopy.updatedAt;
+          if (c.status === 'open' && (r.number === round || writable.has(r.id))) delete roundCopy.reply;
+          return roundCopy;
+        });
+      }
+      return commentCopy;
+    });
   }
   return copy;
 }
@@ -88,8 +108,25 @@ export type MergeItem = { id: string; commentId: string; roundId: string; commen
 // What a Builder reply apply wrote, for callers that log or react to it (status, audit).
 export type BuilderApplyInfo = { exportId: string; batchId: string; receiptId: string; firstImport: boolean; ops: any[] };
 
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workers = Math.min(items.length, Math.max(1, concurrency));
+  let cursor = 0;
+  const run = async () => {
+    while (true) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: workers }, () => run()));
+  return results;
+}
+
 export class PcfExchange {
   private secret: string;
+  private batchQueues = new Map<string, Promise<unknown>>();
   constructor(readonly storage: PcfStorage) {
     mkdirSync(storage.dataDir, { recursive: true });
     const file = path.join(storage.dataDir, '.pcf-export-key');
@@ -137,19 +174,38 @@ export class PcfExchange {
     if (existsSync(file)) unlinkSync(file);
     return { exportId: id, status: 'discarded' };
   }
-  create(p: string, d: string, actor: Actor, exportId = randomUUID()) {
-    // Offline copies are self-contained: image references are re-inlined as data URLs.
-    const { data, rev } = this.storage.loadHydrated(p, d), exportedAt = new Date().toISOString(), round = data.project.currentRound;
+  private buildBuilderExport(p: string, d: string, data: PcfData, rev: number, actor: Actor, exportId: string, imageCache?: Map<string, string>) {
+    const exportedAt = new Date().toISOString(), round = data.project.currentRound;
+    // Strip Hub-only fields before hydrating images so deleted/tombstoned attachments are skipped
+    // and cleanContent does not scan megabytes of base64 strings.
     const external = externalData(data);
+    this.storage.images.hydrateInPlace(p, external, imageCache);
     const writableRounds = unansweredPastRounds(external, round);
     external.export = { exportId, documentId: data.documentId, baseRev: rev, round, exportedAt, mode: 'builder', ...(writableRounds.length ? { writableRounds } : {}) };
     external.export.ownerHmac = this.mac(readonlyPart(external, round));
     // Remove the complete hosted adapter, not merely its live credential injection.
-    const html = standaloneHTML(external);
+    const htmlBuffer = Buffer.from(standaloneHTML(external), 'utf8');
     const filename = String(data.project.planNo || d).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') + '_' + roundToLetters(round) + '_PCF_' + exportedAt.slice(0, 10) + '.html';
-    const file = this.file(p, d, exportId); atomicWrite(file, html);
-    this.storage.db.prepare('INSERT INTO pcf_exports VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(exportId, p, d, data.documentId, rev, round, exportedAt, actor.clientName, actor.ip, 'exported', filename, path.relative(this.storage.dataDir, file).split(path.sep).join('/'));
-    return { exportId, filename, baseRev: rev, round, exportedAt, status: 'exported' };
+    const file = this.file(p, d, exportId);
+    const relPath = path.relative(this.storage.dataDir, file).split(path.sep).join('/');
+    return {
+      exportId,
+      filename,
+      baseRev: rev,
+      round,
+      exportedAt,
+      file,
+      htmlBuffer,
+      dbArgs: [exportId, p, d, data.documentId, rev, round, exportedAt, actor.clientName, actor.ip, 'exported', filename, relPath] as const,
+    };
+  }
+  create(p: string, d: string, actor: Actor, exportId = randomUUID()) {
+    // Offline copies are self-contained: image references are re-inlined as data URLs.
+    const { data, rev } = this.storage.load(p, d);
+    const built = this.buildBuilderExport(p, d, data, rev, actor, exportId);
+    atomicWrite(built.file, built.htmlBuffer);
+    this.storage.db.prepare('INSERT INTO pcf_exports VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(...built.dbArgs);
+    return { exportId: built.exportId, filename: built.filename, baseRev: built.baseRev, round: built.round, exportedAt: built.exportedAt, status: 'exported' };
   }
   // Complete offline copy: every business field is preserved; Hub clocks,
   // receipts, client IDs and IPs are removed. The baseline is kept under the
@@ -181,64 +237,107 @@ export class PcfExchange {
     const record = this.createComplete(p, d, actor);
     return { record, html: this.download(p, d, record.exportId).html };
   }
-  batch(p: string, rawIds: unknown, rawBatchId: unknown, actor: Actor) {
+  private serializeBatch<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.batchQueues.get(key) || Promise.resolve();
+    const next = previous.catch(() => {}).then(task);
+    this.batchQueues.set(key, next);
+    return next.finally(() => {
+      if (this.batchQueues.get(key) === next) this.batchQueues.delete(key);
+    });
+  }
+  async batch(p: string, rawIds: unknown, rawBatchId: unknown, actor: Actor) {
     const batchId = uuid(rawBatchId);
     if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 500) fail('drawingIds must contain 1 to 500 drawings');
     const ids = rawIds.map(value => safeId(value));
     if (new Set(ids).size !== ids.length) fail('drawingIds must be unique');
-    const drawings = this.storage.db.prepare(
-      'SELECT d.id,d.custom_id,d.drawing_no,d.title,d.current_round,p.name AS project_name FROM drawings d JOIN projects p ON p.id=d.project_id WHERE d.project_id=? AND COALESCE(d._deleted,0)=0'
-    ).all(p) as any[];
-    const byId = new Map(drawings.map(row => [String(row.id), row]));
-    // Validate the entire selection before creating even the first export.
-    for (const id of ids) if (!byId.has(id)) fail('Drawing does not belong to this project: ' + id, 400);
-    const requestHash = hash(ids);
-    const previous: any = this.storage.db.prepare('SELECT * FROM pcf_export_batches WHERE project_id=? AND batch_id=?').get(p, batchId);
-    if (previous && previous.request_hash !== requestHash) fail('batchId already used with different drawingIds', 409);
-    type Row = { drawingNo: string; title: string; round: number | string; approval: string; total: number | string; open: number | string; baseRev: number | string; exportId: string; file: string; status: string; reason: string; drawingId: string };
-    const safeName = (value: unknown, fallback: string) => String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/g, '').trim() || fallback;
-    const csvCell = (value: unknown) => { const s = String(value ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const stamp = new Date();
-    const date = stamp.getFullYear() + String(stamp.getMonth() + 1).padStart(2, '0') + String(stamp.getDate()).padStart(2, '0');
-    const filename = previous?.filename || safeName(drawings[0]?.project_name, p) + '_SendAll_' + date + '-' + String(stamp.getHours()).padStart(2, '0') + String(stamp.getMinutes()).padStart(2, '0') + '.zip';
-    const rows: Row[] = previous ? JSON.parse(previous.manifest_json) : [];
-    const files: string[] = [];
-    const entries: Array<{ name: string; data: string }> = [];
-    this.storage.db.exec('SAVEPOINT pcf_export_batch');
-    try {
-      if (!previous) {
-        const used = new Set<string>();
-        for (const id of ids) {
-          const drawing = byId.get(id)!;
-          if (!existsSync(this.storage.file(p, id))) {
-            rows.push({ drawingId: id, drawingNo: drawing.drawing_no, title: drawing.title, round: drawing.current_round, approval: '', total: '', open: '', baseRev: '', exportId: '', file: '', status: 'skipped', reason: 'no PCF' });
-            continue;
-          }
-          // load repairs the index from the authoritative HTML; never export a browser rev.
-          const { data } = this.storage.load(p, id);
-          const exportId = randomUUID();
-          files.push(path.join(this.dir(p, id), exportId + '.html'));
-          const record = this.create(p, id, actor, exportId);
-          const current: any = this.storage.db.prepare('SELECT version,current_round FROM drawings WHERE project_id=? AND id=?').get(p, id);
-          const base = [drawing.custom_id || id, drawing.drawing_no, drawing.title, current.version, current.current_round].map(value => safeName(value, '')).join('-');
-          let file = base + '.html', suffix = 2;
-          while (used.has(file.toLowerCase())) file = base + '_' + suffix++ + '.html';
-          used.add(file.toLowerCase());
-          rows.push({ drawingId: id, drawingNo: drawing.drawing_no, title: drawing.title, round: record.round, approval: data.project.approval, total: data.comments.length, open: data.comments.filter((c: any) => c.status === 'open').length, baseRev: record.baseRev, exportId, file, status: 'exported', reason: '' });
-        }
-      }
-      for (const row of rows) if (row.status === 'exported') entries.push({ name: row.file, data: this.download(p, row.drawingId, row.exportId).html });
+    return this.serializeBatch(p + '/' + batchId, async () => {
+      const drawings = this.storage.db.prepare(
+        'SELECT d.id,d.custom_id,d.drawing_no,d.title,d.current_round,p.name AS project_name FROM drawings d JOIN projects p ON p.id=d.project_id WHERE d.project_id=? AND COALESCE(d._deleted,0)=0'
+      ).all(p) as any[];
+      const byId = new Map(drawings.map(row => [String(row.id), row]));
+      // Validate the entire selection before creating even the first export.
+      for (const id of ids) if (!byId.has(id)) fail('Drawing does not belong to this project: ' + id, 400);
+      const requestHash = hash(ids);
+      const previous: any = this.storage.db.prepare('SELECT * FROM pcf_export_batches WHERE project_id=? AND batch_id=?').get(p, batchId);
+      if (previous && previous.request_hash !== requestHash) fail('batchId already used with different drawingIds', 409);
+      type Row = { drawingNo: string; title: string; round: number | string; approval: string; total: number | string; open: number | string; baseRev: number | string; exportId: string; file: string; status: string; reason: string; drawingId: string };
+      const safeName = (value: unknown, fallback: string) => String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/g, '').trim() || fallback;
+      const csvCell = (value: unknown) => { const s = String(value ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+      const stamp = new Date();
+      const date = stamp.getFullYear() + String(stamp.getMonth() + 1).padStart(2, '0') + String(stamp.getDate()).padStart(2, '0');
+      const filename = previous?.filename || safeName(drawings[0]?.project_name, p) + '_SendAll_' + date + '-' + String(stamp.getHours()).padStart(2, '0') + String(stamp.getMinutes()).padStart(2, '0') + '.zip';
       const columns = ['drawingNo','title','round','approval','total','open','baseRev','exportId','file','status','reason'] as const;
-      entries.push({ name: 'manifest.csv', data: '\uFEFF' + [columns.join(','), ...rows.map(row => columns.map(key => csvCell(key === 'round' ? roundToLetters(row.round) : row[key])).join(','))].join('\r\n') + '\r\n' });
-      const buffer = createZip(entries, stamp);
-      if (!previous) this.storage.db.prepare('INSERT INTO pcf_export_batches(project_id,batch_id,request_hash,filename,manifest_json) VALUES(?,?,?,?,?)').run(p, batchId, requestHash, filename, JSON.stringify(rows));
-      this.storage.db.exec('RELEASE pcf_export_batch');
-      return { filename, buffer };
-    } catch (error) {
-      this.storage.db.exec('ROLLBACK TO pcf_export_batch; RELEASE pcf_export_batch');
-      for (const file of files) if (existsSync(file)) unlinkSync(file);
-      throw error;
-    }
+      const buildManifest = (rows: Row[]) => '\uFEFF' + [columns.join(','), ...rows.map(row => columns.map(key => csvCell(key === 'round' ? roundToLetters(row.round) : row[key])).join(','))].join('\r\n') + '\r\n';
+
+      if (previous) {
+        const rows: Row[] = JSON.parse(previous.manifest_json);
+        const exportedRows = rows.filter(row => row.status === 'exported');
+        for (const row of exportedRows) this.record(p, row.drawingId, row.exportId);
+        const files = await mapWithConcurrency(exportedRows, 16, async row => ({
+          name: row.file,
+          data: await readFile(this.file(p, row.drawingId, row.exportId)),
+        }));
+        const entries: Array<{ name: string; data: string | Uint8Array }> = [
+          ...files,
+          { name: 'manifest.csv', data: buildManifest(rows) },
+        ];
+        const buffer = await createZipAsync(entries, stamp);
+        return { filename, buffer };
+      }
+
+      const rows: Row[] = [];
+      const prepared: Array<ReturnType<PcfExchange['buildBuilderExport']>> = [];
+      const entries: Array<{ name: string; data: string | Uint8Array }> = [];
+      const used = new Set<string>();
+      const imageCache = new Map<string, string>();
+      const currentStmt = this.storage.db.prepare('SELECT version,current_round FROM drawings WHERE project_id=? AND id=?');
+      for (const id of ids) {
+        const drawing = byId.get(id)!;
+        if (!existsSync(this.storage.file(p, id))) {
+          rows.push({ drawingId: id, drawingNo: drawing.drawing_no, title: drawing.title, round: drawing.current_round, approval: '', total: '', open: '', baseRev: '', exportId: '', file: '', status: 'skipped', reason: 'no PCF' });
+          continue;
+        }
+        // load repairs the index from the authoritative HTML; never export a browser rev.
+        const { data, rev } = this.storage.load(p, id);
+        const exportId = randomUUID();
+        const built = this.buildBuilderExport(p, id, data, rev, actor, exportId, imageCache);
+        const current: any = currentStmt.get(p, id);
+        const base = [drawing.custom_id || id, drawing.drawing_no, drawing.title, current.version, current.current_round].map(value => safeName(value, '')).join('-');
+        let file = base + '.html', suffix = 2;
+        while (used.has(file.toLowerCase())) file = base + '_' + suffix++ + '.html';
+        used.add(file.toLowerCase());
+        prepared.push(built);
+        entries.push({ name: file, data: built.htmlBuffer });
+        rows.push({ drawingId: id, drawingNo: drawing.drawing_no, title: drawing.title, round: built.round, approval: data.project.approval, total: data.comments.length, open: data.comments.filter((c: any) => c.status === 'open').length, baseRev: built.baseRev, exportId, file, status: 'exported', reason: '' });
+      }
+      entries.push({ name: 'manifest.csv', data: buildManifest(rows) });
+
+      // Write baseline files and compress the ZIP in parallel; settle all writes before any cleanup
+      // so a failed build never leaves orphan files behind from an in-flight rename.
+      const writes = mapWithConcurrency(prepared, 16, item => atomicWriteAsync(item.file, item.htmlBuffer));
+      let buffer: Buffer;
+      try {
+        [, buffer] = await Promise.all([writes, createZipAsync(entries, stamp)]);
+      } catch (error) {
+        await Promise.allSettled([writes]);
+        for (const item of prepared) if (existsSync(item.file)) unlinkSync(item.file);
+        throw error;
+      }
+
+      // Commit all DB records in a single synchronous SAVEPOINT (no awaits inside the savepoint).
+      this.storage.db.exec('SAVEPOINT pcf_export_batch');
+      try {
+        const insertExport = this.storage.db.prepare('INSERT INTO pcf_exports VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+        for (const item of prepared) insertExport.run(...item.dbArgs);
+        this.storage.db.prepare('INSERT INTO pcf_export_batches(project_id,batch_id,request_hash,filename,manifest_json) VALUES(?,?,?,?,?)').run(p, batchId, requestHash, filename, JSON.stringify(rows));
+        this.storage.db.exec('RELEASE pcf_export_batch');
+        return { filename, buffer };
+      } catch (error) {
+        this.storage.db.exec('ROLLBACK TO pcf_export_batch; RELEASE pcf_export_batch');
+        for (const item of prepared) if (existsSync(item.file)) unlinkSync(item.file);
+        throw error;
+      }
+    });
   }
   private returned(body: any): PcfData {
     if (typeof body.html === 'string') return parseHTML(body.html);

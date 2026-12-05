@@ -9,7 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHub } from '../src/app.ts';
 import { ROOT_DIR } from '../src/config.ts';
 import { parseHTML } from '../src/pcf-storage.ts';
-import { crc32 } from '../src/zip.ts';
+import { createZip, createZipAsync, crc32 } from '../src/zip.ts';
+import { PcfStorage } from '../src/pcf-storage.ts';
 import { openDatabase, migrationSql } from '../src/database.ts';
 import { importData } from '../src/importer.ts';
 import { normalizeLegacySql } from '../src/import-legacy.ts';
@@ -253,6 +254,122 @@ test('existing tracker source columns are ignored by reads, writes and verificat
   } finally {
     if (hub) await hub.close();
     for (const key of keys) { if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key]; }
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('createZipAsync matches createZip output structure, CRC32 and UTF-8 entry order', async () => {
+  const entries = [
+    { name: '中文/图纸-1.html', data: '<html><body>' + 'A'.repeat(2048) + '</body></html>' },
+    { name: 'drawing-2.html', data: Buffer.from('<html><body>' + 'B'.repeat(4096) + '</body></html>', 'utf8') },
+    { name: 'manifest.csv', data: '\uFEFFcol1,col2\r\n1,2\r\n' },
+  ];
+  const fixedNow = new Date(2026, 11, 5, 15, 30, 0);
+  const syncZip = createZip(entries, fixedNow);
+  const asyncZip = await createZipAsync(entries, fixedNow, { concurrency: 2 });
+  assert.deepEqual([...unzip(asyncZip).entries()], [...unzip(syncZip).entries()]);
+  assert.equal(Buffer.compare(asyncZip, syncZip), 0);
+});
+
+test('Send All batch re-inlines externalized images, passes HMAC preview, and cleans up on rollback', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'pahub-send-all-images-'));
+  const keys = ['PORT', 'PAHUB_DATA_DIR', 'PAPC_DB_PATH', 'API_TOKEN', 'ADMIN_PASSWORD'];
+  const old = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  Object.assign(process.env, { PORT: '0', PAHUB_DATA_DIR: temp, PAPC_DB_PATH: path.join(temp, 'papc.db'), API_TOKEN: 'send-all-token', ADMIN_PASSWORD: '' });
+  let hub: Awaited<ReturnType<typeof createHub>> | undefined;
+  try {
+    hub = await createHub();
+    hub.db.exec(await readFile(path.join(ROOT_DIR, 'hub-server/test/fixtures/seed-test-data.sql'), 'utf8'));
+    const p = 'proj-test-001', origin = 'http://127.0.0.1:' + hub.port;
+    const call = async (route: string, body?: any) => {
+      const r = await fetch(origin + '/api/pcf/' + p + '/' + route, {
+        method: body ? 'POST' : 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer send-all-token' },
+        body: body ? JSON.stringify({ clientId: 'img-test', clientName: 'Reviewer', ...body }) : undefined,
+      });
+      assert.equal(r.status, 200, await r.clone().text());
+      return r;
+    };
+    const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    await call('dwg-001/create', {});
+    await call('dwg-002/create', {});
+    for (const id of ['dwg-001', 'dwg-002']) {
+      const live = await (await call(id + '/data')).json() as any;
+      await call(id + '/ops', {
+        baseRev: live.rev,
+        batchId: randomUUID(),
+        ops: [
+          { type: 'comment.add', id: 'c-' + id, roundIdNew: 'r-' + id },
+          {
+            type: 'content.set',
+            commentId: 'c-' + id,
+            roundId: 'r-' + id,
+            side: 'owner',
+            baseRev: 0,
+            value: { text: 'Check', html: '<p>Check</p>', fill: '', images: [{ id: 'im-1', name: 'snap.png', mime: 'image/png', data: png1x1, width: 1, height: 1 }] },
+          },
+        ],
+      });
+    }
+    const batchId = randomUUID();
+    const res = await call('exports/batch', { drawingIds: ['dwg-001', 'dwg-002'], batchId });
+    const entries = unzip(Buffer.from(await res.arrayBuffer()));
+    const htmlNames = [...entries.keys()].filter(name => name.endsWith('.html'));
+    assert.equal(htmlNames.length, 2);
+    for (let i = 0; i < htmlNames.length; i++) {
+      const html = entries.get(htmlNames[i])!.toString('utf8');
+      const data = parseHTML(html);
+      assert.equal(data.comments[0].rounds[0].owner.images[0].data, png1x1);
+      const preview = await (await call(['dwg-001', 'dwg-002'][i] + '/imports', { step: 'preview', html })).json() as any;
+      assert.equal(preview.ownerTampered, false);
+    }
+
+    // Rollback must leave zero orphan baseline files even when async writes already ran.
+    const beforeFiles = await Promise.all(['dwg-001', 'dwg-002'].map(id => readdir(path.join(temp, 'pcf', p, id, 'exports'))));
+    hub.db.exec("CREATE TRIGGER abort_img_export BEFORE INSERT ON pcf_exports WHEN NEW.drawing_id='dwg-002' BEGIN SELECT RAISE(ABORT,'rollback check'); END");
+    const failed = await fetch(origin + '/api/pcf/' + p + '/exports/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer send-all-token' },
+      body: JSON.stringify({ clientId: 'img-test', drawingIds: ['dwg-001', 'dwg-002'], batchId: randomUUID() }),
+    });
+    assert.equal(failed.status, 500);
+    assert.deepEqual(await Promise.all(['dwg-001', 'dwg-002'].map(id => readdir(path.join(temp, 'pcf', p, id, 'exports')))), beforeFiles);
+  } finally {
+    if (hub) await hub.close();
+    for (const key of keys) { if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key]; }
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('PcfStorage.index caches verified files and detects external file updates', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'pahub-index-cache-'));
+  try {
+    const db = openDatabase(path.join(temp, 'papc.db'));
+    try {
+      db.exec(await readFile(path.join(ROOT_DIR, 'hub-server/test/fixtures/seed-test-data.sql'), 'utf8'));
+      const storage = new PcfStorage(db, temp);
+      storage.create('proj-test-001', 'dwg-001', { clientId: 'test', clientName: 'Test', ip: '' });
+      const first = storage.index('proj-test-001');
+      assert.equal(first.length, 1);
+      assert.equal(first[0].rev, 1);
+      // Warm index call must reuse cache without parsing disk files again.
+      const second = storage.index('proj-test-001');
+      assert.equal(second.length, 1);
+      assert.equal(second[0].rev, 1);
+
+      // Externally bump revision on disk (with updated mtime/size) and ensure index repairs pcf_index.
+      const pcfFile = storage.file('proj-test-001', 'dwg-001');
+      const doc = JSON.parse(await readFile(pcfFile, 'utf8'));
+      doc.hub.rev = 2;
+      doc.project.revision = 'B';
+      doc.hub.lastChange = { clientId: 'ext', clientName: 'External', ip: '', ops: [] };
+      await writeFile(pcfFile, JSON.stringify(doc), 'utf8');
+      const repaired = storage.index('proj-test-001');
+      assert.equal(repaired[0].rev, 2);
+    } finally {
+      db.close();
+    }
+  } finally {
     await rm(temp, { recursive: true, force: true });
   }
 });

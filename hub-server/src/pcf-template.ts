@@ -1,16 +1,30 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR } from './config.ts';
-import { parseHTML, replaceData } from './pcf-html.ts';
+import { parseHTML, scriptJSON } from './pcf-html.ts';
 import { atomicWrite } from './atomic-write.ts';
 import { TemplateCache } from './template-cache.ts';
-import { cleanupLegacyImport, type PcfData } from './pcf-model.ts';
+import { cleanupLegacyImport, fail, type PcfData } from './pcf-model.ts';
 
 export const TEMPLATE_VERSION = 7;
 const template = new TemplateCache(path.join(ROOT_DIR, 'pcf/template/PG-PCF-hub.html'), process.env.NODE_ENV === 'development');
+let cachedTemplateSplit: { source: string; prefix: string; suffix: string } | undefined;
+/** Splits an HTML template around the single #pcf-data JSON payload so repeated renders avoid regex scans. */
+export function splitDataBlock(html: string) {
+  const matches = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].filter(m => /\bid\s*=\s*(['"])pcf-data\1/i.test(m[1]));
+  if (matches.length !== 1 || !/\btype\s*=\s*(['"])application\/json\1/i.test(matches[0][1])) fail('Expected one #pcf-data JSON script');
+  const m = matches[0], start = m.index! + m[0].indexOf('>') + 1;
+  return { prefix: html.slice(0, start), suffix: html.slice(start + m[2].length) };
+}
 export const currentTemplate = () => template.read();
 export const templateVersion = (html: string) => Number(html.match(/name="pahub-template-version" content="(\d+)"/)?.[1] || 2);
-export const renderTemplate = (data: PcfData) => replaceData(currentTemplate(), data);
+export const renderTemplate = (data: PcfData) => {
+  const source = currentTemplate();
+  if (!cachedTemplateSplit || cachedTemplateSplit.source !== source) {
+    cachedTemplateSplit = { source, ...splitDataBlock(source) };
+  }
+  return cachedTemplateSplit.prefix + scriptJSON(data) + cachedTemplateSplit.suffix;
+};
 export function upgradeFile(file: string, dryRun = false): { file: string; from: number; to: number; status: string; backup?: string; deletedToClean?: number; emptyRoundsToPrune?: number } {
   const original = readFileSync(file, 'utf8'), data = parseHTML(original), from = templateVersion(original);
   if (from >= TEMPLATE_VERSION) return { file, from, to: TEMPLATE_VERSION, status: 'current' };

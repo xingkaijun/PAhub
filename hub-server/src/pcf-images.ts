@@ -103,10 +103,9 @@ export class PcfImageStore {
     });
     return converted;
   }
-  /** A copy of `data` with every reference replaced by its inline data URL (for offline copies and exports). */
-  hydrate<T>(p: string, data: T): T {
-    const copy = structuredClone(data), cache = new Map<string, string>();
-    eachImageList(copy, images => {
+  /** Replaces every image reference inside `data` (in place) with its inline data URL using an optional cache. */
+  hydrateInPlace<T>(p: string, data: T, cache = new Map<string, string>()): T {
+    eachImageList(data, images => {
       for (let i = 0; i < images.length; i++) {
         const im = images[i];
         if (!isImageRef(im)) continue;
@@ -114,7 +113,11 @@ export class PcfImageStore {
         images[i] = inlineRecord(im, cache.get(im.hash)!);
       }
     });
-    return copy;
+    return data;
+  }
+  /** A copy of `data` with every reference replaced by its inline data URL (for offline copies and exports). */
+  hydrate<T>(p: string, data: T, cache = new Map<string, string>()): T {
+    return this.hydrateInPlace(p, structuredClone(data), cache);
   }
 }
 
