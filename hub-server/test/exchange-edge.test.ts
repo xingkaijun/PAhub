@@ -41,7 +41,7 @@ test('exchange edges: whole image sets, disjoint fields, stale preview, invalid 
     assert.equal(applied.status,200);assert.equal(applied.data.data.comments[0].rounds[0].reply.text,'Builder body');assert.deepEqual(applied.data.data.comments[0].rounds[0].reply.images,[refImage('builder-image')]); // stored as a content-addressed reference
     const invalid=structuredClone(data);invalid.export.mode='owner';assert.equal((await api('imports',{step:'preview',html:replaceData(html,invalid)})).status,409);
     const file=path.join(temp,'pcf','proj-test-001','dwg-005.json'),original=await readFile(file,'utf8');
-    const page=await (await fetch(origin+'/pcf/proj-test-001/dwg-005')).text();assert.match(page,/pahub-template-version" content="7/);assert.doesNotMatch(page,/<script id="pahub-template-note-script">/);assert.equal(await readFile(file,'utf8'),original);
+    const page=await (await fetch(origin+'/pcf/proj-test-001/dwg-005')).text();assert.match(page,/pahub-template-version" content="8/);assert.doesNotMatch(page,/<script id="pahub-template-note-script">/);assert.equal(await readFile(file,'utf8'),original);
     console.log('Exchange edges: images compared/replaced as whole sets; Builder body + server image disjoint automatic; stale preview 409; wrong mode 409; current template renders without changing authoritative JSON');
   } finally {await hub.close();for(const[k,v]of Object.entries(old))if(v===undefined)delete process.env[k];else process.env[k]=v;}
 });

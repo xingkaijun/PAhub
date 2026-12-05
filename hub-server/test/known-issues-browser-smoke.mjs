@@ -185,15 +185,17 @@ try {
   assert.equal(denyVoid.status(), 403);
   await rpage.screenshot({ path: path.join(shots, 'known-issues-void-reviewer.png') });
   const apage = await admin.newPage(); watch(apage, 'admin-pcf');
-  apage.on('dialog', dialog => dialog.accept());
+  let nativeDialogs = 0; apage.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
   await apage.goto(origin + `/pcf/${P}/dwg-005`); await apage.locator('#pahub-exchange').waitFor();
   await apage.locator('#pahub-exchange').click();
   const aVoid = apage.locator(`.exchange-void[data-export-id="${exportId}"]`); await aVoid.waitFor();
   assert.equal(await aVoid.isDisabled(), false, 'administrator: Void enabled');
   await aVoid.click();
+  await apage.locator('#confirm-dialog [data-action=confirm-ok]').click();
   await apage.locator('td', { hasText: 'Voided' }).first().waitFor();
   const records = await (await admin.request.get(origin + `/api/pcf/${P}/dwg-005/exports`)).json();
   assert.equal(records.find(x => x.export_id === exportId).status, 'void');
+  assert.equal(nativeDialogs, 0, 'PCF void uses the in-page confirm dialog');
   console.log('Void: reviewer button disabled (title "' + (await rVoid.getAttribute('title')) + '"), API 403; administrator voided it in the page');
 
   assert.deepEqual(problems.filter(p => !/^reviewer 403 \/api\/pcf\/.*\/void$/.test(p)), []);

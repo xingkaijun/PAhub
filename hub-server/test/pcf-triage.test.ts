@@ -24,8 +24,11 @@ function browser(context?: any) {
 }
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 const hosted = { projectId: 'p', drawingId: 'd', rev: 1, apiBase: '/api' };
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const confirmDialog = (w: any) => w.document.querySelector('#confirm-dialog') as HTMLDialogElement;
+const answer = (w: any, action: 'confirm-ok' | 'confirm-cancel') => w.document.querySelector(`#confirm-dialog [data-action=${action}]`).click();
 
-test('person filter lists owners and builders; Close shown closes only the open comments in view', () => {
+test('person filter lists owners and builders; Close shown closes only the open comments in view', async () => {
   const b = browser(hosted);
   try {
     b.w.eval(`addComment();addComment();addComment();addComment();
@@ -43,15 +46,17 @@ test('person filter lists owners and builders; Close shown closes only the open 
     assert.equal(b.w.eval('matched().length'), 1, 'the Builder name matches too');
 
     select.value = 'Alice'; select.dispatchEvent(new b.w.Event('change'));
-    let asked = '';
-    (b.w as any).confirm = (message: string) => { asked = message; return true; };
     b.w.document.querySelector<HTMLButtonElement>('#bulk-close-btn')!.click();
-    assert.match(asked, /Close 2 open comment/);
+    assert.ok(confirmDialog(b.w).hasAttribute('open'), 'the in-page confirm dialog opens');
+    assert.match(String(b.w.document.querySelector('#confirm-message')!.textContent), /Close 2 open comment/);
+    assert.deepEqual(plain(b.w.eval('state.comments.map(c=>c.status)')), ['open', 'open', 'open', 'closed'], 'nothing closes before the answer');
+    answer(b.w, 'confirm-ok'); await settle();
+    assert.equal(confirmDialog(b.w).hasAttribute('open'), false);
     assert.deepEqual(plain(b.w.eval('state.comments.map(c=>c.status)')), ['closed', 'open', 'closed', 'closed']);
     assert.ok(b.w.eval('state.comments[0].closedBy !== undefined || !window.PAHUB.user'), 'closing keeps the usual attribution');
 
-    (b.w as any).confirm = () => { throw new Error('nothing left to confirm'); };
-    b.w.document.querySelector<HTMLButtonElement>('#bulk-close-btn')!.click();
+    b.w.document.querySelector<HTMLButtonElement>('#bulk-close-btn')!.click(); await settle();
+    assert.equal(confirmDialog(b.w).hasAttribute('open'), false, 'nothing left to confirm');
     assert.deepEqual(plain(b.w.eval('state.comments.map(c=>c.status)')), ['closed', 'open', 'closed', 'closed']);
 
     b.w.eval('resetFilters();render()');
@@ -60,13 +65,13 @@ test('person filter lists owners and builders; Close shown closes only the open 
   } finally { b.w.close(); }
 });
 
-test('person filter falls back to everyone when the chosen name no longer exists; declining keeps comments open', () => {
+test('person filter falls back to everyone when the chosen name no longer exists; declining keeps comments open', async () => {
   const b = browser(hosted);
   try {
     b.w.eval(`addComment();state.comments[0].rounds[0].initiator='Alice';render();personFilter='Alice';render()`);
     assert.equal(b.w.eval('matched().length'), 1);
-    (b.w as any).confirm = () => false;
     b.w.document.querySelector<HTMLButtonElement>('#bulk-close-btn')!.click();
+    answer(b.w, 'confirm-cancel'); await settle();
     assert.equal(b.w.eval('state.comments[0].status'), 'open');
     b.w.eval(`state.comments[0].rounds[0].initiator='';render()`);
     assert.equal(b.w.eval('personFilter'), 'all');
@@ -78,11 +83,12 @@ test('Export and set Waiting Reply asks first, then sends markWaitingReply; plai
   const b = browser(hosted);
   try {
     b.w.eval(`window.calls=[];hubExchangeRequest=async(tail,body)=>{window.calls.push({tail,body});return {exportId:'x',filename:'f.html',drawingStatus:body&&body.markWaitingReply?'Waiting Reply':undefined};};hubExportDownload=async()=>{};`);
-    (b.w as any).confirm = () => false;
-    await b.w.eval('hubExportMark()');
+    let pending = b.w.eval('hubExportMark()');
+    assert.ok(confirmDialog(b.w).hasAttribute('open'));
+    answer(b.w, 'confirm-cancel'); await pending;
     assert.equal(b.w.eval('calls.length'), 0, 'declined: nothing is exported');
-    (b.w as any).confirm = () => true;
-    await b.w.eval('hubExportMark()');
+    pending = b.w.eval('hubExportMark()');
+    answer(b.w, 'confirm-ok'); await pending;
     assert.deepEqual(JSON.parse(String(b.w.eval('JSON.stringify(calls)'))), [{ tail: 'exports', body: { markWaitingReply: true } }]);
     assert.match(String(b.w.eval('document.querySelector("#toast").textContent')), /Waiting Reply/);
     // The click handler receives the MouseEvent as its first argument; that must not count as opting in.

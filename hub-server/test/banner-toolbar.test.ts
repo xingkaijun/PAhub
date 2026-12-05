@@ -94,6 +94,6 @@ test('standalone Builder/offline pages do not receive hosted toolbar presentatio
 test('toolbar injection is idempotent and leaves immutable v2.6 template data/version alone',()=>{
   const result=bannerToolbarHTML(template);assert.equal(bannerToolbarHTML(result),result);
   assert.equal(result.replace(/<script id="pahub-banner-toolbar">[\s\S]*?<\/script>\n/,''),template);
-  assert.match(template,/name="pahub-template-version" content="7"/);
+  assert.match(template,/name="pahub-template-version" content="8"/);
   assert.equal(bannerToolbarHTML('no body'),'no body');
 });

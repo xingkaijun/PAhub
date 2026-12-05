@@ -6,7 +6,7 @@ import { atomicWrite } from './atomic-write.ts';
 import { TemplateCache } from './template-cache.ts';
 import { cleanupLegacyImport, fail, type PcfData } from './pcf-model.ts';
 
-export const TEMPLATE_VERSION = 7;
+export const TEMPLATE_VERSION = 8;
 const template = new TemplateCache(path.join(ROOT_DIR, 'pcf/template/PG-PCF-hub.html'), process.env.NODE_ENV === 'development');
 let cachedTemplateSplit: { source: string; prefix: string; suffix: string } | undefined;
 /** Splits an HTML template around the single #pcf-data JSON payload so repeated renders avoid regex scans. */

@@ -51,7 +51,7 @@ try {
   await hosted.waitForFunction(() => document.querySelector('#save-state').textContent.includes('Saved to server'));
   const exported = await (await hosted.request.post(origin + pcf + 'exports', { headers: { Origin: origin }, data: {} })).json();
   const original = await (await hosted.request.get(origin + pcf + 'exports/' + exported.exportId + '/download')).text();
-  assert.match(original, /name="pahub-template-version" content="7"/);
+  assert.match(original, /name="pahub-template-version" content="8"/);
   const originalPath = path.join(temp, 'original.html'), reopenedPath = path.join(temp, 'attachment-copy.html');
   await writeFile(originalPath, original); await writeFile(reopenedPath, original);
   const userDataDir = path.join(temp, 'builder-profile');
@@ -101,8 +101,12 @@ try {
   assert.equal(await newer.locator('#builder-restored').isVisible(), false);
   await newer.close();
   const discard = await open(profile, originalPath);
-  discard.once('dialog', dialog => dialog.accept());
+  let nativeDialogs = 0; discard.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
   await discard.locator('#builder-discard').click();
+  await discard.locator('#confirm-dialog').waitFor({ state: 'visible' });
+  await discard.locator('#confirm-dialog [data-action=confirm-ok]').click();
+  await discard.locator('#confirm-dialog').waitFor({ state: 'hidden' });
+  assert.equal(nativeDialogs, 0, 'PCF must not open a native confirm dialog');
   assert.equal(await first(discard).innerText(), '');
   assert.equal(await discard.locator('#builder-unsent').isVisible(), false);
   await discard.close();
