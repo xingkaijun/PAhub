@@ -1,0 +1,332 @@
+/*
+ * Daily Change Log (nbins-ui desktop workspace styles)
+ * Pure CSS using --nb-* design tokens; zero Tailwind utilities.
+ */
+
+.logRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.logEmptyProject {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 360px;
+}
+
+/* ---------- Hero ---------- */
+.logHero {
+  padding-bottom: 6px;
+}
+
+.logHeroSub {
+  margin: 4px 0 0;
+  color: var(--nb-ink-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.logHeroActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.logHeroActions .nbButton.isActive {
+  border-color: var(--nb-accent);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+}
+
+/* ---------- Controls Strip ---------- */
+.logControlBar {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.logControlRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.logControlGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.logControlDivider {
+  width: 1px;
+  height: 22px;
+  background: var(--nb-line-2);
+  margin: 0 2px;
+}
+
+.logDateRange {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.logDateIcon {
+  color: var(--nb-accent);
+  flex-shrink: 0;
+}
+
+.logDateArrow {
+  font-family: var(--nb-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--nb-muted-1);
+}
+
+.logControlBar .nbDateInput {
+  padding: 5px 10px;
+  font-family: var(--nb-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nb-ink-1);
+}
+
+.logFieldLabel {
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.logPresetBtn {
+  padding: 4px 10px;
+  border: 1px solid var(--nb-line-2);
+  border-radius: 999px;
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.logPresetBtn:hover {
+  border-color: var(--nb-accent-line);
+  color: var(--nb-accent-ink);
+  background: var(--nb-accent-soft);
+}
+
+.logPresetBtn.isActive {
+  border-color: var(--nb-accent);
+  background: var(--nb-accent);
+  color: #ffffff;
+}
+
+.logServerStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--nb-line-1);
+}
+
+/* ---------- KPI Transition Filter Cards ---------- */
+.logKpiGrid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.logKpiCard--violet {
+  --c: #6d28d9;
+}
+
+.logKpiCard--indigo {
+  --c: #4338ca;
+}
+
+.logKpiCardMeta {
+  margin-top: 6px;
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--nb-muted-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Log Table ---------- */
+.logTableSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.logTableTools {
+  margin-bottom: 0;
+}
+
+.logMetaTags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.logTableWrap {
+  max-height: 62vh;
+  overflow: auto;
+}
+
+.logTable {
+  min-width: 980px;
+}
+
+.logTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.logColDate { width: 98px; }
+.logColTime { width: 84px; }
+.logColId { width: 78px; }
+.logColDrawingNo { width: 138px; }
+.logColTitle { width: 200px; }
+.logColType { width: 122px; }
+.logColDetail { width: 250px; }
+.logColActor { width: 120px; }
+.logColNote { width: 130px; }
+
+.logDrawingNo {
+  font-family: var(--nb-mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--nb-accent-ink);
+}
+
+.logIdText {
+  font-family: var(--nb-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.logTimeText {
+  font-family: var(--nb-mono);
+  font-size: 11.5px;
+  color: var(--nb-ink-2);
+}
+
+.logTitleText {
+  font-weight: 600;
+  color: var(--nb-ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logDetailText {
+  font-weight: 550;
+  color: var(--nb-ink-1);
+  overflow-wrap: anywhere;
+}
+
+.logNoteText {
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  color: var(--nb-muted-1);
+}
+
+.statusBadge--indigo {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.statusBadge--sent {
+  background: #f3e8ff;
+  color: #6b21a8;
+}
+
+/* ---------- Transmittal Record Card ---------- */
+.logTransmittalCard {
+  overflow: hidden;
+}
+
+.logTransmittalHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--nb-surface);
+  border-bottom: 1px solid var(--nb-line-1);
+}
+
+.logTransmittalTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.logTransmittalIcon {
+  color: var(--nb-accent);
+  flex-shrink: 0;
+}
+
+.logTransmittalBody {
+  padding: 12px 16px 16px;
+}
+
+.logTransmittalWrap {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.logTransmittalTable {
+  min-width: 820px;
+}
+
+.logTransmittalBanner {
+  background: #f8fafc;
+  font-family: var(--nb-serif);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nb-ink-1);
+}
+
+.logTransmittalMetaRow {
+  background: #fbfcfc;
+  font-size: 11px;
+  color: var(--nb-ink-2);
+}
+
+.logSpin {
+  animation: logSpin 1s linear infinite;
+}
+
+@keyframes logSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 1180px) {
+  .logKpiGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

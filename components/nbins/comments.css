@@ -1,0 +1,805 @@
+/*
+ * Comments Register page styles (desktop-only, pure CSS with --nb-* tokens).
+ * Loaded globally via index.tsx so esbuild-based server tests do not fail on CSS imports.
+ */
+
+.comments-register-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  color: var(--nb-ink-1);
+  color-scheme: light;
+}
+
+.comments-register-page select,
+.comments-register-page input {
+  background-color: #ffffff;
+  color: var(--nb-ink-1);
+  color-scheme: light;
+}
+
+.cmEmptyProject {
+  flex: 1;
+  justify-content: center;
+  min-height: 360px;
+}
+
+/* ---------- Hero Extensions ---------- */
+.cmHero {
+  padding-bottom: 4px;
+}
+
+.cmHeroActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cmStreamDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nb-muted-1);
+  flex-shrink: 0;
+}
+
+.cmStreamDot--live {
+  background: var(--nb-st-success);
+  box-shadow: 0 0 0 3px rgba(47, 122, 87, 0.18);
+}
+
+.cmStreamDot--offline {
+  background: var(--nb-st-warn);
+}
+
+.cmTag--warn {
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.cmSpin {
+  animation: cmSpin 0.9s linear infinite;
+}
+
+@keyframes cmSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- Stale, Error & Warning Banners ---------- */
+.cmStaleBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cmAlert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+.cmAlertIcon {
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.cmAlertSub {
+  margin: 4px 0 0;
+}
+
+.cmWarnings {
+  padding: 10px 14px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 10px;
+  background: var(--nb-card-soft);
+  font-size: 11.5px;
+  color: var(--nb-ink-2);
+}
+
+.cmWarnings summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.cmWarningsList {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.cmWarningsLink {
+  font-family: var(--nb-mono);
+  font-weight: 700;
+  color: var(--nb-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---------- KPI Status Filter Cards ---------- */
+.cmKpiGrid {
+  margin-bottom: 2px;
+}
+
+.cmKpiHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cmKpiDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c, var(--nb-accent));
+  flex-shrink: 0;
+}
+
+.cmKpiFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.cmKpiPill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.05);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--nb-ink-2);
+}
+
+.summaryCard.isActive .cmKpiPill {
+  background: color-mix(in srgb, var(--c, var(--nb-accent)) 16%, transparent);
+  color: var(--c, var(--nb-accent-ink));
+}
+
+/* ---------- Filter Bar ---------- */
+.cmFilterBar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 0;
+}
+
+.cmFilterTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cmFilterHint {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.cmFilterHint.isDirty {
+  color: var(--nb-accent-ink);
+  font-weight: 600;
+}
+
+.cmFilterFields {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cmFilterField {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cmFilterField > span {
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.cmFilterControl {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--nb-line-2);
+  border-radius: var(--nb-radius-sm);
+  background: #ffffff;
+  color: var(--nb-ink-1);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cmFilterControl:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  box-shadow: var(--nb-focus-ring);
+}
+
+.cmSearchRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.cmSearchField {
+  flex: 1 1 280px;
+}
+
+.cmSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.cmSearchIcon {
+  position: absolute;
+  left: 10px;
+  color: var(--nb-muted-1);
+  pointer-events: none;
+}
+
+.cmSearchInput {
+  padding-left: 32px;
+}
+
+.cmFilterActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- Register Section & Table ---------- */
+.cmRegisterSection {
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cmToolsTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cmSectionHeading {
+  margin: 0;
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-ink-2);
+}
+
+.cmTableStatus {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.cmTableWrap {
+  max-height: max(28rem, calc(100dvh - 18rem));
+  overflow: auto;
+  transition: opacity 0.16s ease;
+}
+
+.cmTableWrap.isLoading {
+  opacity: 0.55;
+}
+
+.cmTable {
+  min-width: 1240px;
+}
+
+.cmTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.cmTable td {
+  vertical-align: top;
+  padding: 10px 9px;
+}
+
+.cmColDrawing { width: 196px; }
+.cmColDiscipline { width: 92px; }
+.cmColDwgStatus { width: 106px; }
+.cmColNo { width: 56px; }
+.cmColRound { width: 98px; }
+.cmColStatus { width: 88px; }
+.cmColTags { width: 112px; }
+.cmColOwner { width: 102px; }
+.cmColText { width: 224px; }
+.cmColUpdated { width: 106px; }
+
+.cmSortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.cmSortBtn:hover:not(:disabled) {
+  color: var(--nb-accent);
+}
+
+.cmSortIconIdle {
+  opacity: 0.45;
+}
+
+.cmSortIconActive {
+  color: var(--nb-accent);
+}
+
+.cmDrawingLink {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--nb-accent-ink);
+}
+
+.cmDrawingLink:hover {
+  text-decoration: underline;
+}
+
+.cmDrawingLinkIcon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.cmClamp2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cmDrawingNo {
+  margin: 3px 0 0;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmNoLink {
+  font-family: var(--nb-mono);
+  font-weight: 700;
+  color: var(--nb-accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.cmNoLink:hover {
+  text-decoration: underline;
+}
+
+.cmImageFlag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 6px;
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+}
+
+.cmRoundCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.cmRoundBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--nb-line);
+  background: var(--nb-surface);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--nb-ink-2);
+}
+
+.cmRoundTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--nb-line);
+  background: #ffffff;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.cmRoundTrigger.hasMulti {
+  border-color: var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+}
+
+.cmRoundTrigger:hover {
+  border-color: var(--nb-accent);
+  color: var(--nb-accent-ink);
+}
+
+.cmTagList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cmTagBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--nb-line);
+  background: var(--nb-surface);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--nb-ink-2);
+  white-space: nowrap;
+}
+
+.cmTagBadge--cost {
+  background: var(--cost-affect-bg, #ffedd5);
+  color: var(--cost-affect-ink, #9a3412);
+  border-color: var(--cost-affect-line, #fdba74);
+}
+
+.cmCellMeta {
+  font-size: 11.5px;
+  color: var(--nb-ink-2);
+}
+
+.cmCellDate {
+  margin: 0 0 3px;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.cmClampText {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--nb-ink-1);
+}
+
+.cmClampText.isEmpty {
+  color: var(--nb-muted-1);
+}
+
+.cmUpdatedCell {
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  color: var(--nb-ink-2);
+  white-space: nowrap;
+}
+
+.cmUpdatedTime {
+  margin: 2px 0 0;
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.cmEmptyCell {
+  padding: 0;
+  border-bottom: 0;
+}
+
+/* ---------- Warm-Paper Drawer & Round History ---------- */
+.cmDrawer {
+  width: min(720px, 94vw);
+}
+
+.cmDrawerMetaCard {
+  background: var(--nb-paper-card);
+  border: 1px solid var(--nb-paper-line);
+  border-radius: 12px;
+  padding: 13px 15px;
+  box-shadow: var(--nb-paper-sh-1);
+}
+
+.cmDrawerMetaGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cmDrawerMetaCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cmDrawerMetaValue {
+  font-family: var(--nb-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.cmDrawerTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cmMuted {
+  color: var(--nb-muted-1);
+}
+
+.cmRoundSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cmRoundSectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cmRoundSectionTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cmRoundSectionTitle {
+  margin: 0;
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-ink-2);
+}
+
+.cmRoundPcfLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--nb-paper-line);
+  border-radius: 999px;
+  background: var(--nb-paper-card);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--nb-accent-ink);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cmRoundPcfLink:hover {
+  border-color: var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+}
+
+.cmRoundStatusBox {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--nb-paper-line);
+  background: var(--nb-paper-card);
+  font-size: 12px;
+  color: var(--nb-muted-1);
+}
+
+.cmRoundStatusBox--error {
+  border-color: rgba(174, 58, 51, 0.28);
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+}
+
+.cmRoundList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cmRoundCard {
+  background: var(--nb-paper-card);
+  border: 1px solid var(--nb-paper-line);
+  border-radius: 12px;
+  box-shadow: var(--nb-paper-sh-1);
+  overflow: hidden;
+}
+
+.cmRoundCardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--nb-paper-soft);
+  border-bottom: 1px solid var(--nb-paper-line);
+}
+
+.cmRoundCardHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cmRoundLetter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--nb-accent-ink);
+}
+
+.cmRoundHeading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.cmRoundSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cmRoundPane {
+  min-width: 0;
+  padding: 12px 14px;
+}
+
+.cmRoundPane + .cmRoundPane {
+  border-left: 1px solid var(--nb-paper-line);
+}
+
+.cmRoundPaneHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cmRoundPaneRole {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.cmRoundDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nb-slate-soft);
+  flex-shrink: 0;
+}
+
+.cmRoundDot--owner {
+  background: var(--nb-accent);
+}
+
+.cmRoundPaneMeta {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.cmRoundPaneBody {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--nb-ink-1);
+}
+
+.cmRoundPaneBody.isEmpty {
+  color: var(--nb-muted-1);
+}
+
+.cmRoundImageHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 3px 8px;
+  border: 1px solid var(--nb-paper-line);
+  border-radius: 6px;
+  background: var(--nb-paper-soft);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmSpin {
+    animation: none !important;
+  }
+}

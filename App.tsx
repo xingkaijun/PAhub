@@ -7,7 +7,6 @@ import { startAutosave } from './lib/auto-save';
 import React, { Suspense, lazy, useMemo, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useStore } from './store';
 import { DrawingList } from './components/DrawingList';
-import { CommandBar } from './components/CommandBar';
 
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { UnsavedChangesIndicator } from './components/UnsavedChangesIndicator';
@@ -21,14 +20,10 @@ import {
   Layers,
   Code,
   Cloud,
-  CloudOff,
-  LayoutDashboard,
   TrendingUp,
   BookOpen,
   Lock,
   Unlock,
-  ChevronLeft,
-  ChevronRight,
   Calendar,
   ClipboardCheck,
   MessageSquare
@@ -360,8 +355,15 @@ const App: React.FC = () => {
     }
   };
 
+  const isNbinsTab =
+    activeTab === 'drawings' ||
+    activeTab === 'dailylog' ||
+    activeTab === 'tracker' ||
+    activeTab === 'comments' ||
+    activeTab === 'settings';
+
   return (
-    <div className="h-screen flex flex-col bg-[radial-gradient(circle_at_top,_rgba(156,242,232,0.22),_transparent_28%),linear-gradient(180deg,#f4fbfa_0%,#f7fafc_34%,#eefaf7_100%)] text-slate-900 selection:bg-teal-100 selection:text-teal-900 font-sans overflow-hidden">
+    <div className="paShell text-slate-900 selection:bg-teal-100 selection:text-teal-900 font-sans">
 
       <style>{`
         @media print {
@@ -421,120 +423,143 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Navigation Header */}
-      <header className="relative overflow-hidden bg-[rgba(15,118,110,0.88)] backdrop-blur-2xl border-b border-white/10 px-6 py-4 flex items-center justify-between z-[60] no-print shrink-0 shadow-[0_24px_48px_-12px_rgba(19,27,46,0.16)]">
-        <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(255,255,255,0.16),transparent_36%,rgba(156,242,232,0.14)_100%)] pointer-events-none" />
-
-        <div className="relative flex items-center min-w-0 z-[1]">
-          {/* Logo Section */}
-          <div className="flex items-center gap-4 group cursor-pointer min-w-0" onClick={() => setActiveTab('drawings')}>
-            <div className="relative">
-              <div className="bg-white/95 p-1.5 rounded-2xl shadow-lg border border-white/40 transition-transform group-hover:scale-105 active:scale-95 overflow-hidden">
-                <img
-                  src="/pg-logo.jpg"
-                  alt="PG SHIPMANAGEMENT PTE. LTD. Logo"
-                  className="h-8 w-auto object-contain"
-                />
-              </div>
+      {/* Navigation Header (Floating Frosted-Teal TopBar) */}
+      <header className="topbar nb-scope no-print">
+        <div className="topbarBrand">
+          <button
+            type="button"
+            className="topbarBrandLink"
+            onClick={() => setActiveTab('drawings')}
+          >
+            <div className="topbarLogo">
+              <img
+                src="/pg-logo.jpg"
+                alt="PG SHIPMANAGEMENT PTE. LTD. Logo"
+              />
             </div>
-            <div className="flex flex-col min-w-0">
-              <h1 className="text-lg font-[1000] text-white tracking-tighter leading-none uppercase truncate">
-                PLAN APPROVAL <span className="text-[#9CF2E8]">PLATFORM</span>
+            <div className="topbarBrandText">
+              <h1 className="brand">
+                PLAN APPROVAL <span>PLATFORM</span>
               </h1>
-              <span className="text-[8px] font-black text-teal-100/75 uppercase tracking-[0.35em] mt-1 truncate">Technical Intelligence System</span>
+              <p className="eyebrow topbarTagline">Technical Intelligence System</p>
             </div>
-          </div>
+          </button>
         </div>
 
-        <div ref={navSlotRef} className="hidden md:flex flex-1 min-w-[340px] items-center justify-center px-4 z-[1]">
+        <div ref={navSlotRef} className="topbarNavSlot">
           {/* Main Navigation Tabs */}
-          <nav ref={navRef} data-primary-nav data-compact={compactNav} aria-label="Main navigation" className="primary-nav flex items-center gap-1 bg-black/15 backdrop-blur-sm p-1 rounded-full border border-white/10 shadow-inner shadow-black/10 shrink-0 overflow-hidden">
+          <nav
+            ref={navRef}
+            data-primary-nav
+            data-compact={compactNav}
+            aria-label="Main navigation"
+            className="navPills primary-nav topbarPrimaryNav"
+          >
             <button
+              type="button"
               onClick={() => setActiveTab('drawings')}
               aria-label="Inventory"
               aria-current={activeTab === 'drawings' ? 'page' : undefined}
               title="Inventory"
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'drawings' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
+              data-tooltip="Inventory"
+              className={`pill${activeTab === 'drawings' ? ' active' : ''}`}
             >
-              <FileStack size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'drawings' ? 'text-teal-600' : 'text-teal-50/75'}`} />
-              <span className="nav-label">Inventory</span>
+              <FileStack size={14} strokeWidth={2.5} className="pillIcon" />
+              <span className="pillLabel nav-label">Inventory</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('activity')}
               aria-label="Activity"
               aria-current={activeTab === 'activity' ? 'page' : undefined}
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'activity' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
               title="Activity Report"
+              data-tooltip="Activity"
+              className={`pill${activeTab === 'activity' ? ' active' : ''}`}
             >
-              <TrendingUp size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'activity' ? 'text-teal-600' : 'text-teal-50/75'}`} />
-              <span className="nav-label">Activity</span>
+              <TrendingUp size={14} strokeWidth={2.5} className="pillIcon" />
+              <span className="pillLabel nav-label">Activity</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('dailylog')}
               aria-label="Log"
               aria-current={activeTab === 'dailylog' ? 'page' : undefined}
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'dailylog' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
               title="Daily Change Log"
+              data-tooltip="Log"
+              className={`pill${activeTab === 'dailylog' ? ' active' : ''}`}
             >
-              <Calendar size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'dailylog' ? 'text-teal-600' : 'text-teal-50/75'}`} />
-              <span className="nav-label">Log</span>
+              <Calendar size={14} strokeWidth={2.5} className="pillIcon" />
+              <span className="pillLabel nav-label">Log</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('tracker')}
               aria-label="Tracker"
               aria-current={activeTab === 'tracker' ? 'page' : undefined}
               title="Review Tracker"
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'tracker' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
+              data-tooltip="Tracker"
+              className={`pill${activeTab === 'tracker' ? ' active' : ''}`}
             >
-              <ClipboardCheck size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'tracker' ? 'text-teal-600' : 'text-teal-50/75'}`} />
-              <span className="nav-label">Tracker</span>
+              <ClipboardCheck size={14} strokeWidth={2.5} className="pillIcon" />
+              <span className="pillLabel nav-label">Tracker</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('comments')}
               aria-label="Comments"
               aria-current={activeTab === 'comments' ? 'page' : undefined}
               title="Comments register"
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'comments' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
+              data-tooltip="Comments"
+              className={`pill${activeTab === 'comments' ? ' active' : ''}`}
             >
-              <MessageSquare size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'comments' ? 'text-teal-600' : 'text-teal-50/75'}`} />
-              <span className="nav-label">Comments</span>
+              <MessageSquare size={14} strokeWidth={2.5} className="pillIcon" />
+              <span className="pillLabel nav-label">Comments</span>
             </button>
-            {(session?.mode !== 'kjx' || canConfigure) && <button
-              onClick={() => canConfigure && setActiveTab('settings')}
-              aria-label="Config"
-              aria-current={activeTab === 'settings' ? 'page' : undefined}
-              disabled={!canConfigure}
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'settings' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : !isEditMode ? 'text-white/35 cursor-not-allowed opacity-70' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
-              title={!isEditMode ? "Administrator permission required" : "Configuration"}
-            >
-              {!isEditMode ? <Lock size={14} className="text-white/40 shrink-0" /> : <SettingsIcon size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'settings' ? 'text-teal-600' : 'text-teal-50/75'}`} />}
-              <span className="nav-label">Config</span>
-            </button>}
+            {(session?.mode !== 'kjx' || canConfigure) && (
+              <button
+                type="button"
+                onClick={() => canConfigure && setActiveTab('settings')}
+                aria-label="Config"
+                aria-current={activeTab === 'settings' ? 'page' : undefined}
+                disabled={!canConfigure}
+                title={!isEditMode ? 'Administrator permission required' : 'Configuration'}
+                data-tooltip="Config"
+                className={`pill${activeTab === 'settings' ? ' active' : ''}`}
+              >
+                {!isEditMode ? <Lock size={14} className="pillIcon" /> : <SettingsIcon size={14} strokeWidth={2.5} className="pillIcon" />}
+                <span className="pillLabel nav-label">Config</span>
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => setActiveTab('manual')}
               aria-label="Guide"
               aria-current={activeTab === 'manual' ? 'page' : undefined}
               title="Guide"
-              className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] transition-colors duration-300 shrink-0 ${activeTab === 'manual' ? 'bg-white text-teal-700 shadow-lg shadow-black/10' : 'text-teal-50/75 hover:text-white hover:bg-white/10'}`}
+              data-tooltip="Guide"
+              className={`pill${activeTab === 'manual' ? ' active' : ''}`}
             >
-              <BookOpen size={14} strokeWidth={2.5} className={`shrink-0 ${activeTab === 'manual' ? 'text-teal-600' : 'text-teal-50/75'}`} />
-              <span className="nav-label">Guide</span>
+              <BookOpen size={14} strokeWidth={2.5} className="pillIcon" />
+              <span className="pillLabel nav-label">Guide</span>
             </button>
           </nav>
         </div>
 
-        <div className="relative flex items-center gap-3 shrink-0 z-[1]">
+        <div className="paTopbarRight">
           <IdentityMenu />
-          {session?.mode !== 'kjx' && <button
-            onClick={() => isEditMode ? void logoutAdmin() : setShowAdminLogin(true)}
-            title={isEditMode ? 'Sign out of the administrator session' : 'Administrator permission required'}
-            aria-pressed={isEditMode}
-            data-admin-session={isEditMode ? 'admin' : 'reviewer'}
-            className={`flex items-center gap-2 px-3 xl:px-4 py-2 rounded-full border text-[10px] font-[1000] uppercase tracking-[0.15em] shadow-lg transition-all active:scale-[0.98] ${isEditMode ? 'bg-amber-100/95 text-amber-800 border-amber-200 hover:bg-amber-200' : 'bg-white/10 text-teal-50/85 border-white/15 hover:bg-white/15'}`}
-          >
-            {isEditMode ? <Unlock size={14} strokeWidth={2.5} className="shrink-0" /> : <Lock size={14} strokeWidth={2.5} className="shrink-0" />}
-            <span className="hidden xl:inline">{isEditMode ? 'Administrator' : 'Reviewer'}</span>
-          </button>}
+          {session?.mode !== 'kjx' && (
+            <button
+              type="button"
+              onClick={() => isEditMode ? void logoutAdmin() : setShowAdminLogin(true)}
+              title={isEditMode ? 'Sign out of the administrator session' : 'Administrator permission required'}
+              aria-pressed={isEditMode}
+              data-admin-session={isEditMode ? 'admin' : 'reviewer'}
+              className={`pill topbarAction${isEditMode ? ' paTopbarAction--admin' : ''}`}
+            >
+              {isEditMode ? <Unlock size={14} strokeWidth={2.5} className="pillIcon" /> : <Lock size={14} strokeWidth={2.5} className="pillIcon" />}
+              <span className="pillLabel">{isEditMode ? 'Administrator' : 'Reviewer'}</span>
+            </button>
+          )}
           {/* Phones have no tab bar: the manual opens as its own page */}
           <a
             href="/manual/"
@@ -547,61 +572,46 @@ const App: React.FC = () => {
           >
             <BookOpen size={14} strokeWidth={2.5} />
           </a>
-          <div className="relative">
-            <button
-              onClick={() => setShowProjectSelector(true)}
-              className="flex items-center gap-2 px-3 xl:px-5 py-2 rounded-full border border-white/15 bg-white/10 hover:bg-white/15 text-white shadow-lg shadow-teal-950/10 transition-all active:scale-[0.98] text-[10px] font-[1000] uppercase tracking-[0.15em]"
-            >
-              {/* Unsaved changes badge */}
-              {hasUnsavedChanges && (
-                <div className="absolute -top-1 -right-1 z-10">
-                  <div className="relative">
-                    <div className="w-5 h-5 bg-gradient-to-br from-teal-400 to-teal-600 rounded-full flex items-center justify-center text-[9px] font-black text-white shadow-lg border-2 border-white">
-                      {getUnsavedChangesCount}
-                    </div>
-                    <div className="absolute inset-0 w-5 h-5 bg-teal-400 rounded-full animate-ping opacity-75" />
-                  </div>
-                </div>
-              )}
-              <Layers size={14} strokeWidth={2.5} className="text-teal-50/75 shrink-0" />
-              <span className="hidden xl:inline truncate max-w-[160px]">{currentProject?.name || 'Select Ship'}</span>
-              <span className="xl:hidden truncate max-w-[80px]">{currentProject?.name || 'Select'}</span>
-              <ChevronDown size={14} className="text-teal-100/70 shrink-0" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowProjectSelector(true)}
+            className="paVesselBtn"
+            title={currentProject?.name || 'Select Ship'}
+          >
+            {/* Unsaved changes badge */}
+            {hasUnsavedChanges && (
+              <span className="paUnsavedBadge" aria-label={`${getUnsavedChangesCount} unsaved changes`}>
+                {getUnsavedChangesCount}
+              </span>
+            )}
+            <Layers size={14} strokeWidth={2.5} />
+            <span className="paVesselName">{currentProject?.name || 'Select Ship'}</span>
+            <ChevronDown size={14} />
+          </button>
         </div>
       </header>
 
       {/* Main Container */}
-      <main className="flex-1 flex flex-col overflow-auto px-6 py-4">
-        <div className={'max-w-[1800px] mx-auto w-full flex-1 flex flex-col gap-4' + (activeTab === 'manual' ? ' min-h-0' : '')}>
+      {isNbinsTab ? (
+        <main className="nb-scope paMainScroll">
           {remoteUpdateCount > 0 && ['drawings', 'tracker'].includes(activeTab) && (
-            <div className="flex items-center justify-between rounded-xl border border-teal-100 bg-teal-50/80 px-4 py-2 text-xs font-semibold text-teal-800">
+            <div className="paNoticeBar paNoticeBar--info">
               <span>Updated by others · {remoteUpdateCount} drawings</span>
-              <button className="rounded px-2 py-1 text-teal-700 hover:bg-white/70" onClick={() => setRemoteUpdateCount(0)} aria-label="Dismiss update notice">×</button>
+              <button type="button" className="paNoticeClose" onClick={() => setRemoteUpdateCount(0)} aria-label="Dismiss update notice">×</button>
             </div>
           )}
           {saveConflict && (
-            <div role="alert" data-testid="save-conflict" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">
+            <div role="alert" data-testid="save-conflict" className="paNoticeBar paNoticeBar--warn">
               <span>{saveConflict.message}</span>
-              <button className="shrink-0 rounded px-2 py-1 text-amber-800 hover:bg-white/70" onClick={clearSaveConflict} aria-label="Dismiss save conflict">×</button>
+              <button type="button" className="paNoticeClose" onClick={clearSaveConflict} aria-label="Dismiss save conflict">×</button>
             </div>
           )}
-          {activeTab === 'drawings' && <CommandBar />}
-
-          <div className={`flex-1 rounded-[2rem] border border-white/70 shadow-[0_24px_80px_-28px_rgba(15,118,110,0.28)] overflow-hidden flex flex-col ${activeTab === 'drawings' || activeTab === 'comments' ? 'inventory-theme' : ''} ${activeTab === 'comments' ? 'comments-surface shrink-0' : 'bg-white/92 backdrop-blur-xl'}`}>
+          <div className="workspace">
             {activeTab === 'drawings' && <DrawingList />}
             {activeTab === 'comments' && (
               <Suspense fallback={<LazyTabFallback />}>
                 <ErrorBoundary>
                   <Comments key={activeProjectId || 'no-project'} projectId={activeProjectId} />
-                </ErrorBoundary>
-              </Suspense>
-            )}
-            {activeTab === 'activity' && (
-              <Suspense fallback={<LazyTabFallback />}>
-                <ErrorBoundary>
-                  <ActivityReport />
                 </ErrorBoundary>
               </Suspense>
             )}
@@ -620,40 +630,60 @@ const App: React.FC = () => {
                 <ReviewTracker />
               </Suspense>
             )}
-            {activeTab === 'manual' && (
-              <Suspense fallback={<LazyTabFallback />}>
-                <Manual />
-              </Suspense>
-            )}
           </div>
-        </div>
-      </main >
+        </main>
+      ) : (
+        <main className="flex-1 flex flex-col overflow-auto px-6 py-4">
+          <div className={'max-w-[1800px] mx-auto w-full flex-1 flex flex-col gap-4' + (activeTab === 'manual' ? ' min-h-0' : '')}>
+            {saveConflict && (
+              <div role="alert" data-testid="save-conflict" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">
+                <span>{saveConflict.message}</span>
+                <button className="shrink-0 rounded px-2 py-1 text-amber-800 hover:bg-white/70" onClick={clearSaveConflict} aria-label="Dismiss save conflict">×</button>
+              </div>
+            )}
+            <div className="flex-1 rounded-[2rem] border border-white/70 shadow-[0_24px_80px_-28px_rgba(15,118,110,0.28)] overflow-hidden flex flex-col bg-white/92 backdrop-blur-xl">
+              {activeTab === 'activity' && (
+                <Suspense fallback={<LazyTabFallback />}>
+                  <ErrorBoundary>
+                    <ActivityReport />
+                  </ErrorBoundary>
+                </Suspense>
+              )}
+              {activeTab === 'manual' && (
+                <Suspense fallback={<LazyTabFallback />}>
+                  <Manual />
+                </Suspense>
+              )}
+            </div>
+          </div>
+        </main>
+      )}
 
       {/* Footer */}
-      < footer className="bg-white/40 backdrop-blur-md border-t border-slate-200/50 px-8 py-2.5 text-[8px] font-[1000] uppercase tracking-[0.3em] text-slate-400 flex flex-col md:flex-row flex-wrap gap-2 justify-between no-print items-center shrink-0" >
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="text-slate-300 font-bold tracking-normal">© 2025</span>
-            <span className="text-slate-900 tracking-[0.4em]">PG SHIPMANAGEMENT</span>
+      <footer className="bottomStatusBar nb-scope no-print">
+        <div className="paBottomLeft">
+          <div className="paBottomMeta">
+            <span>© 2025</span>
+            <span className="paBottomBrand">PG SHIPMANAGEMENT</span>
           </div>
-          <div className="hidden md:flex items-center gap-2">
-            <Layers size={12} className="text-teal-500/30" />
+          <div className="paBottomMeta">
+            <Layers size={12} />
             <span>Entities Logged: {currentProject?.drawings?.length || 0}</span>
           </div>
-          <div className="text-slate-400 font-bold tracking-widest uppercase opacity-80 flex items-center gap-2">
-            <div className="w-1 h-1 bg-teal-500 rounded-full" />
-            Developped by Kevin @ Newbuilding
+          <div className="paBottomMeta">
+            <span className="paBottomDot" aria-hidden="true" />
+            <span>Developped by Kevin @ Newbuilding</span>
           </div>
           <SaveStatusBar />
         </div>
 
-        <div className="flex items-center gap-4 mt-2 md:mt-0">
-          <div className="flex items-center gap-1.5 text-slate-300 group">
-            <Code size={12} className="group-hover:text-teal-500 transition-colors" />
-            <span className="tracking-widest">PA-V3.1-LTD</span>
-          </div>
+        <div className="paBottomRight">
+          <span className="appVersion appVersion--inline">
+            <Code size={11} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+            PA-V3.1-LTD
+          </span>
         </div>
-      </footer >
+      </footer>
 
       <AuthNotice />
       {session?.mode !== 'kjx' && <AdminLoginDialog open={showAdminLogin} onClose={() => setShowAdminLogin(false)} />}

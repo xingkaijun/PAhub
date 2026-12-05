@@ -25,9 +25,12 @@ test('Config combines both sections, standardizes all native controls and retain
     assert.match(section.textContent!, /Project Configuration/);
     assert.equal(doc.querySelectorAll('h2').length, 7);
     for (const input of doc.querySelectorAll('input:not([type=range]):not([type=file]),select')) {
-      assert.match(input.className, /text-\[10px\]/); assert.match(input.className, /font-black/); assert.match(input.className, /rounded-full/); assert.match(input.className, /focus:ring-4/);
+      assert.match(input.className, /\bpaConfigControl\b/);
     }
-    for (const label of doc.querySelectorAll('label')) assert.match(label.className, /text-\[9px\]/);
+    for (const label of doc.querySelectorAll('label')) {
+      assert.match(label.className, /\bnbLabel\b/);
+      assert.match(label.className, /\bpaConfigLabel\b/);
+    }
     assert.equal(text.includes('Local Restore'), mode==='legacy');
     assert.equal(text.includes('Save to Cloud'), mode==='legacy');
     assert.equal(text.includes('Local Backup'), mode==='legacy'||role==='admin');
