@@ -44,9 +44,9 @@ try {
           const rect = nav.getBoundingClientRect(), header = nav.closest('header').getBoundingClientRect();
           const buttons = [...nav.querySelectorAll('button')];
           const controls = [...nav.closest('header').children].at(-1).getBoundingClientRect();
-          const probe = document.querySelector('[data-nav-probe]');
+          const probe = document.querySelector('[data-nav-probe]'), slotStyle = getComputedStyle(slot);
           return {compact:nav.dataset.compact, scroll:nav.scrollWidth, client:nav.clientWidth,
-            overflow:getComputedStyle(nav).overflowX, available:slot.clientWidth-32, expanded:probe?.offsetWidth,
+            available:slot.clientWidth-parseFloat(slotStyle.paddingLeft)-parseFloat(slotStyle.paddingRight), expanded:probe?.offsetWidth,
             inside:buttons.every(button => {const r=button.getBoundingClientRect(); return r.left>=rect.left && r.right<=rect.right; }),
             separate:rect.right<=controls.left && controls.right<=header.right,
             labels:buttons.every(button => getComputedStyle(button.querySelector('.nav-label')).display === (nav.dataset.compact==='true'?'none':'block')),
@@ -55,10 +55,10 @@ try {
             count:buttons.length};
         });
       };
-      for (const width of [1920,1600,1366,1280,1600,1920,2560]) {
+      for (const width of [1920,1600,1440,1366,1280,1600,1920,2560]) {
         const result = await inspect(width);
         assert.ok(result.scroll <= result.client+1, JSON.stringify(result));
-        assert.equal(result.overflow, 'hidden'); assert.equal(result.inside, true);
+        assert.equal(result.inside, true);
         assert.equal(result.separate, true); assert.equal(result.labels, true);
         assert.equal(result.named, true); assert.equal(result.selected, 1);
         assert.equal(result.count, mode==='kjx' && role==='reviewer' ? 6 : 7);
@@ -88,8 +88,9 @@ try {
       // Mode transition must preserve the actual DOM button/focus and active highlight.
       await nav.getByRole('button',{name:'Guide',exact:true}).click();
       await inspect(1280);
-      assert.equal(await nav.getByRole('button',{name:'Guide',exact:true}).getAttribute('aria-current'), 'page');
-      assert.match(await nav.getByRole('button',{name:'Guide',exact:true}).getAttribute('class'), /bg-white text-teal-700/);
+      const guide = nav.getByRole('button',{name:'Guide',exact:true});
+      assert.equal(await guide.getAttribute('aria-current'), 'page');
+      assert.notEqual(await guide.evaluate(button=>getComputedStyle(button).backgroundColor), await nav.getByRole('button',{name:'Inventory',exact:true}).evaluate(button=>getComputedStyle(button).backgroundColor));
       await nav.getByRole('button',{name:'Inventory',exact:true}).focus();
       await inspect(2560);
       assert.equal(await nav.getByRole('button',{name:'Inventory',exact:true}).evaluate(button => button===document.activeElement), true);

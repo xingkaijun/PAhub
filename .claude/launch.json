@@ -6,6 +6,17 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "hub:dev"],
       "port": 8080
+    },
+    {
+      "name": "pahub-desktop-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--input-type=module",
+        "-e",
+        "import { mkdtemp } from 'node:fs/promises'; import { tmpdir } from 'node:os'; import path from 'node:path'; import { createServer } from 'vite'; import { buildServer } from './hub-server/scripts/build.mjs'; Object.assign(process.env, { NODE_ENV: 'development', AUTH_MODE: 'legacy', PORT: '18180', PAHUB_DATA_DIR: await mkdtemp(path.join(tmpdir(), 'pahub-desktop-qa-')), PAPC_DB_PATH: '', ADMIN_PASSWORD: '', API_TOKEN: '', PAHUB_BASIC_AUTH: '' }); delete process.env.PCF_GRANT_SECRET; await buildServer(); const { createHub } = await import('./hub-server/dist/app.mjs'); const vite = await createServer({ mode: 'hub', server: { middlewareMode: true, hmr: false, proxy: {} }, appType: 'spa' }); await createHub({ host: '127.0.0.1', middleware: vite.middlewares });"
+      ],
+      "port": 18180,
+      "url": "http://127.0.0.1:18180"
     }
   ]
 }

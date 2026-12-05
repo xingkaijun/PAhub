@@ -1,0 +1,492 @@
+/*
+ * Scoped pure-CSS extensions for PAhub Inventory workspace (desktop-only, nbins-ui)
+ * Uses --nb-* design tokens exclusively; zero Tailwind utilities.
+ */
+
+/* ---------- Inline Table Inputs & Selects (Contract-preserving) ---------- */
+.paTableInput {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--nb-surface-strong);
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+  text-align: center;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.paTableInput:hover:not(:disabled):not([readonly]) {
+  border-color: var(--nb-line-2);
+  background: #ffffff;
+}
+
+.paTableInput:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  background: #ffffff;
+  box-shadow: var(--nb-focus-ring);
+}
+
+.paTableInput:disabled,
+.paTableInput[readonly] {
+  color: var(--nb-muted-1);
+  background: rgba(241, 245, 249, 0.72);
+  cursor: not-allowed;
+}
+
+.paTableInput--num {
+  width: 40px;
+}
+
+.paTableInput--danger {
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+}
+
+.paTableInput--danger:disabled,
+.paTableInput--danger[readonly] {
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+}
+
+.paTableSelect {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 2px 4px;
+  background: transparent;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--nb-ink-2);
+  cursor: pointer;
+}
+
+.paTableSelect:hover:not(:disabled) {
+  border-color: var(--nb-line);
+  background: #ffffff;
+}
+
+.paTableSelect:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  box-shadow: var(--nb-focus-ring);
+}
+
+.paTableSelect:disabled {
+  cursor: not-allowed;
+  opacity: 0.85;
+}
+
+.paRoundVal {
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--nb-muted-1);
+}
+
+.paTitleLink {
+  font-weight: 600;
+  color: var(--nb-ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.14s ease;
+}
+
+.paTitleLink:hover {
+  color: var(--nb-accent-ink);
+  text-decoration: underline;
+}
+
+/* ---------- Assignee Cell Dropdown ---------- */
+.paAssigneeCell {
+  position: relative;
+}
+
+.paAssigneeTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--nb-line);
+  border-radius: 7px;
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.paAssigneeTrigger:hover:not(:disabled) {
+  border-color: var(--nb-accent-line);
+  background: #ffffff;
+}
+
+.paAssigneeTrigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.paAssigneeReadonly {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 7px;
+  background: var(--nb-card-soft);
+}
+
+.paAssigneeBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+}
+
+.paAssigneePopover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 80;
+  min-width: 164px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--nb-line-2);
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: var(--nb-shadow-pop);
+}
+
+.paAssigneePopoverHead {
+  padding: 4px 6px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--nb-line-1);
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.paAssigneeOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nb-ink-1);
+  cursor: pointer;
+}
+
+.paAssigneeOption:hover {
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+}
+
+/* ---------- Inventory KPI: one card slot holds 4 tiled small cards ---------- */
+.paKpiGrid.summaryGrid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: stretch;
+}
+
+.paStatusCluster {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.paMiniStat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  padding: 7px 10px 6px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 10px;
+  background: var(--nb-card);
+  color: var(--nb-ink-1);
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  --mini: var(--nb-st-neutral);
+  box-shadow: var(--nb-sh-1);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.paMiniStat::before {
+  content: '';
+  position: absolute;
+  right: -22px;
+  top: -22px;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--mini) 14%, transparent) 0%, transparent 70%);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.paMiniStat--orange { --mini: var(--nb-st-warn); }
+.paMiniStat--info { --mini: var(--nb-st-info); }
+.paMiniStat--success { --mini: var(--nb-st-success); }
+.paMiniStat--danger { --mini: var(--nb-st-danger); }
+
+.paMiniStat:hover {
+  border-color: color-mix(in srgb, var(--mini) 45%, var(--nb-line-1));
+  box-shadow: var(--nb-sh-2);
+}
+
+.paMiniStat:focus-visible {
+  outline: 2px solid var(--nb-accent);
+  outline-offset: 2px;
+}
+
+.paMiniStat.isActive {
+  border-color: var(--mini);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mini) 22%, transparent), var(--nb-sh-2);
+}
+
+.paMiniStatLabel {
+  position: relative;
+  font-family: var(--nb-mono);
+  font-size: 8.5px;
+  font-weight: 550;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.paMiniStatValue {
+  position: relative;
+  font-family: var(--nb-serif);
+  font-size: 26px;
+  font-weight: 450;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--mini);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+@media (max-width: 1400px) {
+  .paKpiGrid.summaryGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---------- Register ID Column (one-line, ellipsis for long hull-prefixed IDs) ---------- */
+.paTable .paColId {
+  width: 100px;
+}
+
+.paIdCell {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.paIdText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paDialogAlert {
+  margin-bottom: 8px;
+}
+
+/* ---------- Empty Project State ---------- */
+.paEmptyProject {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 360px;
+  padding: 40px 24px;
+  text-align: center;
+}
+
+.paEmptyProjectIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  border: 1px solid var(--nb-line-1);
+  background: var(--nb-card);
+  color: var(--nb-muted-1);
+  margin-bottom: 14px;
+}
+
+/* ---------- Modal Helpers for Team Setup & Bulk Load ---------- */
+.paTeamMemberCard {
+  padding: 12px 14px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: 10px;
+  background: var(--nb-card);
+}
+
+.paTeamMemberList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.paTeamMemberItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--nb-card-soft);
+  border: 1px solid var(--nb-line-1);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.paSyncBadgeBtn {
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 0;
+  background: var(--nb-accent);
+  color: #ffffff;
+  font-family: var(--nb-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.paSyncBadgeBtn:disabled {
+  background: var(--nb-line);
+  color: var(--nb-muted-1);
+  cursor: not-allowed;
+}
+
+/* ---------- Print Sheet (Formal A4 Header & List) ---------- */
+.paPrintSheet {
+  display: none;
+}
+
+@media print {
+  .paInventoryScreen {
+    display: none !important;
+  }
+
+  .paPrintSheet {
+    display: block !important;
+    width: 210mm;
+    margin: 0 auto;
+    padding: 12mm;
+    background: #ffffff;
+    color: #0f172a;
+  }
+
+  .paPrintHeader {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+    border-bottom: 2px solid #0f172a;
+  }
+
+  .paPrintBrand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .paPrintBrand h1 {
+    margin: 2px 0 0;
+    font-family: var(--nb-serif);
+    font-size: 24px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .paPrintRef {
+    text-align: right;
+    font-family: var(--nb-mono);
+    font-size: 10px;
+    color: var(--nb-muted-1);
+  }
+
+  .paPrintBanner {
+    display: flex;
+    justify-content: space-between;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    border: 1px solid var(--nb-accent-line);
+    border-radius: 8px;
+    background: var(--nb-accent-soft);
+    font-family: var(--nb-mono);
+    font-size: 10px;
+    color: var(--nb-accent-ink);
+  }
+
+  .paPrintTable {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .paPrintTable th,
+  .paPrintTable td {
+    padding: 5px 6px;
+    font-size: 9.5px;
+    border-bottom: 1px solid #cbd5e1;
+    text-align: left;
+  }
+
+  .paPrintTable th {
+    border-bottom: 2px solid #0f172a;
+    font-family: var(--nb-mono);
+    font-size: 8.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
+  .paPrintFooter {
+    margin-top: 18px;
+    padding-top: 10px;
+    border-top: 1px solid #0f172a;
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--nb-mono);
+    font-size: 8.5px;
+    text-transform: uppercase;
+    color: var(--nb-muted-1);
+  }
+}

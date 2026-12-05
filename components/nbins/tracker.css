@@ -1,0 +1,573 @@
+/*
+ * Review Tracker & Shipyard Panel (desktop-only nbins-ui styles)
+ * Uses --nb-* design tokens exclusively; zero Tailwind utilities.
+ */
+
+.paTrackerRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+.paTrackerHero {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nb-line-1);
+}
+
+.paTrackerHeroActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.paTrackerBtnWarn {
+  border-color: rgba(173, 111, 20, 0.34);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paTrackerBtnWarn:hover:not(:disabled) {
+  border-color: var(--nb-st-warn);
+  background: #f8e5c0;
+  color: #8c560b;
+}
+
+.paTrackerBtnAdmin {
+  border-color: rgba(173, 111, 20, 0.34);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paTrackerBtnAdmin:hover:not(:disabled) {
+  border-color: var(--nb-st-warn);
+  background: #f8e5c0;
+  color: #8c560b;
+}
+
+.paTrackerBtnExport {
+  border-color: rgba(47, 122, 87, 0.3);
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+}
+
+.paTrackerBtnExport:hover:not(:disabled) {
+  border-color: var(--nb-st-success);
+  background: #d7ecdf;
+  color: #21593f;
+}
+
+.paTrackerSendAllBtn {
+  border-color: var(--nb-st-success);
+  background: var(--nb-st-success);
+  color: #ffffff;
+}
+
+.paTrackerSendAllBtn:hover:not(:disabled) {
+  border-color: #246144;
+  background: #246144;
+  color: #ffffff;
+}
+
+.paTrackerAlert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.paTrackerCardSub {
+  display: block;
+  margin-top: 7px;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Filter & Action Bar ---------- */
+.paTrackerToolbar {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paTrackerToolbarRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.paTrackerSearchWrap {
+  position: relative;
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.paTrackerSearchIcon {
+  position: absolute;
+  left: 11px;
+  color: var(--nb-muted-1);
+  pointer-events: none;
+}
+
+.paTrackerSearchInput {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 32px;
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-radius-sm);
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-1);
+  font-size: 12px;
+  font-weight: 600;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.paTrackerSearchInput::placeholder {
+  color: var(--nb-muted-1);
+  font-weight: 500;
+}
+
+.paTrackerSearchInput:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  background: #ffffff;
+  box-shadow: var(--nb-focus-ring);
+}
+
+.paTrackerSearchClear {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--nb-muted-1);
+  cursor: pointer;
+}
+
+.paTrackerSearchClear:hover {
+  background: var(--nb-surface-strong);
+  color: var(--nb-ink-1);
+}
+
+.paTrackerToolbarActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.paTrackerSyntaxRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--nb-line-1);
+  font-size: 11px;
+  color: var(--nb-muted-1);
+}
+
+.paTrackerSyntaxHints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.paTrackerSyntaxHints code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--nb-surface-strong);
+  border: 1px solid var(--nb-line-1);
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+}
+
+.paTrackerSep {
+  color: var(--nb-line-2);
+}
+
+.paTrackerCountMeta {
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--nb-muted-1);
+}
+
+/* ---------- Groups & Card Grid ---------- */
+.paTrackerSections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.paTrackerGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paTrackerGroupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.paTrackerGroupLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.paTrackerGroupToggle,
+.paTrackerGroupBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: var(--nb-radius-pill);
+  border: 1px solid var(--nb-line);
+  background: var(--nb-card);
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.paTrackerGroupToggle {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.paTrackerGroupToggle--ready {
+  border-color: rgba(47, 122, 87, 0.32);
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+}
+
+.paTrackerGroupToggle--ready:hover {
+  border-color: var(--nb-st-success);
+  background: #d7ecdf;
+}
+
+.paTrackerGroupCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--nb-radius-pill);
+  background: rgba(15, 23, 42, 0.08);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.paTrackerGrid {
+  display: grid;
+  gap: 10px;
+}
+
+.paTrackerGrid--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.paTrackerGrid--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1100px) {
+  .paTrackerGrid--two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- Drawing Cards ---------- */
+.paTrackerRowCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 11px 14px;
+  min-width: 0;
+  border-left: 3px solid var(--nb-line-2);
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, background-color 0.18s ease;
+}
+
+.paTrackerRowCard:hover {
+  border-color: var(--nb-accent-line);
+  box-shadow: var(--nb-sh-2);
+}
+
+.paTrackerRowCard.isReady {
+  border-left-color: var(--nb-st-success);
+  background: linear-gradient(135deg, rgba(231, 243, 236, 0.45), #ffffff 65%);
+}
+
+.paTrackerRowCard.isOverdue {
+  border-left-color: var(--nb-st-danger);
+  background: linear-gradient(135deg, rgba(251, 233, 231, 0.55), #ffffff 65%);
+}
+
+.paTrackerCardMain {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.paTrackerIdWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.paTrackerCustomId {
+  font-family: var(--nb-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--nb-accent-ink);
+}
+
+.paTrackerDisc {
+  font-size: 9.5px;
+  padding: 2px 7px;
+}
+
+.paTrackerTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nb-ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.paTrackerTitle:hover {
+  color: var(--nb-accent);
+  text-decoration: underline;
+}
+
+a.paTrackerTitle:focus-visible {
+  outline: 2px solid var(--nb-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.paTrackerDeadlineEmpty {
+  color: var(--nb-muted-1);
+}
+
+.paTrackerCardControls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.paTrackerAssignees {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.paTrackerNoAssignees {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-style: italic;
+  color: var(--nb-muted-1);
+}
+
+.paTrackerSignChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--nb-radius-pill);
+  border: 1px solid var(--nb-line);
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.paTrackerSignChip:hover:not(:disabled) {
+  border-color: var(--nb-accent-line);
+  background: #ffffff;
+  color: var(--nb-accent-ink);
+}
+
+.paTrackerSignChip:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.paTrackerSignChip:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.paTrackerSignChip.isDone {
+  border-color: rgba(47, 122, 87, 0.35);
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+}
+
+.paTrackerSignChip.isOverdue {
+  border-color: rgba(174, 58, 51, 0.32);
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+}
+
+.paTrackerSignChip.isError {
+  border-color: var(--nb-st-warn);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paTrackerAprBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--nb-radius-pill);
+  border: 1px solid var(--nb-line);
+  background: #ffffff;
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.paTrackerAprBtn:hover:not(:disabled) {
+  border-color: var(--nb-st-info);
+  background: var(--nb-st-info-bg);
+  color: var(--nb-st-info);
+}
+
+.paTrackerAprBtn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.paTrackerAprBtn.isApproved {
+  border-color: var(--nb-st-info);
+  background: var(--nb-st-info-bg);
+  color: var(--nb-st-info);
+}
+
+.paTrackerAprBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.paTrackerPulse {
+  animation: paTrackerPulseAnim 1.1s ease-in-out infinite;
+}
+
+@keyframes paTrackerPulseAnim {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.paTrackerEmptyCard {
+  padding: 18px;
+}
+
+.paTrackerNoProject {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ---------- Shipyard Overview Dialog ---------- */
+.paShipyardSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  background: var(--nb-card-soft);
+}
+
+.paShipyardSummaryText {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+}
+
+.paShipyardTableCard {
+  padding: 0;
+  overflow: hidden;
+}
+
+.paShipyardTable {
+  min-width: 680px;
+}
+
+.paShipyardTable td {
+  font-size: 12px;
+  vertical-align: middle;
+}
+
+.paShipyardDrawingCode {
+  font-family: var(--nb-mono);
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.paShipyardDrawingTitle {
+  margin-left: 8px;
+  color: var(--nb-muted-1);
+}
+
+.paShipyardFileCell {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--nb-mono);
+  font-size: 11px;
+}

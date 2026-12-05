@@ -1,19 +1,36 @@
-import {mergeContinuousComments} from '../lib/audit-merge';
+import { mergeContinuousComments } from '../lib/audit-merge';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useStore } from '../store';
 import { describeAuditEntry } from '../lib/auditLogDescribe';
 import type { AuditEntry } from '../types';
 import { actorLabel, actorOptions, filterActor, actorExport, spreadsheetCell } from '../lib/auditActors';
-import { Calendar, Download, Copy, FileText, Printer, Check, Table2, ClipboardCheck, Filter, Database, HardDrive, Layers } from 'lucide-react';
+import {
+    Calendar,
+    Download,
+    Copy,
+    FileText,
+    Printer,
+    Check,
+    Table2,
+    ClipboardCheck,
+    Database,
+    HardDrive,
+    Layers,
+    RefreshCw,
+} from 'lucide-react';
 import { format, isWithinInterval, startOfDay, endOfDay, parseISO, addDays } from 'date-fns';
+import { WorkbenchCard, WorkbenchCardGrid } from './nbins/WorkbenchCard';
+import { EmptyState } from './nbins/EmptyState';
+import { SkeletonRows } from './nbins/Skeleton';
+import { useToast } from './nbins/Toast';
 
 // 状态转换筛选定义
 const TRANSITION_FILTERS = [
-    { key: 'pending-review', label: 'Pending → Review', match: (detail: string) => /Status:.*Pending.*->.*Review/i.test(detail) },
-    { key: 'review-sentout', label: 'Review → Sent Out', match: (detail: string) => /Status:.*Review.*->.*Waiting/i.test(detail) },
-    { key: 'sentout-review', label: 'Sent Out → Review', match: (detail: string) => /Status:.*Waiting.*->.*Review/i.test(detail) },
-    { key: 'approved', label: 'Approved', match: (detail: string) => /Status:.*->.*Approved/i.test(detail) },
-    { key: 'builder-reply', label: 'Builder reply', match: (detail: string) => /^Builder replies imported:/i.test(detail) }
+    { key: 'pending-review', label: 'Pending → Review', tone: 'orange' as const, match: (detail: string) => /Status:.*Pending.*->.*Review/i.test(detail) },
+    { key: 'review-sentout', label: 'Review → Sent Out', tone: 'warn' as const, match: (detail: string) => /Status:.*Review.*->.*Waiting/i.test(detail) },
+    { key: 'sentout-review', label: 'Sent Out → Review', tone: 'danger' as const, match: (detail: string) => /Status:.*Waiting.*->.*Review/i.test(detail) },
+    { key: 'approved', label: 'Approved', tone: 'success' as const, match: (detail: string) => /Status:.*->.*Approved/i.test(detail) },
+    { key: 'builder-reply', label: 'Builder Reply', tone: 'accent' as const, className: 'logKpiCard--indigo', match: (detail: string) => /^Builder replies imported:/i.test(detail) },
 ] as const;
 
 // 本地日志与服务端写入日志统一成同一行形状，表格 / CSV / Copy / PDF 全部复用
@@ -33,14 +50,25 @@ interface ChangeRow {
     note: string;
 }
 
+const eventBadgeClass = (eventType: string) => {
+    if (eventType === 'Change' || eventType === 'Status') return 'statusBadge statusBadge--info';
+    if (eventType === 'Comments') return 'statusBadge statusBadge--warn';
+    if (eventType === 'Builder Reply') return 'statusBadge statusBadge--indigo';
+    if (eventType === 'Received') return 'statusBadge statusBadge--success';
+    return 'statusBadge statusBadge--sent';
+};
+
 export const DailyLogReport: React.FC = () => {
     const { data, activeProjectId, loadAuditLog } = useStore();
     const kjx = useStore(state => state.session?.mode === 'kjx');
+    const toast = useToast();
     const [selectedActor, setSelectedActor] = useState('');
     useEffect(() => { setSelectedActor(''); }, [activeProjectId, kjx]);
     const activeProject = data.projects.find(p => p.id === activeProjectId);
 
     const today = format(new Date(), 'yyyy-MM-dd');
+    const last7Start = format(addDays(new Date(), -6), 'yyyy-MM-dd');
+    const last30Start = format(addDays(new Date(), -29), 'yyyy-MM-dd');
     const [startDate, setStartDate] = useState<string>(today);
     const [endDate, setEndDate] = useState<string>(today);
     const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
@@ -51,29 +79,49 @@ export const DailyLogReport: React.FC = () => {
 
     // 数据源：local = 客户端 statusHistory 快照，server = 真正落库的写入日志
     const [source, setLogSource] = useState<'local' | 'server'>(kjx ? 'server' : 'local');
-    const logSource=kjx?'server':source;
+    const logSource = kjx ? 'server' : source;
     const [serverEntries, setServerEntries] = useState<AuditEntry[]>([]);
     const [serverLoading, setServerLoading] = useState(false);
     const [serverError, setServerError] = useState<string | null>(null);
     const [serverTruncated, setServerTruncated] = useState(false);
     const [expandRaw, setExpandRaw] = useState(true);
-    const [nextCursor,setNextCursor]=useState<string>();
-    const [refreshVersion,setRefreshVersion]=useState(0);
-    const generation=useRef(0), loadingMore=useRef(false);
-    useEffect(()=>{
-      let timer:ReturnType<typeof setTimeout>|undefined;
-      const changed=(event:Event)=>{if((event as CustomEvent).detail?.projectId!==activeProjectId||timer)return; timer=setTimeout(()=>{timer=undefined;setRefreshVersion(v=>v+1);},1000);};
-      window.addEventListener('pahub:project-changed',changed);
-      return()=>{clearTimeout(timer);window.removeEventListener('pahub:project-changed',changed);};
-    },[activeProjectId]);
-    const loadMore=async()=>{
-      if(!activeProjectId||!nextCursor||loadingMore.current||serverLoading)return;
-      const version=generation.current;loadingMore.current=true;setServerLoading(true);
-      const result=await loadAuditLog(activeProjectId,startOfDay(parseISO(startDate)).toISOString(),addDays(startOfDay(parseISO(endDate)),1).toISOString(),nextCursor);
-      loadingMore.current=false;
-      if(version!==generation.current)return;
-      if(!result.error){setServerEntries(entries=>{const ids=new Set(entries.map(e=>e.id));return [...entries,...result.entries.filter(e=>!ids.has(e.id))];});setNextCursor(result.nextCursor);setServerTruncated(result.truncated);}
-      setServerError(result.error||null);setServerLoading(false);
+    const [nextCursor, setNextCursor] = useState<string>();
+    const [refreshVersion, setRefreshVersion] = useState(0);
+    const generation = useRef(0), loadingMore = useRef(false);
+
+    useEffect(() => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const changed = (event: Event) => {
+            if ((event as CustomEvent).detail?.projectId !== activeProjectId || timer) return;
+            timer = setTimeout(() => { timer = undefined; setRefreshVersion(v => v + 1); }, 1000);
+        };
+        window.addEventListener('pahub:project-changed', changed);
+        return () => { clearTimeout(timer); window.removeEventListener('pahub:project-changed', changed); };
+    }, [activeProjectId]);
+
+    const loadMore = async () => {
+        if (!activeProjectId || !nextCursor || loadingMore.current || serverLoading) return;
+        const version = generation.current;
+        loadingMore.current = true;
+        setServerLoading(true);
+        const result = await loadAuditLog(
+            activeProjectId,
+            startOfDay(parseISO(startDate)).toISOString(),
+            addDays(startOfDay(parseISO(endDate)), 1).toISOString(),
+            nextCursor
+        );
+        loadingMore.current = false;
+        if (version !== generation.current) return;
+        if (!result.error) {
+            setServerEntries(entries => {
+                const ids = new Set(entries.map(e => e.id));
+                return [...entries, ...result.entries.filter(e => !ids.has(e.id))];
+            });
+            setNextCursor(result.nextCursor);
+            setServerTruncated(result.truncated);
+        }
+        setServerError(result.error || null);
+        setServerLoading(false);
     };
 
     // 把「本地日」边界折算成 UTC 时刻再请求：直接按 UTC 日分组会把 +08:00 的一天从早上 8 点切开
@@ -101,8 +149,8 @@ export const DailyLogReport: React.FC = () => {
         return () => { cancelled = true; generation.current++; };
     }, [logSource, activeProjectId, startDate, endDate, loadAuditLog, refreshVersion]);
 
-    // 数据聚合引擎
-    const unfilteredChanges = useMemo(() => {
+    // 数据聚合引擎（transition 筛选前，供 KPI 计数与筛选共用）
+    const baseChanges = useMemo(() => {
         if (!activeProject) return [] as ChangeRow[];
 
         if (logSource === 'server') {
@@ -130,12 +178,7 @@ export const DailyLogReport: React.FC = () => {
             // 合并需要从旧到新扫描，展示再倒序
             const ascending = [...rows].reverse().sort((a, b) => a.occurredAt - b.occurredAt);
             const shaped = expandRaw ? rows : mergeContinuousComments(ascending);
-            const sorted = shaped.sort((a, b) => b.occurredAt - a.occurredAt || (b.eventId || 0) - (a.eventId || 0));
-
-            if (selectedTransitions.size === 0) return sorted;
-            return sorted.filter(change =>
-                TRANSITION_FILTERS.some(f => selectedTransitions.has(f.key) && f.match(change.detail))
-            );
+            return shaped.sort((a, b) => b.occurredAt - a.occurredAt || (b.eventId || 0) - (a.eventId || 0));
         }
 
         const dateStart = startOfDay(parseISO(startDate));
@@ -242,18 +285,37 @@ export const DailyLogReport: React.FC = () => {
         });
 
         // 按时间倒序排列（新到旧）
-        const sorted = mergedChanges.sort((a, b) => b.occurredAt - a.occurredAt);
+        return mergedChanges.sort((a, b) => b.occurredAt - a.occurredAt);
+    }, [activeProject, startDate, endDate, logSource, serverEntries, expandRaw, kjx]);
 
-        // 应用状态转换筛选
-        if (selectedTransitions.size === 0) return sorted;
-        return sorted.filter(change => {
-            return TRANSITION_FILTERS.some(f =>
-                selectedTransitions.has(f.key) && f.match(change.detail)
-            );
-        });
-    }, [activeProject, startDate, endDate, selectedTransitions, logSource, serverEntries, expandRaw, kjx]);
     const actors = useMemo(() => actorOptions(serverEntries), [serverEntries]);
-    const dailyChanges = useMemo(() => kjx ? filterActor(unfilteredChanges, selectedActor) : unfilteredChanges, [unfilteredChanges, selectedActor, kjx]);
+    const actorScopedChanges = useMemo(
+        () => (kjx ? filterActor(baseChanges, selectedActor) : baseChanges),
+        [baseChanges, selectedActor, kjx]
+    );
+    const dailyChanges = useMemo(() => {
+        if (selectedTransitions.size === 0) return actorScopedChanges;
+        return actorScopedChanges.filter(change =>
+            TRANSITION_FILTERS.some(f => selectedTransitions.has(f.key) && f.match(change.detail))
+        );
+    }, [actorScopedChanges, selectedTransitions]);
+
+    const transitionCounts = useMemo(() => {
+        const counts: Record<string, number> = {};
+        for (const f of TRANSITION_FILTERS) counts[f.key] = 0;
+        for (const row of actorScopedChanges) {
+            for (const f of TRANSITION_FILTERS) {
+                if (f.match(row.detail)) counts[f.key]++;
+            }
+        }
+        return counts;
+    }, [actorScopedChanges]);
+
+    const toggleTransition = (key: string) => {
+        const next = new Set(selectedTransitions);
+        if (next.has(key)) next.delete(key); else next.add(key);
+        setSelectedTransitions(next);
+    };
 
     // 筛选出当天状态变为 Waiting Reply 或 Approved 的图纸（用于打印流转单）
     const transmittalDrawings = useMemo(() => {
@@ -272,9 +334,6 @@ export const DailyLogReport: React.FC = () => {
             (drawing.statusHistory || []).forEach(history => {
                 const historyDate = parseISO(history.createdAt);
                 if (isWithinInterval(historyDate, { start: dateStart, end: dateEnd })) {
-                    // 匹配 "Status: Reviewing -> Waiting Reply" 或 "Status: Reviewing -> Approved"
-                    const match = history.content.match(/Status: Reviewing -> (Waiting Reply|Approved)/i);
-                    // 或者更通用一点，只要最后变成了 Waiting/Approved
                     const anyMatch = history.content.match(/Status: .* -> (Waiting Reply|Approved)/i);
                     if (anyMatch) {
                         const newStatus = anyMatch[1];
@@ -379,32 +438,35 @@ export const DailyLogReport: React.FC = () => {
             `Filters: ${getFilterText()}`,
             `Total Events: ${dailyChanges.length}`,
             '',
-            ...(kjx ? [actorExport<ChangeRow>(['Date','Time','ID','Drawing No','Title','Type','Detail','Note'], dailyChanges, c => [c.date,c.time,c.customId,c.drawingNo,c.drawingTitle,c.eventType,c.detail,c.note], false)] : [
-            'Date\t\tTime\t\tID\t\tDrawing No\t\tTitle\t\tType\t\tDetail\t\tNote',
-            ...dailyChanges.map(c =>
-                `${c.date}\t\t${c.time}\t\t${c.customId}\t\t${c.drawingNo}\t\t${c.drawingTitle}\t\t${c.eventType}\t\t${c.detail}\t\t${c.note}`
-            )])
+            ...(kjx ? [actorExport<ChangeRow>(['Date', 'Time', 'ID', 'Drawing No', 'Title', 'Type', 'Detail', 'Note'], dailyChanges, c => [c.date, c.time, c.customId, c.drawingNo, c.drawingTitle, c.eventType, c.detail, c.note], false)] : [
+                'Date\t\tTime\t\tID\t\tDrawing No\t\tTitle\t\tType\t\tDetail\t\tNote',
+                ...dailyChanges.map(c =>
+                    `${c.date}\t\t${c.time}\t\t${c.customId}\t\t${c.drawingNo}\t\t${c.drawingTitle}\t\t${c.eventType}\t\t${c.detail}\t\t${c.note}`
+                )
+            ])
         ].join('\n');
 
         navigator.clipboard.writeText(text);
-        alert('Copied to clipboard');
+        toast.success('Copied to clipboard');
     };
 
     // 导出为 CSV
     const handleExportCSV = () => {
         const csv = [
-            ...(kjx ? [['Change Log:',`${startDate} ~ ${endDate}`],['Project:',activeProject?.name || 'N/A'],['Source:',logSource === 'server' ? 'Database writes' : 'Local snapshot'],['Filters:',getFilterText()],['Total Events:',String(dailyChanges.length)]].map(cells => cells.map(cell => '"' + spreadsheetCell(cell).replace(/"/g,'""') + '"').join(',')) : [
-            `"Change Log:","${startDate} ~ ${endDate}"`,
-            `"Project:","${activeProject?.name || 'N/A'}"`,
-            `"Source:","${logSource === 'server' ? 'Database writes' : 'Local snapshot'}"`,
-            `"Filters:","${getFilterText()}"`,
-            `"Total Events:","${dailyChanges.length}"`]),
+            ...(kjx ? [['Change Log:', `${startDate} ~ ${endDate}`], ['Project:', activeProject?.name || 'N/A'], ['Source:', logSource === 'server' ? 'Database writes' : 'Local snapshot'], ['Filters:', getFilterText()], ['Total Events:', String(dailyChanges.length)]].map(cells => cells.map(cell => '"' + spreadsheetCell(cell).replace(/"/g, '""') + '"').join(',')) : [
+                `"Change Log:","${startDate} ~ ${endDate}"`,
+                `"Project:","${activeProject?.name || 'N/A'}"`,
+                `"Source:","${logSource === 'server' ? 'Database writes' : 'Local snapshot'}"`,
+                `"Filters:","${getFilterText()}"`,
+                `"Total Events:","${dailyChanges.length}"`
+            ]),
             '',
-            ...(kjx ? [actorExport<ChangeRow>(['Date','Time','ID','Drawing No','Title','Type','Detail','Note'], dailyChanges, c => [c.date,c.time,c.customId,c.drawingNo,c.drawingTitle,c.eventType,c.detail,c.note], true)] : [
-            'Date,Time,ID,Drawing No,Title,Type,Detail,Note',
-            ...dailyChanges.map(c =>
-                `"${c.date}",${c.time},"${c.customId}","${c.drawingNo}","${c.drawingTitle}","${c.eventType}","${c.detail}","${c.note}"`
-            )])
+            ...(kjx ? [actorExport<ChangeRow>(['Date', 'Time', 'ID', 'Drawing No', 'Title', 'Type', 'Detail', 'Note'], dailyChanges, c => [c.date, c.time, c.customId, c.drawingNo, c.drawingTitle, c.eventType, c.detail, c.note], true)] : [
+                'Date,Time,ID,Drawing No,Title,Type,Detail,Note',
+                ...dailyChanges.map(c =>
+                    `"${c.date}",${c.time},"${c.customId}","${c.drawingNo}","${c.drawingTitle}","${c.eventType}","${c.detail}","${c.note}"`
+                )
+            ])
         ].join('\n');
 
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -428,6 +490,7 @@ export const DailyLogReport: React.FC = () => {
                 })
             ]);
             setTableCopied(true);
+            toast.success('Transmittal table copied');
             setTimeout(() => setTableCopied(false), 2000);
         } catch {
             // 回退方案：使用 Selection API
@@ -439,361 +502,476 @@ export const DailyLogReport: React.FC = () => {
             document.execCommand('copy');
             sel?.removeAllRanges();
             setTableCopied(true);
+            toast.success('Transmittal table copied');
             setTimeout(() => setTableCopied(false), 2000);
         }
     };
 
     if (!activeProject) {
         return (
-            <div className="p-8 text-center text-slate-400">
-                <FileText size={48} className="mx-auto mb-4 opacity-20" />
-                <p>Please select a project first</p>
+            <div className="logEmptyProject">
+                <EmptyState
+                    icon={<FileText size={22} />}
+                    title="No project selected"
+                    description="Please select a project first to view daily change logs."
+                />
             </div>
         );
     }
 
-    return (
-        <div className="h-full flex flex-col overflow-hidden">
-            {/* 正常视图 - 打印时隐藏 */}
-            <div className="flex flex-col h-full overflow-hidden print:hidden">
-                {/* Header */}
-                <div className="p-6 pb-3 shrink-0">
-                    <h2 className="text-2xl font-black text-slate-800 mb-2">Daily Logs</h2>
-                    <p className="text-sm text-slate-500">
-                        {logSource === 'server'
-                            ? 'Status and comment changes that actually landed in the database'
-                            : 'Track changes based on Log Stream'}
-                    </p>
-                </div>
+    const dateRangeLabel = startDate === endDate ? startDate : `${startDate} ~ ${endDate}`;
 
-                {/* Controls */}
-                <div className="px-6 pb-3 shrink-0">
-                    <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col gap-3">
-                        {/* 第一行：日期范围 + 操作按钮 */}
-                        <div className="flex items-center gap-4">
-                            <div className="flex items-center gap-2 flex-1">
-                                <Calendar size={18} className="text-slate-400" />
-                                <label className="text-sm font-bold text-slate-600">From:</label>
-                                <input
-                                    type="date"
-                                    value={startDate}
-                                    onChange={(e) => setStartDate(e.target.value)}
-                                    className="px-3 py-2 border border-slate-200 rounded-lg text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500"
-                                />
-                                <span className="text-slate-400 font-bold">→</span>
-                                <label className="text-sm font-bold text-slate-600">To:</label>
-                                <input
-                                    type="date"
-                                    value={endDate}
-                                    onChange={(e) => setEndDate(e.target.value)}
-                                    className="px-3 py-2 border border-slate-200 rounded-lg text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500"
-                                />
+    return (
+        <div className="logRoot">
+            {/* 正常视图 - 打印时隐藏 */}
+            <div className="logRoot no-print">
+                {/* Editorial Hero */}
+                <header className="hero logHero">
+                    <div className="heroMain">
+                        <p className="eyebrow">Daily Change Log</p>
+                        <h2>Daily <em>Logs</em></h2>
+                        <p className="logHeroSub">
+                            {activeProject.name} ·{' '}
+                            {logSource === 'server'
+                                ? 'Status and comment changes that actually landed in the database'
+                                : 'Track changes based on Log Stream'}
+                        </p>
+                    </div>
+
+                    <div className="logHeroActions">
+                        <button
+                            type="button"
+                            onClick={() => setShowTransmittalTable(!showTransmittalTable)}
+                            aria-pressed={showTransmittalTable}
+                            className={`nbButton${showTransmittalTable ? ' isActive' : ''}`}
+                        >
+                            <Table2 size={14} aria-hidden="true" />
+                            <span>{showTransmittalTable ? 'Hide Transmittal' : 'Transmittal Table'}</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleCopyText}
+                            className="nbButton"
+                        >
+                            <Copy size={14} aria-hidden="true" />
+                            <span>Copy</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleExportCSV}
+                            title="Export CSV"
+                            className="nbButton"
+                        >
+                            <Download size={14} aria-hidden="true" />
+                            <span>CSV</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleDownloadPDF}
+                            disabled={isGeneratingPDF}
+                            title="Export PDF / Print"
+                            className="nbButton nbButton--primary"
+                        >
+                            <Printer size={14} className={isGeneratingPDF ? 'logSpin' : undefined} aria-hidden="true" />
+                            <span>{isGeneratingPDF ? 'Generating...' : 'Export PDF'}</span>
+                        </button>
+                    </div>
+                </header>
+
+                {/* Controls Strip */}
+                <section className="nbCard logControlBar" aria-label="Log Filters and Source">
+                    <div className="logControlRow">
+                        <div className="logControlGroup">
+                            <div className="logDateRange">
+                                <Calendar size={15} className="logDateIcon" aria-hidden="true" />
+                                <label className="nbFilterField">
+                                    <span>From</span>
+                                    <input
+                                        type="date"
+                                        value={startDate}
+                                        onChange={(e) => setStartDate(e.target.value)}
+                                        className="nbDateInput"
+                                    />
+                                </label>
+                                <span className="logDateArrow" aria-hidden="true">→</span>
+                                <label className="nbFilterField">
+                                    <span>To</span>
+                                    <input
+                                        type="date"
+                                        value={endDate}
+                                        onChange={(e) => setEndDate(e.target.value)}
+                                        className="nbDateInput"
+                                    />
+                                </label>
                             </div>
 
-                            <div className="flex gap-2 flex-wrap">
+                            <div className="logControlDivider" aria-hidden="true" />
+
+                            <div className="modeButtons" role="group" aria-label="Date presets">
                                 <button
-                                    onClick={handleDownloadPDF}
-                                    disabled={isGeneratingPDF}
-                                    className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] border transition-all duration-300 active:scale-95 ${isGeneratingPDF
-                                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-teal-600 hover:text-white hover:border-teal-600'}`}
+                                    type="button"
+                                    onClick={() => { setStartDate(today); setEndDate(today); }}
+                                    className={`logPresetBtn${startDate === today && endDate === today ? ' isActive' : ''}`}
                                 >
-                                    <Printer size={14} strokeWidth={2.5} className={`shrink-0 ${isGeneratingPDF ? 'animate-spin' : ''}`} />
-                                    <span>{isGeneratingPDF ? 'Generating...' : 'Export PDF'}</span>
+                                    Today
                                 </button>
                                 <button
-                                    onClick={handleCopyText}
-                                    className="flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] border border-slate-200 bg-slate-100 text-slate-600 hover:bg-teal-600 hover:text-white hover:border-teal-600 transition-all duration-300 active:scale-95"
+                                    type="button"
+                                    onClick={() => { setStartDate(last7Start); setEndDate(today); }}
+                                    className={`logPresetBtn${startDate === last7Start && endDate === today ? ' isActive' : ''}`}
                                 >
-                                    <Copy size={14} strokeWidth={2.5} className="shrink-0" />
-                                    <span>Copy</span>
+                                    Last 7d
                                 </button>
                                 <button
-                                    onClick={handleExportCSV}
-                                    className="flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] border border-slate-200 bg-slate-100 text-slate-600 hover:bg-teal-600 hover:text-white hover:border-teal-600 transition-all duration-300 active:scale-95"
+                                    type="button"
+                                    onClick={() => { setStartDate(last30Start); setEndDate(today); }}
+                                    className={`logPresetBtn${startDate === last30Start && endDate === today ? ' isActive' : ''}`}
                                 >
-                                    <Download size={14} strokeWidth={2.5} className="shrink-0" />
-                                    <span>CSV</span>
-                                </button>
-                                <button
-                                    onClick={() => setShowTransmittalTable(!showTransmittalTable)}
-                                    className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] border transition-all duration-300 active:scale-95 ${showTransmittalTable
-                                        ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
-                                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-teal-600 hover:text-white hover:border-teal-600'}`}
-                                >
-                                    <Table2 size={14} strokeWidth={2.5} className="shrink-0" />
-                                    <span>{showTransmittalTable ? 'Hide' : 'Transmittal'}</span>
+                                    Last 30d
                                 </button>
                             </div>
                         </div>
 
-                        {/* 第二行：数据源切换 */}
-                        <div className="flex items-center gap-2 border-t border-slate-100 pt-3 flex-wrap">
-                            <Database size={14} className="text-slate-400 shrink-0" />
-                            {kjx && <label className="text-xs font-bold text-slate-500">Actor <select aria-label="Actor" value={selectedActor} onChange={event => setSelectedActor(event.target.value)} className="rounded-lg border border-slate-200 bg-white p-2"><option value="">All</option>{actors.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>}
-                            <span className="text-xs font-black text-slate-400 uppercase tracking-wider shrink-0">Source:</span>
-                            {([
-                                { key: 'local' as const, label: 'Local', icon: HardDrive, title: 'Change snapshots recorded in this browser, including unsaved local edits' },
-                                { key: 'server' as const, label: 'Server', icon: Database, title: 'Changes actually written to the database: status changes and comment count changes' },
-                            ]).filter(item=>!kjx||item.key==='server').map(({ key, label, icon: Icon, title }) => (
-                                <button
-                                    key={key}
-                                    onClick={() => setLogSource(key)}
-                                    title={title}
-                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${
-                                        logSource === key
-                                            ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
-                                            : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300 hover:text-slate-700'
-                                    }`}
-                                >
-                                    <Icon size={12} strokeWidth={2.5} />
-                                    {label}
-                                </button>
-                            ))}
+                        <div className="logControlGroup">
+                            <span className="logFieldLabel">Source</span>
+                            <div className="modeButtons">
+                                {([
+                                    { key: 'local' as const, label: 'Local', icon: HardDrive, title: 'Change snapshots recorded in this browser, including unsaved local edits' },
+                                    { key: 'server' as const, label: 'Server', icon: Database, title: 'Changes actually written to the database: status changes and comment count changes' },
+                                ]).filter(item => !kjx || item.key === 'server').map(({ key, label, icon: Icon, title }) => (
+                                    <button
+                                        key={key}
+                                        type="button"
+                                        onClick={() => setLogSource(key)}
+                                        title={title}
+                                        className={`modeButton${logSource === key ? ' isActive' : ''}`}
+                                    >
+                                        <Icon size={12} aria-hidden="true" />
+                                        <span>{label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+
+                    {(logSource === 'server' || kjx) && (
+                        <div className="logServerStrip">
+                            {kjx && (
+                                <label className="nbFilterField">
+                                    <span>Actor</span>
+                                    <select
+                                        aria-label="Actor"
+                                        value={selectedActor}
+                                        onChange={event => setSelectedActor(event.target.value)}
+                                        className="nbFilterSelect"
+                                    >
+                                        <option value="">All</option>
+                                        {actors.map(person => (
+                                            <option key={person.id} value={person.id}>{person.name}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
 
                             {logSource === 'server' && (
                                 <>
-                                    <button className="px-3 py-1.5 rounded-lg border text-xs font-bold" disabled={serverLoading} onClick={()=>setRefreshVersion(v=>v+1)}>Refresh</button>
                                     <button
+                                        type="button"
+                                        className="nbButton"
+                                        disabled={serverLoading}
+                                        onClick={() => setRefreshVersion(v => v + 1)}
+                                    >
+                                        <RefreshCw size={12} className={serverLoading ? 'logSpin' : undefined} aria-hidden="true" />
+                                        Refresh
+                                    </button>
+                                    <button
+                                        type="button"
                                         onClick={() => setExpandRaw(!expandRaw)}
                                         title="Raw by default. Optional merge combines only consecutive events by the same person and drawing on the same day"
-                                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ml-2 ${
-                                            expandRaw
-                                                ? 'bg-slate-700 text-white border-slate-700 shadow-sm'
-                                                : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300 hover:text-slate-700'
-                                        }`}
+                                        className={`nbButton${expandRaw ? ' nbButton--primary' : ''}`}
                                     >
-                                        <Layers size={12} strokeWidth={2.5} />
+                                        <Layers size={12} aria-hidden="true" />
                                         {expandRaw ? 'Raw entries' : 'Merged consecutive'}
                                     </button>
 
                                     {serverLoading && (
-                                        <span className="text-xs font-bold text-slate-400 ml-1">Loading…</span>
+                                        <span className="nbTag nbTag--muted">Loading…</span>
                                     )}
                                     {!serverLoading && serverError && (
-                                        <span className="text-xs font-bold text-rose-600 ml-1" title={serverError}>
+                                        <span className="alert error" title={serverError}>
                                             ✕ Failed to load server log: {serverError}
                                         </span>
                                     )}
-                                    {nextCursor&&<button className="px-3 py-1.5 rounded-lg border text-xs font-bold" disabled={serverLoading} onClick={()=>void loadMore()}>Load more</button>}
+                                    {nextCursor && (
+                                        <button
+                                            type="button"
+                                            className="nbButton"
+                                            disabled={serverLoading}
+                                            onClick={() => void loadMore()}
+                                        >
+                                            Load more
+                                        </button>
+                                    )}
                                     {!serverLoading && !serverError && serverTruncated && (
-                                        <span className="text-xs font-bold text-amber-600 ml-1">
+                                        <span className="alert warning">
                                             More records available — load more to include them in exports
                                         </span>
                                     )}
                                 </>
                             )}
                         </div>
+                    )}
+                </section>
 
-                        {/* 第三行：状态转换筛选 toggle */}
-                        <div className="flex items-center gap-2 border-t border-slate-100 pt-3">
-                            <Filter size={14} className="text-slate-400 shrink-0" />
-                            <span className="text-xs font-black text-slate-400 uppercase tracking-wider shrink-0">Filter:</span>
-                            {TRANSITION_FILTERS.map(f => {
-                                const active = selectedTransitions.has(f.key);
-                                return (
-                                    <button
-                                        key={f.key}
-                                        onClick={() => {
-                                            const next = new Set(selectedTransitions);
-                                            if (active) next.delete(f.key); else next.add(f.key);
-                                            setSelectedTransitions(next);
-                                        }}
-                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${
-                                            active
-                                                ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
-                                                : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300 hover:text-slate-700'
-                                        }`}
-                                    >
-                                        {f.label}
-                                    </button>
-                                );
-                            })}
+                {/* KPI Transition Cards (Single source of transition filtering) */}
+                <WorkbenchCardGrid label="Log transition filters" className="logKpiGrid">
+                    <WorkbenchCard
+                        title="Total Events"
+                        value={actorScopedChanges.length}
+                        tone="accent"
+                        index={0}
+                        active={selectedTransitions.size === 0}
+                        onClick={() => setSelectedTransitions(new Set())}
+                        hint="Show all change events in the selected range"
+                    >
+                        <div className="logKpiCardMeta">{logSource === 'server' ? 'Database writes' : 'Local snapshot'}</div>
+                    </WorkbenchCard>
+                    {TRANSITION_FILTERS.map((f, idx) => (
+                        <React.Fragment key={f.key}>
+                            <WorkbenchCard
+                                title={f.label}
+                                value={transitionCounts[f.key] ?? 0}
+                                tone={f.tone}
+                                className={'className' in f ? f.className : undefined}
+                                index={idx + 1}
+                                active={selectedTransitions.has(f.key)}
+                                onClick={() => toggleTransition(f.key)}
+                                hint={`Filter by ${f.label}`}
+                            >
+                                <div className="logKpiCardMeta">
+                                    {selectedTransitions.has(f.key) ? 'Filter active' : 'Click to filter'}
+                                </div>
+                            </WorkbenchCard>
+                        </React.Fragment>
+                    ))}
+                </WorkbenchCardGrid>
+
+                {/* Main Log Table */}
+                <section className="logTableSection" aria-label="Change Log Entries">
+                    <div className="tableTools logTableTools">
+                        <div className="logMetaTags">
+                            <span className="nbTag nbTag--accent">{dailyChanges.length} Events</span>
+                            <span className="nbTag nbTag--muted nbMono">{dateRangeLabel}</span>
                             {selectedTransitions.size > 0 && (
-                                <button
-                                    onClick={() => setSelectedTransitions(new Set())}
-                                    className="px-2 py-1.5 rounded-lg text-xs font-bold text-rose-500 hover:bg-rose-50 transition-all"
-                                >
-                                    ✕ Clear
-                                </button>
+                                <>
+                                    <span className="nbTag">{getFilterText()}</span>
+                                    <button
+                                        type="button"
+                                        className="nbLinkButton"
+                                        onClick={() => setSelectedTransitions(new Set())}
+                                    >
+                                        Clear filters
+                                    </button>
+                                </>
                             )}
                         </div>
-                    </div>
-                </div>
-
-                {/* Stats */}
-                <div className="px-6 pb-3 shrink-0">
-                    <div className="bg-gradient-to-r from-teal-50 to-cyan-50 rounded-xl p-4 border border-teal-100">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <p className="text-xs font-black uppercase text-teal-600 tracking-widest">Total Events</p>
-                                <p className="text-3xl font-black text-teal-800">{dailyChanges.length}</p>
-                            </div>
-                            <div className="text-right">
-                                <p className="text-xs font-bold text-slate-500">Project: {activeProject.name}</p>
-                                <p className="text-xs font-bold text-slate-500">Date: {startDate === endDate ? startDate : `${startDate} ~ ${endDate}`}</p>
-                                <p className="text-xs font-bold text-slate-500">Source: {logSource === 'server' ? 'Database writes' : 'Local snapshot'}</p>
-                                {selectedTransitions.size > 0 && (
-                                    <p className="text-xs font-bold text-slate-500 mt-1">Filters: {getFilterText()}</p>
-                                )}
-                            </div>
+                        <div className="heroMeta">
+                            <span>Project: {activeProject.name}</span>
+                            <span>·</span>
+                            <span>Source: {logSource === 'server' ? 'Database writes' : 'Local snapshot'}</span>
                         </div>
                     </div>
-                </div>
 
-                {/* Table - Scrollable Area */}
-                <div className="flex-1 px-6 pb-6 overflow-hidden">
-                    <div className="bg-white rounded-xl border border-slate-200 h-full overflow-auto">
-                        <table className="w-full">
-                            <thead className="bg-slate-50 border-b border-slate-200 sticky top-0">
+                    <div className="tableWrap logTableWrap">
+                        <table className="dashboardTable logTable">
+                            <thead>
                                 <tr>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">Date</th>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">Time</th>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">ID</th>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">Drawing No</th>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">Title</th>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">Type</th>
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest">Detail</th>
-                                    {kjx && <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600">Actor</th>}
-                                    <th className="px-4 py-3 text-left text-xs font-black uppercase text-slate-600 tracking-widest" title="Additional information like Due Date for Transmittals">Note</th>
+                                    <th className="logColDate">Date</th>
+                                    <th className="logColTime">Time</th>
+                                    <th className="logColId">ID</th>
+                                    <th className="logColDrawingNo">Drawing No</th>
+                                    <th className="logColTitle">Title</th>
+                                    <th className="logColType">Type</th>
+                                    <th className="logColDetail">Detail</th>
+                                    {kjx && <th className="logColActor">Actor</th>}
+                                    <th className="logColNote" title="Additional information like Due Date for Transmittals">Note</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {dailyChanges.length === 0 ? (
+                            <tbody>
+                                {logSource === 'server' && serverLoading && dailyChanges.length === 0 ? (
+                                    <SkeletonRows rows={6} columns={kjx ? 9 : 8} />
+                                ) : dailyChanges.length === 0 ? (
                                     <tr>
-                                        <td colSpan={kjx ? 9 : 8} className="px-4 py-12 text-center">
-                                            <div className="text-slate-300">
-                                                <FileText size={48} className="mx-auto mb-3 opacity-20" />
-                                                <p className="text-sm font-bold">
-                                                    {logSource === 'server' && serverLoading
-                                                        ? 'Loading server log…'
-                                                        : logSource === 'server' && serverError
-                                                            ? 'Server log unavailable'
-                                                            : 'No changes recorded for this date'}
-                                                </p>
-                                                <p className="text-xs mt-1">
-                                                    {logSource === 'server' && serverError
+                                        <td colSpan={kjx ? 9 : 8}>
+                                            <EmptyState
+                                                icon={<FileText size={22} />}
+                                                title={
+                                                    logSource === 'server' && serverError
+                                                        ? 'Server log unavailable'
+                                                        : selectedTransitions.size > 0
+                                                            ? 'No matching transitions'
+                                                            : 'No changes recorded for this date'
+                                                }
+                                                description={
+                                                    logSource === 'server' && serverError
                                                         ? serverError
-                                                        : 'Try selecting another date or check data'}
-                                                </p>
-                                            </div>
+                                                        : selectedTransitions.size > 0
+                                                            ? 'Clear the active KPI transition filters or select a wider date range.'
+                                                            : 'Try selecting another date range or check project data.'
+                                                }
+                                                actionLabel={selectedTransitions.size > 0 ? 'Clear filters' : undefined}
+                                                onAction={selectedTransitions.size > 0 ? () => setSelectedTransitions(new Set()) : undefined}
+                                            />
                                         </td>
                                     </tr>
                                 ) : (
                                     dailyChanges.map((change, idx) => (
-                                        <tr key={idx} className="hover:bg-slate-50 transition-colors">
-                                            <td className="px-4 py-3 text-sm font-mono text-slate-500">{change.date}</td>
-                                            <td className="px-4 py-3 text-sm font-mono text-slate-600">{change.time}</td>
-                                            <td className="px-4 py-3 text-sm font-black text-slate-800">{change.customId}</td>
-                                            <td className="px-4 py-3 text-sm font-mono text-teal-600">{change.drawingNo}</td>
-                                            <td className="px-4 py-3 text-sm font-bold text-slate-700">{change.drawingTitle}</td>
-                                            <td className="px-4 py-3">
-                                                <span className={`px-2 py-1 rounded-md text-xs font-black uppercase ${change.eventType === 'Change' || change.eventType === 'Status' ? 'bg-blue-50 text-blue-700' :
-                                                    change.eventType === 'Comments' ? 'bg-amber-50 text-amber-700' :
-                                                    change.eventType === 'Builder Reply' ? 'bg-indigo-50 text-indigo-700' :
-                                                        change.eventType === 'Received' ? 'bg-green-50 text-green-700' :
-                                                            'bg-purple-50 text-purple-700'
-                                                    }`}>
+                                        <tr key={change.eventId ?? idx} className="record-row">
+                                            <td className="nbMono logTimeText">{change.date}</td>
+                                            <td className="nbMono logTimeText">{change.time}</td>
+                                            <td className="logIdText">{change.customId}</td>
+                                            <td className="logDrawingNo">{change.drawingNo}</td>
+                                            <td>
+                                                <div className="logTitleText" title={change.drawingTitle}>
+                                                    {change.drawingTitle}
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <span className={eventBadgeClass(change.eventType)}>
                                                     {change.eventType}
                                                 </span>
                                             </td>
-                                            <td className="px-4 py-3 text-sm font-bold text-slate-700">{change.detail}</td>
-                                            {kjx && <td className="px-4 py-3 text-xs text-slate-600">{actorLabel(change)}</td>}
-                                            <td className="px-4 py-3 text-xs text-slate-500">{change.note}</td>
+                                            <td className="logDetailText">{change.detail}</td>
+                                            {kjx && <td>{actorLabel(change)}</td>}
+                                            <td className="logNoteText">{change.note}</td>
                                         </tr>
                                     ))
                                 )}
                             </tbody>
                         </table>
                     </div>
-                </div>
+                </section>
 
                 {/* 可复制的 Transmittal 表格区域 */}
                 {showTransmittalTable && (
-                    <div className="px-6 pb-6 shrink-0">
-                        <div className="bg-white rounded-xl border border-amber-200 overflow-hidden">
-                            {/* 表格标题栏 */}
-                            <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200">
-                                <div className="flex items-center gap-2">
-                                    <Table2 size={16} className="text-amber-600" />
-                                    <span className="text-sm font-black text-amber-800">Transmittal Record — {startDate === endDate ? startDate : `${startDate} ~ ${endDate}`}</span>
-                                    <span className="text-xs font-bold text-amber-500 ml-2">({transmittalDrawings.length} items)</span>
-                                </div>
-                                <button
-                                    onClick={handleCopyTable}
-                                    className={`flex items-center gap-1.5 px-3 xl:px-5 py-2 rounded-full text-[10px] font-[1000] uppercase tracking-[0.15em] border transition-all duration-300 active:scale-95 ${tableCopied
-                                        ? 'bg-teal-600 text-white border-teal-600'
-                                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-teal-600 hover:text-white hover:border-teal-600'
-                                        }`}
-                                >
-                                    {tableCopied
-                                        ? <><ClipboardCheck size={12} strokeWidth={2.5} className="shrink-0" /><span>Copied!</span></>
-                                        : <><Copy size={12} strokeWidth={2.5} className="shrink-0" /><span>Copy Table</span></>}
-                                </button>
+                    <section className="nbCard logTransmittalCard" aria-label="Transmittal Record Table">
+                        <div className="logTransmittalHead">
+                            <div className="logTransmittalTitle">
+                                <Table2 size={16} className="logTransmittalIcon" aria-hidden="true" />
+                                <span>Transmittal Record — {dateRangeLabel}</span>
+                                <span className="nbTag nbTag--accent">{transmittalDrawings.length} items</span>
                             </div>
+                            <button
+                                type="button"
+                                onClick={handleCopyTable}
+                                className={`nbButton${tableCopied ? ' nbButton--primary' : ''}`}
+                            >
+                                {tableCopied ? (
+                                    <>
+                                        <ClipboardCheck size={13} aria-hidden="true" />
+                                        <span>Copied!</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Copy size={13} aria-hidden="true" />
+                                        <span>Copy Table</span>
+                                    </>
+                                )}
+                            </button>
+                        </div>
 
-                            {/* 纯净表格 - 使用 inline style 确保复制到 Excel/邮件后保留边框 */}
-                            <div className="overflow-auto max-h-[400px]">
-                                <table id="transmittal-copy-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', fontFamily: 'Arial, sans-serif' }}>
-                                    {/* 信息表头：项目名、日期、总份数 */}
-                                    <thead>
-                                        <tr>
-                                            <td colSpan={8} style={{ border: '1px solid #cbd5e1', padding: '8px 10px', backgroundColor: '#f8fafc', fontWeight: 'bold', fontSize: '14px' }}>
-                                                Document Transmittal Record
-                                            </td>
-                                        </tr>
-                                        <tr>
-                                            <td colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
-                                                <strong>Project:</strong> {activeProject.name}
-                                            </td>
-                                            <td colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
-                                                <strong>Date:</strong> {startDate === endDate ? startDate : `${startDate} ~ ${endDate}`}
-                                            </td>
-                                            <td colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
-                                                <strong>Filters:</strong> {getFilterText()}
-                                            </td>
-                                            <td colSpan={1} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
-                                                <strong>Total:</strong> {transmittalDrawings.length}
-                                            </td>
-                                        </tr>
-                                        {/* 列标题 */}
-                                        <tr>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'center', fontSize: '11px' }}>No.</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'left', fontSize: '11px' }}>ID</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'left', fontSize: '11px' }}>Drawing No.</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'left', fontSize: '11px' }}>Title</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'center', fontSize: '11px' }}>Round</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'center', fontSize: '11px' }}>Open Cmt</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'center', fontSize: '11px' }}>Total Cmt</th>
-                                            <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#e2e8f0', fontWeight: 'bold', textAlign: 'center', fontSize: '11px' }}>Approved</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {transmittalDrawings.length === 0 ? (
+                        <div className="logTransmittalBody">
+                            {transmittalDrawings.length === 0 ? (
+                                <div className="tableWrap">
+                                    <table id="transmittal-copy-table" className="dashboardTable logTransmittalTable" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                        <thead>
                                             <tr>
-                                                <td colSpan={8} style={{ border: '1px solid #cbd5e1', padding: '20px', textAlign: 'center', color: '#94a3b8' }}>
-                                                    No drawings processed (Waiting Reply / Approved) on this date.
+                                                <th style={{ width: '56px', textAlign: 'center' }}>No.</th>
+                                                <th style={{ width: '90px' }}>ID</th>
+                                                <th style={{ width: '150px' }}>Drawing No.</th>
+                                                <th>Title</th>
+                                                <th style={{ width: '74px', textAlign: 'center' }}>Round</th>
+                                                <th style={{ width: '90px', textAlign: 'center' }}>Open Cmt</th>
+                                                <th style={{ width: '90px', textAlign: 'center' }}>Total Cmt</th>
+                                                <th style={{ width: '106px', textAlign: 'center' }}>Approved</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td colSpan={8}>
+                                                    <EmptyState
+                                                        icon={<Table2 size={22} />}
+                                                        title="No drawings processed"
+                                                        description="No drawings transitioned to Waiting Reply or Approved in this date range."
+                                                    />
                                                 </td>
                                             </tr>
-                                        ) : (
-                                            transmittalDrawings.map((dwg, idx) => (
-                                                <tr key={dwg.id}>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', fontWeight: 'bold', textTransform: 'uppercase' as const }}>{dwg.customId}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', fontFamily: 'monospace' }}>{dwg.drawingNo}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px' }}>{dwg.title}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', textAlign: 'center', fontWeight: 'bold' }}>{dwg.round}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', textAlign: 'center' }}>{dwg.openComments}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', textAlign: 'center' }}>{dwg.totalComments}</td>
-                                                    <td style={{ border: '1px solid #cbd5e1', padding: '4px 10px', textAlign: 'center' }}>{dwg.isApproved ? '✓' : ''}</td>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            ) : (
+                                <div className="tableWrap logTransmittalWrap">
+                                    <table
+                                        id="transmittal-copy-table"
+                                        className="dashboardTable logTransmittalTable"
+                                        style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}
+                                    >
+                                        <thead>
+                                            <tr>
+                                                <td colSpan={8} className="logTransmittalBanner" style={{ border: '1px solid #cbd5e1', padding: '8px 10px', backgroundColor: '#f8fafc', fontWeight: 'bold', fontSize: '14px' }}>
+                                                    Document Transmittal Record
+                                                </td>
+                                            </tr>
+                                            <tr className="logTransmittalMetaRow">
+                                                <td colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
+                                                    <strong>Project:</strong> {activeProject.name}
+                                                </td>
+                                                <td colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
+                                                    <strong>Date:</strong> {dateRangeLabel}
+                                                </td>
+                                                <td colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
+                                                    <strong>Filters:</strong> {getFilterText()}
+                                                </td>
+                                                <td colSpan={1} style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f8fafc', fontSize: '11px' }}>
+                                                    <strong>Total:</strong> {transmittalDrawings.length}
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <th style={{ width: '56px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'center' }}>No.</th>
+                                                <th style={{ width: '90px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'left' }}>ID</th>
+                                                <th style={{ width: '150px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'left' }}>Drawing No.</th>
+                                                <th style={{ border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'left' }}>Title</th>
+                                                <th style={{ width: '74px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'center' }}>Round</th>
+                                                <th style={{ width: '90px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'center' }}>Open Cmt</th>
+                                                <th style={{ width: '90px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'center' }}>Total Cmt</th>
+                                                <th style={{ width: '106px', border: '1px solid #cbd5e1', padding: '6px 10px', backgroundColor: '#f1f5f9', textAlign: 'center' }}>Approved</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {transmittalDrawings.map((dwg, idx) => (
+                                                <tr key={dwg.id} className="record-row">
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', fontWeight: 'bold', textTransform: 'uppercase' as const }}>{dwg.customId}</td>
+                                                    <td className="nbMono logDrawingNo" style={{ border: '1px solid #e2e8f0', padding: '6px 10px' }}>{dwg.drawingNo}</td>
+                                                    <td style={{ border: '1px solid #e2e8f0', padding: '6px 10px' }}>{dwg.title}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center', fontWeight: 'bold' }}>{dwg.round}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>{dwg.openComments}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>{dwg.totalComments}</td>
+                                                    <td style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>
+                                                        {dwg.isApproved ? (
+                                                            <span className="statusBadge statusBadge--success">✓ Approved</span>
+                                                        ) : (
+                                                            <span className="statusBadge statusBadge--neutral">Waiting</span>
+                                                        )}
+                                                    </td>
                                                 </tr>
-                                            ))
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
                         </div>
-                    </div>
+                    </section>
                 )}
             </div>
 
@@ -830,7 +1008,30 @@ export const DailyLogReport: React.FC = () => {
                     </div>
                 </div>
 
-                {kjx && <section id="print-actor-log" className="my-6"><h3 className="font-bold">Daily Log — Actor: {actors.find(person => person.id === selectedActor)?.name || 'All'}</h3><table className="w-full border-collapse text-[10px]"><thead><tr>{['Date','Time','Drawing No','Type','Detail','Actor'].map(header => <th key={header} className="border p-2 text-left">{header}</th>)}</tr></thead><tbody>{dailyChanges.map((row,index) => <tr key={index}>{[row.date,row.time,row.drawingNo,row.eventType,row.detail,actorLabel(row)].map((cell,i) => <td key={i} className="border p-2">{cell}</td>)}</tr>)}</tbody></table></section>}
+                {kjx && (
+                    <section id="print-actor-log" className="my-6">
+                        <h3 className="font-bold">Daily Log — Actor: {actors.find(person => person.id === selectedActor)?.name || 'All'}</h3>
+                        <table className="w-full border-collapse text-[10px]">
+                            <thead>
+                                <tr>
+                                    {['Date', 'Time', 'Drawing No', 'Type', 'Detail', 'Actor'].map(header => (
+                                        <th key={header} className="border p-2 text-left">{header}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {dailyChanges.map((row, index) => (
+                                    <tr key={index}>
+                                        {[row.date, row.time, row.drawingNo, row.eventType, row.detail, actorLabel(row)].map((cell, i) => (
+                                            <td key={i} className="border p-2">{cell}</td>
+                                        ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </section>
+                )}
+
                 {/* 打印表格主体 */}
                 <table className="w-full text-left border-collapse border border-slate-300">
                     <thead className="bg-slate-100">

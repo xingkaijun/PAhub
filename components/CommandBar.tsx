@@ -1,11 +1,18 @@
-
 import React, { useState } from 'react';
-import { Terminal, Send, Lock } from 'lucide-react';
+import { Terminal, Send } from 'lucide-react';
 import { useStore } from '../store';
 import { DrawingStatus } from '../types';
+import { useToast } from './nbins/Toast';
 
 export type ManualOwnershipField = 'comments' | 'version' | 'round';
 const ADMIN_REQUIRED = 'Administrator permission required';
+
+const QUICK_COMMANDS = [
+  { cmd: '@001 #urgent Recheck detail', hint: 'Log Remark' },
+  { cmd: '@R 001,002', hint: 'Batch Status' },
+  { cmd: '@001 c:11/1', hint: 'Comments (Manual)' },
+  { cmd: 'show:piping', hint: 'Filter Query' },
+] as const;
 
 // UI ownership guard: PCF owns its summary fields, and the server owns round transitions.
 // Returning a message means the whole command must be blocked (including mixed batches).
@@ -25,121 +32,156 @@ export function manualFieldBlockMessage(
     : 'The version is managed by the PCF and cannot be edited manually.';
 }
 
-export const CommandBar: React.FC = () => {
+export interface CommandBarProps {
+  onFlashDrawings?: (ids: string[]) => void;
+  onResetFilters?: () => void;
+}
+
+export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onResetFilters }) => {
   const [input, setInput] = useState('');
-  const { activeProjectId, data, addRemark, deleteRemark, updateDrawing, batchUpdateDrawings, setFilterQuery, isEditMode } = useStore();
+  const toast = useToast();
+  const {
+    activeProjectId,
+    data,
+    addRemark,
+    deleteRemark,
+    updateDrawing,
+    batchUpdateDrawings,
+    setFilterQuery,
+    isEditMode,
+  } = useStore();
+  const kjxCanCommand = useStore(state => state.session?.mode !== 'kjx' || state.can('bulk.command'));
   const activeProject = data.projects.find(p => p.id === activeProjectId);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedInput = input.trim();
-    if (!activeProjectId || !activeProject) return;
+    if (!trimmedInput || !activeProjectId || !activeProject) return;
 
     // 0. Global Filter Commands (No @ prefix needed)
     // Relaxed regex to allow spaces: "show : kevin"
     const filterMatch = trimmedInput.match(/^(show|ls)\s*[:：]\s*(.+)$/i);
     if (filterMatch) {
-      const [, , query] = filterMatch;
-      setFilterQuery(query.trim());
+      const q = filterMatch[2].trim();
+      setFilterQuery(q);
       setInput('');
+      toast.info(`Filtered Inventory by "${q}"`);
       return;
     }
 
     if (/^(reset|clr|clear)$/i.test(trimmedInput)) {
-      setFilterQuery('');
+      if (onResetFilters) onResetFilters();
+      else setFilterQuery('');
       setInput('');
+      toast.info('Cleared Inventory filters.');
       return;
     }
 
     if (!trimmedInput.startsWith('@')) return;
 
     // Every terminal command changes the project or its drawings: administrators only.
-    if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
+    if (!isEditMode) {
+      toast.error(ADMIN_REQUIRED);
+      return;
+    }
 
     // 1. Batch Status Update Detection (@R, @W, @A)
     const batchMatch = trimmedInput.match(/^@([RWA])\s+(.*)$/i);
     if (batchMatch) {
-      if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
       const [, cmd, idString] = batchMatch;
       const statusMap: Record<string, DrawingStatus> = {
-        'r': 'Reviewing', 'w': 'Waiting Reply', 'a': 'Approved'
+        r: 'Reviewing',
+        w: 'Waiting Reply',
+        a: 'Approved',
       };
       const targetStatus = statusMap[cmd.toLowerCase()];
       const targetIds = idString.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
 
-      let foundCount = 0;
+      const matchedIds: string[] = [];
       targetIds.forEach(id => {
-        const drawing = activeProject.drawings.find(d =>
-          d.customId.toLowerCase() === id.toLowerCase() ||
-          d.drawingNo.toLowerCase() === id.toLowerCase()
+        const drawing = activeProject.drawings.find(
+          d =>
+            d.customId.toLowerCase() === id.toLowerCase() ||
+            d.drawingNo.toLowerCase() === id.toLowerCase()
         );
         if (drawing) {
           updateDrawing(drawing.id, { status: targetStatus });
-          foundCount++;
+          matchedIds.push(drawing.id);
         }
       });
-      if (foundCount > 0) { setInput(''); return; }
+      if (matchedIds.length > 0) {
+        onFlashDrawings?.(matchedIds);
+        setInput('');
+        toast.success(`Updated ${matchedIds.length} drawing(s) to ${targetStatus}.`);
+        return;
+      }
     }
 
     // 2. Generic Multi-Target Command Parsing
-    // Match @ID1,ID2... [Action]
-    // Heuristic: Match everything starting with @ until the first space followed by a command indicator OR end of string.
-    // If command indicator not found, assume remark content starts after first space logic? 
-    // Wait, simpler: Split by space, check tokens? No.
-    // Let's use the pattern: ^@(.+?)\s+(.*)$
-    // Group 1 is ID list. Group 2 is command body.
-
     const genericMatch = trimmedInput.match(/^@(.+?)\s+(.*)$/);
     if (genericMatch) {
       const [, idPart, actionPart] = genericMatch;
 
       const targetIds = idPart.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-      const validDrawings = targetIds.map(id => activeProject.drawings.find(d =>
-        d.customId.toLowerCase() === id.toLowerCase() ||
-        d.drawingNo.toLowerCase() === id.toLowerCase() ||
-        d.drawingNo.toLowerCase().includes(id.toLowerCase())
-      )).filter((d): d is NonNullable<typeof d> => !!d);
+      const validDrawings = targetIds
+        .map(id =>
+          activeProject.drawings.find(
+            d =>
+              d.customId.toLowerCase() === id.toLowerCase() ||
+              d.drawingNo.toLowerCase() === id.toLowerCase() ||
+              d.drawingNo.toLowerCase().includes(id.toLowerCase())
+          )
+        )
+        .filter((d): d is NonNullable<typeof d> => !!d);
 
       if (validDrawings.length > 0) {
         let actionHandled = false;
+        const matchedIds = validDrawings.map(d => d.id);
 
         // A. Comment Counts: c:10/2
         const commentMatch = actionPart.match(/^c[:：](\d+)\/(\d+)$/i);
         if (commentMatch) {
-          if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
           const blocked = manualFieldBlockMessage(validDrawings, 'comments');
-          if (blocked) { alert(blocked); return; }
+          if (blocked) {
+            toast.error(blocked);
+            return;
+          }
           const [, total, open] = commentMatch;
-          validDrawings.forEach(d => updateDrawing(d.id, {
-            manualCommentsCount: parseInt(total),
-            manualOpenCommentsCount: parseInt(open)
-          }));
+          validDrawings.forEach(d =>
+            updateDrawing(d.id, {
+              manualCommentsCount: parseInt(total, 10),
+              manualOpenCommentsCount: parseInt(open, 10),
+            })
+          );
           actionHandled = true;
+          toast.success(`Set comments to ${total}/${open} on ${validDrawings.length} drawing(s).`);
         }
 
         // B. Version/Round: v:3 or rd:A
         const overrideMatch = actionPart.match(/^(v|rd)[:：](.+)$/i);
         if (!actionHandled && overrideMatch) {
-          if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
           const [, type, value] = overrideMatch;
           if (type.toLowerCase() === 'rd') {
             // Round changes always come from the server transition (or PCF when present).
-            alert(manualFieldBlockMessage(validDrawings, 'round'));
+            toast.error(manualFieldBlockMessage(validDrawings, 'round') || 'Round cannot be edited manually.');
             return;
           }
           const blocked = manualFieldBlockMessage(validDrawings, 'version');
-          if (blocked) { alert(blocked); return; }
-          validDrawings.forEach(d => updateDrawing(d.id, { version: value.trim() }));
+          if (blocked) {
+            toast.error(blocked);
+            return;
+          }
+          const nextVer = value.trim();
+          validDrawings.forEach(d => updateDrawing(d.id, { version: nextVer }));
           actionHandled = true;
+          toast.success(`Updated version to ${nextVer} on ${validDrawings.length} drawing(s).`);
         }
 
         // B2. Due Date: due:2026-02-15 OR dl:02-15
         const dueMatch = actionPart.match(/^(due|dl)[:：](.+)$/i);
         if (!actionHandled && dueMatch) {
-          if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
           const [, , val] = dueMatch;
           let dateStr = val.trim();
-          // Simple heuristic for MM-DD or MM.DD implying current year
           if (/^\d{1,2}[-./]\d{1,2}$/.test(dateStr)) {
             dateStr = `${new Date().getFullYear()}-${dateStr.replace(/[.]/g, '-')}`;
           }
@@ -148,9 +190,9 @@ export const CommandBar: React.FC = () => {
           if (!isNaN(date.getTime())) {
             validDrawings.forEach(d => updateDrawing(d.id, { reviewDeadline: date.toISOString() }));
             actionHandled = true;
+            toast.success(`Updated review deadline on ${validDrawings.length} drawing(s).`);
           } else {
-            alert(`Invalid Date Format: ${val}`);
-            // Don't clear input so user can fix
+            toast.error(`Invalid Date Format: ${val}`);
             return;
           }
         }
@@ -162,16 +204,23 @@ export const CommandBar: React.FC = () => {
           const isRemove = modifier === '-';
           const fullTag = `#${tagName.trim()}`;
           validDrawings.forEach(d => {
-            if (isRemove) (d.remarks || []).filter(r => r.content === fullTag).forEach(r => deleteRemark(d.id, r.id));
-            else addRemark(d.id, fullTag);
+            if (isRemove) {
+              (d.remarks || []).filter(r => r.content === fullTag).forEach(r => deleteRemark(d.id, r.id));
+            } else {
+              addRemark(d.id, fullTag);
+            }
           });
           actionHandled = true;
+          toast.info(
+            isRemove
+              ? `Removed ${fullTag} from ${validDrawings.length} drawing(s).`
+              : `Tagged ${fullTag} on ${validDrawings.length} drawing(s).`
+          );
         }
 
         // E. Assignees: to:Name, add:Name, rm:Name
         const assignMatch = actionPart.match(/^(assign|to|add|plus|rm|drop)[:：]\s*(.+)$/i);
         if (!actionHandled && assignMatch) {
-          if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
           const [, cmd, namesStr] = assignMatch;
           const names = namesStr.split(/[,，\s]+/).map(n => n.trim()).filter(Boolean);
           const command = cmd.toLowerCase();
@@ -195,27 +244,28 @@ export const CommandBar: React.FC = () => {
 
           batchUpdateDrawings(updates);
           actionHandled = true;
+          toast.success(`Updated reviewers on ${validDrawings.length} drawing(s).`);
         }
 
         // D. Default: Add Remark (if none of above matched, and it's not empty)
-        // Ensure it's not a malformed command? No, treat as text.
         if (!actionHandled && actionPart.trim()) {
           validDrawings.forEach(d => addRemark(d.id, actionPart.trim()));
           actionHandled = true;
+          toast.success(`Logged remark on ${validDrawings.length} drawing(s).`);
         }
 
         if (actionHandled) {
+          onFlashDrawings?.(matchedIds);
           setInput('');
           return;
         }
       }
 
-      // 回退：当 idPart 无法匹配到任何 drawing 时，尝试 assignee 批量操作模式
-      // 格式: @AssigneeName add:customId1 customId2 或 @AssigneeName rm:customId1 customId2
+      // Fallback: when idPart matches no drawing, check assignee batch mode:
+      // @AssigneeName add:customId1 customId2 OR @AssigneeName rm:customId1 customId2
       if (validDrawings.length === 0) {
         const assigneeBatchMatch = actionPart.match(/^(add|rm)[:：]\s*(.+)$/i);
         if (assigneeBatchMatch) {
-          if (!isEditMode) { alert(ADMIN_REQUIRED); return; }
           const assigneeName = idPart;
           const action = assigneeBatchMatch[1].toLowerCase();
           const batchTargetIds = assigneeBatchMatch[2].split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
@@ -242,55 +292,66 @@ export const CommandBar: React.FC = () => {
 
           if (updates.length > 0) {
             batchUpdateDrawings(updates);
+            onFlashDrawings?.(updates.map(u => u.id));
             setInput('');
+            toast.success(`Updated ${assigneeName} across ${updates.length} drawing(s).`);
             return;
           }
         }
+
+        toast.error(`No matching drawing found for "${idPart}".`);
+        return;
       }
     }
+
+    toast.error('Command format: @001 remark | @001 c:10/2 | @R 001,002');
   };
 
-  const kjxCanCommand = useStore(state => state.session?.mode !== 'kjx' || state.can('bulk.command'));
-  return !kjxCanCommand ? null : (
-    <div className="w-full max-w-5xl mx-auto mb-6 sticky top-4 z-40 no-print">
-      <form
-        onSubmit={handleSubmit}
-        className="relative flex items-center bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden group focus-within:ring-2 ring-teal-500/20 transition-all"
-      >
-        <div className={`pl-4 transition-colors ${!isEditMode ? 'text-slate-400' : 'text-slate-400 group-focus-within:text-teal-500'}`} title="Command Input Mode">
-          <Terminal size={18} />
-        </div>
+  if (!kjxCanCommand) return null;
+
+  return (
+    <section className={`paTerminal nbCard nbRise no-print${!isEditMode ? ' isReadOnly' : ''}`} aria-label="Command Terminal">
+      <form className="paTerminalForm" onSubmit={handleSubmit}>
+        <span className="paTerminalIcon" aria-hidden="true">
+          <Terminal size={14} />
+        </span>
         <input
           type="text"
+          className="paTerminalInput"
           value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={isEditMode ? "Terminal: @001 [Remark] OR @001 c:12/3 OR @R 001,002" : "Terminal commands require administrator sign-in"}
+          onChange={e => setInput(e.target.value)}
+          placeholder={
+            isEditMode
+              ? 'Terminal: @001 #urgent Note OR @R 001,002 OR @001 c:11/1 OR show:piping'
+              : 'Terminal read-only in Reviewer mode (use show:query or sign in as Admin)'
+          }
           title={!isEditMode ? ADMIN_REQUIRED : undefined}
-          className={`w-full py-3.5 px-4 outline-none bg-transparent placeholder:text-slate-400 font-bold text-sm ${isEditMode ? 'text-slate-700' : 'text-slate-400 cursor-not-allowed'}`}
         />
         <button
           type="submit"
-          className="mr-2 p-2 bg-teal-600 text-white rounded-lg hover:bg-teal-700 transition-colors disabled:opacity-50"
-          disabled={!input.trim() || !isEditMode}
+          className="nbButton nbButton--primary"
+          disabled={!input.trim()}
           title={!isEditMode ? ADMIN_REQUIRED : 'Execute Command'}
         >
-          <Send size={16} />
+          <Send size={13} />
+          Execute
         </button>
       </form>
-      <div className="mt-2 text-[9px] text-slate-400 px-4 font-black uppercase tracking-widest flex gap-6 items-center flex-wrap">
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-teal-600">@001 content</span>
-          <span>Log Remark</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-teal-600">@001 c:11/1</span>
-          <span>Update Comments (Total/Open)</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-teal-600">@R 001,002...</span>
-          <span>Batch Status (R, W, A)</span>
-        </div>
+
+      <div className="paTerminalHints">
+        <span className="paTerminalHintLabel">Try Command:</span>
+        {QUICK_COMMANDS.map(item => (
+          <button
+            key={item.cmd}
+            type="button"
+            className="paTerminalChip"
+            onClick={() => setInput(item.cmd)}
+          >
+            <code>{item.cmd}</code>
+            <span>{item.hint}</span>
+          </button>
+        ))}
       </div>
-    </div>
+    </section>
   );
 };

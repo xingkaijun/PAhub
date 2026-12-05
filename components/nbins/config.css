@@ -1,0 +1,815 @@
+/*
+ * PAhub Config Page (Settings & TeamRosterPicker) nbins-ui CSS (desktop-only)
+ * Uses --nb-* design tokens exclusively; zero Tailwind utilities.
+ */
+
+.paConfigPage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 12px;
+}
+
+.paConfigPage .hero .paConfigHeroTitle {
+  font-family: var(--nb-serif);
+  font-size: clamp(1.4rem, 2.6vw, 1.9rem);
+  font-weight: 520;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  color: var(--nb-ink-1);
+  margin: 0;
+}
+
+.paConfigPage .hero .paConfigHeroTitle em {
+  font-style: italic;
+  font-weight: 400;
+  color: var(--nb-accent);
+}
+
+/* ---------- 3-Column Desktop Grid ---------- */
+.paConfigGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (max-width: 1180px) {
+  .paConfigGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.paConfigCard {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.paConfigCard:hover {
+  border-color: var(--nb-accent-line);
+}
+
+.paConfigCard--roster {
+  overflow: visible;
+  position: relative;
+  z-index: 20;
+}
+
+.paConfigCard--wide {
+  grid-column: 1 / -1;
+}
+
+.paConfigCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--nb-line-1);
+  background: var(--nb-card-soft);
+}
+
+.paConfigCard--roster .paConfigCardHead {
+  border-top-left-radius: var(--nb-r-card);
+  border-top-right-radius: var(--nb-r-card);
+}
+
+.paConfigCardTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.paConfigCardIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  flex-shrink: 0;
+}
+
+.paConfigCardIcon--info {
+  background: var(--nb-st-info-bg);
+  color: var(--nb-st-info);
+}
+
+.paConfigCardIcon--warn {
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paConfigCardIcon--danger {
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+}
+
+.paConfigCardIcon--success {
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+}
+
+.paConfigCardHeading {
+  margin: 0;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-ink-1);
+}
+
+.paConfigCardBody {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ---------- Standardized Controls & Labels ---------- */
+.paConfigLabel {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+.paConfigControl {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-radius-sm);
+  background: #ffffff;
+  color: var(--nb-ink-1);
+  font-family: var(--nb-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.paConfigControl::placeholder {
+  color: var(--nb-muted-1);
+  font-weight: 500;
+}
+
+.paConfigControl:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  box-shadow: var(--nb-focus-ring);
+}
+
+.paConfigControl:disabled {
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.paConfigRange {
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--nb-surface-strong);
+  accent-color: var(--nb-accent);
+  cursor: pointer;
+}
+
+.paConfigRange:focus-visible {
+  outline: 2px solid var(--nb-accent);
+  outline-offset: 3px;
+}
+
+/* ---------- Subsections & Actions ---------- */
+.paConfigSubblock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paConfigSubheading {
+  margin: 0;
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--nb-accent-ink);
+}
+
+.paConfigHullLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.paConfigHullValue {
+  color: var(--nb-accent-ink);
+  font-weight: 700;
+}
+
+.paConfigDivider {
+  height: 1px;
+  background: var(--nb-line-1);
+  margin: 2px 0;
+}
+
+.paConfigBtnGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.paConfigBtnFull {
+  width: 100%;
+}
+
+.paConfigScopeBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--nb-radius-sm);
+  border: 1px solid var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.paConfigScopeBox--global {
+  border-color: var(--nb-line);
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+}
+
+.paConfigWarnBtn {
+  border-color: rgba(173, 111, 20, 0.35);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paConfigWarnBtn:hover:not(:disabled) {
+  border-color: var(--nb-st-warn);
+  background: #f7e6c4;
+}
+
+.paConfigFieldStack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.paConfigSecurityBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--nb-radius-md);
+  border: 1px solid var(--nb-line-1);
+  background: var(--nb-card-soft);
+}
+
+.paConfigSecurityStatus {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--nb-ink-2);
+}
+
+.paConfigSecurityActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.paConfigNotice {
+  margin: 0;
+  min-height: 1em;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nb-ink-2);
+}
+
+.paConfigHelpText {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--nb-muted-1);
+}
+
+.paConfigSyncRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.paConfigSyncLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.paConfigInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.paConfigAddBtn {
+  flex-shrink: 0;
+  min-width: 34px;
+  padding: 6px 10px;
+}
+
+.paConfigHiddenInput {
+  display: none;
+}
+
+/* ---------- Team Roster Picker ---------- */
+.paRosterRoot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paRosterTrigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-radius-sm);
+  background: #ffffff;
+  color: var(--nb-ink-1);
+  font-family: var(--nb-sans);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.paRosterTrigger:hover:not(:disabled) {
+  border-color: var(--nb-accent-line);
+  background: var(--nb-card-soft);
+}
+
+.paRosterTrigger:focus-visible {
+  outline: none;
+  border-color: var(--nb-accent);
+  box-shadow: var(--nb-focus-ring);
+}
+
+.paRosterTrigger:disabled {
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.paRosterTriggerIcon {
+  flex-shrink: 0;
+  color: var(--nb-muted-1);
+}
+
+.paRosterChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.paRosterChip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--nb-accent-line);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.paRosterChipName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paRosterChipRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.paRosterChipRemove:hover:not(:disabled) {
+  background: rgba(15, 118, 110, 0.14);
+}
+
+.paRosterChipRemove:focus-visible {
+  outline: 2px solid var(--nb-accent);
+  outline-offset: 1px;
+}
+
+.paRosterChipRemove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.paRosterEmpty {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nb-muted-1);
+}
+
+.paRosterDialog {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  padding: 12px;
+  border: 1px solid var(--nb-accent-line);
+  border-radius: var(--nb-r-card);
+  background: #ffffff;
+  box-shadow: var(--nb-shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paRosterDialogHeading {
+  margin: 0;
+}
+
+.paRosterSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.paRosterSearchIcon {
+  position: absolute;
+  left: 10px;
+  color: var(--nb-muted-1);
+  pointer-events: none;
+}
+
+.paRosterSearchInput {
+  padding-left: 30px;
+}
+
+.paRosterHint {
+  margin: 0;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.paRosterStatus {
+  margin: 0;
+  font-size: 11px;
+  color: var(--nb-muted-1);
+}
+
+.paRosterStatus--warn {
+  color: var(--nb-st-warn);
+}
+
+.paRosterRetryBtn {
+  margin-left: 6px;
+}
+
+.paRosterOptions {
+  max-height: 224px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.paRosterOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--nb-radius-sm);
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.paRosterOption:hover {
+  background: var(--nb-accent-soft);
+}
+
+.paRosterOption:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--nb-accent);
+}
+
+.paRosterOptionMeta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.paRosterOptionName {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.paRosterOptionTitle {
+  font-size: 10px;
+  color: var(--nb-muted-1);
+}
+
+.paRosterDoneBtn {
+  align-self: flex-start;
+}
+
+/* ---------- Default Leads Table ---------- */
+.paConfigTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.paConfigLeadDiscCol {
+  width: 40%;
+}
+
+.paConfigLeadDisc {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+  overflow-wrap: anywhere;
+  background: transparent !important;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.6) !important;
+}
+
+.paConfigEmptyCell {
+  padding: 24px 12px !important;
+  text-align: center !important;
+  font-family: var(--nb-mono);
+  font-size: 10.5px;
+  color: var(--nb-muted-1);
+}
+
+/* ---------- Review Policy ---------- */
+.paConfigPolicyRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.paConfigCycleValue {
+  min-width: 34px;
+  text-align: right;
+  font-family: var(--nb-serif);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--nb-st-warn);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.paConfigCallout {
+  margin-top: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--nb-radius-md);
+  border: 1px solid rgba(173, 111, 20, 0.24);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.paConfigCalloutIcon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* ---------- Public Holidays ---------- */
+.paConfigHolidayList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.paConfigHolidayItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-sm);
+  background: var(--nb-card-soft);
+  transition: border-color 0.15s ease;
+}
+
+.paConfigHolidayItem:hover {
+  border-color: var(--nb-st-danger);
+}
+
+.paConfigHolidayDate {
+  font-family: var(--nb-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--nb-ink-1);
+}
+
+.paConfigEmptyBox {
+  padding: 28px 12px;
+  text-align: center;
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.paConfigIconDanger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--nb-radius-sm);
+  background: transparent;
+  color: var(--nb-muted-1);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.paConfigIconDanger:hover:not(:disabled) {
+  color: var(--nb-st-danger);
+  background: var(--nb-st-danger-bg);
+  border-color: rgba(174, 58, 51, 0.25);
+}
+
+/* ---------- Platform Health ---------- */
+.paConfigHealthList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paConfigHealthItem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.paConfigHealthIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--nb-line-1);
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  flex-shrink: 0;
+}
+
+.paConfigHealthIcon.isActive {
+  border-color: rgba(47, 122, 87, 0.28);
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+}
+
+.paConfigHealthText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.paConfigHealthTitle {
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--nb-muted-1);
+}
+
+.paConfigHealthTitle.isActive {
+  color: var(--nb-ink-1);
+}
+
+.paConfigHealthSub {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nb-muted-1);
+}
+
+.paConfigScoreWrap {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--nb-line-1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paConfigScoreBar {
+  display: flex;
+  gap: 6px;
+}
+
+.paConfigScoreSegment {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--nb-surface-strong);
+  transition: background-color 0.35s ease;
+}
+
+.paConfigScoreSegment.isFilled {
+  background: var(--nb-accent);
+}
+
+/* ---------- Ship Milestones ---------- */
+.paConfigMilestoneMeta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.paConfigMilestoneField {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.paConfigShipTable {
+  min-width: 820px;
+}
+
+.paConfigShipActionCol {
+  width: 40px;
+  text-align: center !important;
+}
+
+.paConfigAddShipRow {
+  display: flex;
+  align-items: center;
+}

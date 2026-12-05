@@ -46,8 +46,9 @@ try {
  await page.getByRole('button',{name:'Remove member Piping Lead',exact:true}).click();await page.getByRole('button',{name:'Remove member Piping Lead',exact:true}).waitFor({state:'detached'});
  assert.equal(hub.db.prepare('SELECT COUNT(*) AS n FROM project_team_reviewers WHERE project_id=? AND reviewer_id=?').get(P,'other').n,0);
  await roster.click();await page.getByLabel('Search team members',{exact:true}).fill('');await page.getByRole('checkbox',{name:'Piping Lead',exact:true}).check();await page.keyboard.press('Escape');await lead.selectOption('other');
- const styles=await config.locator('select,input:not([type=range]):not([type=file])').evaluateAll(nodes=>nodes.map(node=>{const css=getComputedStyle(node);return {size:css.fontSize,weight:css.fontWeight,radius:css.borderRadius};}));
- assert.ok(styles.every(style=>style.size==='10px'&&style.weight==='900'&&style.radius===styles[0].radius));
+ const styles=await config.locator('select,input:not([type=range]):not([type=file])').evaluateAll(nodes=>nodes.map(node=>{const css=getComputedStyle(node);return {size:css.fontSize,weight:css.fontWeight,radius:css.borderRadius,family:css.fontFamily};}));
+ assert.ok(styles.length>0);
+ for(const style of styles){assert.equal(style.size,'12px');assert.equal(style.weight,'600');assert.equal(style.radius,styles[0].radius);assert.match(style.family, /Inter Variable/);}
  assert.equal(await page.getByRole('button',{name:'Local Backup',exact:true}).count(),1);
  const merged=page.locator('section').filter({has:page.getByRole('heading',{name:'Project Settings',exact:true})});
  assert.equal(await merged.getByText('Data Management',{exact:true}).count(),1);assert.equal(await merged.getByText('Project Configuration',{exact:true}).count(),1);
