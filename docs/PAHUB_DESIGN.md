@@ -64,3 +64,13 @@ PAhub = D1-PAPC（图纸审批进度）+ PG PCF v1.9（每张图一份意见记�
 ## 架构优化阶段 2
 
 迁移与回滚操作见 [PCF JSON 迁移说明](PCF_JSON_MIGRATION.md)。只在完整数据目录副本上预演；正式转换前停服并备份整个 data。迁移保留原 HTML 目录，不删除；项目完整 HTML ZIP 是文档级离线备份，不包含 SQLite/全部审计/密钥，不能代替全量 data 备份。阶段 2 不实施模板 Hub 代码外置（可选任务 6），也不迁移 Worker。
+
+## PCF 页面视觉层（nbins-ui，模板版本 8）
+
+对象：`pcf/template/PG-PCF-hub.html`。改版只增加样式层与类名，不删不改既有 id/class，数据、Excel 与打印输出不变；执行计划与逐步验证见 [PCF-UI-REDESIGN-PLAN.md](PCF-UI-REDESIGN-PLAN.md)。
+
+- 样式层：`<style id="pcf-nbins">` 位于 `pcf-cost-affect-tag` 之后、运行时注入样式之前；`--nb-*` 变量与旧变量映射（`--paper/--surface/--ink/--muted/--line/--accent/--green`）在 `@media screen` 内生效，打印沿用旧值。`Open` 状态使用独立的 `--pcf-open`（warn 色），与主色青色分开。
+- 字体：`PCF Serif`（Source Serif 4）保留并作为 `--nb-serif` 首选；新增 Inter（latin 可变子集）与 JetBrains Mono（ASCII 子集）内嵌，共约 +57KB。重新生成：`pip install fonttools brotli` 后运行 `node hub-server/scripts/subset-pcf-fonts.mjs`（改写 `pcf-nbins-fonts:start/end` 之间的 `@font-face`）。`.editor` 正文默认字体不变。
+- 外观：磨砂青色头部（高度仍 79px，logo 仍 32px）、28px 绘图网格工作区、白色圆角卡片、mono 标签、青色 Tab、评论卡片（无位移/模糊动画）、暖纸索引栏与对话框。暗色主题只换主色和头部，其余暗色规则保留。
+- 行为：`toast(text, tone)` 增加 `toast--info|success|error` 类（缺省按文字推断）；`countUp()` 为总数/未关闭/已关闭计数加 ≤600ms 动画（减少动效、页面隐藏或 webdriver 下直接写最终值）；`confirm()`/`prompt()` 改为页内 `<dialog id="confirm-dialog">`（`askConfirm()` 返回 Promise；无 `showModal` 的环境回退 `window.confirm`）和昵称对话框。
+- 版本：`TEMPLATE_VERSION` 升到 8；已存在的磁盘文件需运行 `npm run hub:upgrade-pcf`（先 `--dry-run`）才会换成新样式。已发给船厂的文件保持旧外观，回传导入只读 `#pcf-data`，不受影响。
