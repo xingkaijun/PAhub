@@ -33,9 +33,9 @@ async function fixture() {
     if (appVersion) data.appVersion = appVersion;
     return replaceData(item.html, data);
   };
-  const preview = async (items: Array<{ name: string; body: string }>) => {
+  const preview = async (items: Array<{ name: string; body: string; lastModified?: number }>) => {
     const form = new FormData();
-    for (const item of items) form.append('files', new Blob([item.body]), item.name);
+    for (const item of items) { form.append('files', new Blob([item.body]), item.name); form.append('lastModified', String(item.lastModified || 0)); }
     const r = await fetch(origin + '/api/projects/proj-test-001/builder-replies/preview', { method: 'POST', headers: auth, body: form });
     return { status: r.status, value: await r.json() as any };
   };
@@ -64,6 +64,102 @@ test('batch preview classifies clean, conflict, unmatched and ignores non-HTML; 
     assert.equal(applied.status, 200); assert.equal(applied.value.results.filter((x:any) => x.category === 'applied').length, 3);
     for (const id of ['dwg-001','dwg-002','dwg-003']) assert.equal((f.hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(id) as any).status, 'Reviewing');
     assert.equal(f.hub.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action='STATUS' AND detail LIKE '%Builder import%' AND project_id='proj-test-001'").get()?.n, 3);
+  } finally { await f.cleanup(); }
+});
+
+test('same browser: latest sequence wins within a batch, with generation and modification time breaking ties', async () => {
+  const f = await fixture(); try {
+    const x = await f.record('dwg-001'), client = randomUUID();
+    const time = '2026-01-01T12:00:00.000Z';
+    const items = [
+      { name: 'v2-old.html', body: versionReply(x, client, 2, ['old v2'], '2026-01-01T11:00:00.000Z'), lastModified: 3000 },
+      { name: 'v2-newer.html', body: versionReply(x, client, 2, ['newer v2'], time), lastModified: 500 },
+      { name: 'v1.html', body: versionReply(x, client, 1, ['v1'], '2026-02-01T12:00:00.000Z'), lastModified: 9000 },
+      { name: 'v2-latest.html', body: versionReply(x, client, 2, ['latest v2'], time), lastModified: 1000 },
+    ];
+    const set = (await f.preview(items)).value;
+    assert.deepEqual(set.files.map((row:any) => row.category), ['superseded','superseded','superseded','clean']);
+    assert.equal(set.files[3].replySeq, 2); assert.equal(set.files[3].replyClientId, client);
+    const result = await f.apply(set.importSetId, set.files.map((row:any) => row.id));
+    assert.deepEqual(result.value.results.map((row:any) => row.category), ['superseded','superseded','superseded','applied']);
+    const older = (await f.preview([items[2]])).value.files[0]; assert.equal(older.category, 'superseded');
+    const again = (await f.preview([items[3], { name: 'v3.html', body: versionReply(x, client, 3, ['v3']) }])).value;
+    assert.deepEqual(again.files.map((row:any) => row.category), ['duplicate','conflict']);
+    assert.equal((await f.preview([items[0]])).value.files[0].category, 'duplicate');
+  } finally { await f.cleanup(); }
+});
+
+function versionReply(item: { html: string }, client: string | undefined, seq: number | undefined, replies: string[], generatedAt?: string) {
+  const data = parseHTML(item.html);
+  Object.assign(data.export, { replyClientId: client, replySeq: seq, replyGeneratedAt: generatedAt });
+  for (const [i, text] of replies.entries()) data.comments[i].rounds[0].reply = { ...blankContent(), text, html: text };
+  return replaceData(item.html, data);
+}
+
+async function withSecondReply(f: Awaited<ReturnType<typeof fixture>>, item: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>['record']>>) {
+  const live = await (await fetch(f.origin + item.base + 'data', { headers: f.auth })).json() as any;
+  assert.equal((await f.post(item.base + 'ops', { clientId: 'fixture', baseRev: live.rev, batchId: randomUUID(), ops: [{ type: 'comment.add', id: randomUUID(), roundIdNew: randomUUID() }] })).status, 200);
+  const { value } = await f.post(item.base + 'exports', {});
+  const html = await (await fetch(f.origin + item.base + 'exports/' + value.exportId + '/download', { headers: f.auth })).text();
+  return { ...item, html, exportId: value.exportId };
+}
+
+test('newer same-client and independent reply-01 versions merge; PAPC changes only once per export', async () => {
+  const f = await fixture(); try {
+    const x = await withSecondReply(f, await f.record('dwg-001')), a = randomUUID(), b = randomUUID();
+    const setStatus = () => f.hub.db.prepare("UPDATE drawings SET status='Waiting Reply' WHERE id=?").run(x.drawingId);
+    const importFile = async (body: string, category = 'clean') => {
+      const set = (await f.preview([{ name: 'reply.html', body }])).value;
+      assert.equal(set.files[0].category, category);
+      if (category === 'clean') assert.equal((await f.apply(set.importSetId, [set.files[0].id])).value.results[0].category, 'applied');
+      return set.files[0];
+    };
+    setStatus();
+    await importFile(versionReply(x,a,1,['first','']));
+    assert.equal(f.hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(x.drawingId)?.status, 'Reviewing');
+    setStatus();
+    await importFile(versionReply(x,b,1,['','second']));
+    const newer = await importFile(versionReply(x,a,2,['first','second']), 'unchanged');
+    assert.equal(newer.original,false);
+    assert.equal((await importFile(versionReply(x,a,3,['different','second']), 'conflict')).ownerTampered, false);
+    await importFile(versionReply(x,randomUUID(),12,['','second']), 'duplicate');
+    const legacyConflict = await importFile(versionReply(x,undefined,undefined,['legacy alternative','']), 'conflict');
+    const pending = await (await fetch(f.origin+'/api/projects/proj-test-001/builder-replies/pending',{headers:f.auth})).json() as any[];
+    assert.ok(pending.some(row => row.id === legacyConflict.id), 'new conflicts remain visible after initial import');
+    assert.equal(f.hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(x.drawingId)?.status, 'Waiting Reply');
+    assert.equal(f.hub.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action='STATUS' AND row_id=?").get(x.drawingId)?.n, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('several clients can apply in one batch to one drawing; receipts and normalized content stay idempotent', async () => {
+  const f = await fixture(); try {
+    const x = await withSecondReply(f, await f.record('dwg-001')), a = randomUUID(), b = randomUUID();
+    const first = versionReply(x,a,1,['first','']), second = versionReply(x,b,1,['','second']);
+    const set = (await f.preview([{name:'original.html',body:x.html},{name:'a.html',body:first},{name:'b.html',body:second}])).value;
+    assert.equal(set.files[0].category, 'unchanged'); assert.equal(set.files[0].original, true);
+    assert.deepEqual(set.files.slice(1).map((row:any)=>row.category), ['clean','clean']);
+    const ids = set.files.slice(1).map((row:any)=>row.id), batch = randomUUID();
+    const { value } = await f.apply(set.importSetId, ids, batch);
+    assert.deepEqual(value.results.map((r:any)=>r.category),['applied','applied']);
+    assert.deepEqual((await f.apply(set.importSetId, ids, batch)).value, value);
+    const audit = builderReplyRows(f,x.drawingId); assert.equal(audit.length,2); assert.ok(audit.every(row => row.batchId === batch)); assert.notEqual(audit[0].receiptId,audit[1].receiptId);
+    const live = await (await fetch(f.origin+x.base+'data',{headers:f.auth})).json() as any;
+    assert.deepEqual(live.data.comments.map((c:any)=>c.rounds[0].reply.text), ['first','second']);
+    const repeated = parseHTML(first); repeated.export.replyClientId = randomUUID(); repeated.comments.reverse();
+    assert.equal((await f.preview([{name:'repacked.html',body:replaceData(first,repeated)}])).value.files[0].category,'duplicate');
+  } finally { await f.cleanup(); }
+});
+
+test('successive versions from the same browser automatically add a new reply and preserve an existing one', async () => {
+  const f = await fixture(); try {
+    const x = await withSecondReply(f, await f.record('dwg-001')), a = randomUUID();
+    for (const [seq, replies] of [[1,['keep this','']], [2,['keep this','added later']]] as const) {
+      const set = (await f.preview([{ name:'reply.html', body:versionReply(x,a,seq,[...replies]) }])).value;
+      assert.equal(set.files[0].category, 'clean'); assert.equal(set.files[0].newReplies, 1);
+      assert.equal((await f.apply(set.importSetId, [set.files[0].id])).value.results[0].category, 'applied');
+    }
+    const live = await (await fetch(f.origin+x.base+'data',{headers:f.auth})).json() as any;
+    assert.deepEqual(live.data.comments.map((c:any)=>c.rounds[0].reply.text), ['keep this','added later']);
   } finally { await f.cleanup(); }
 });
 
@@ -124,11 +220,21 @@ test('ZIP expanded-size cap rejects a bomb entry without rejecting sibling files
   } finally { await f.cleanup(); }
 });
 
-test('failed PCF write leaves PAPC status and export state unchanged', async () => {
-  const f=await fixture(); try { const x=await f.record('dwg-001');f.hub.db.prepare("UPDATE drawings SET status='Waiting Reply' WHERE id='dwg-001'").run(); const set=await f.preview([{name:'x.html',body:f.reply(x,'reply')}]);
+test('failed PCF write leaves PAPC and version state untouched; a newer import supersedes the failed intent', async () => {
+  const f = await fixture(); try {
+    const x = await f.record('dwg-001'), client = randomUUID(), batch = randomUUID();
+    f.hub.db.prepare("UPDATE drawings SET status='Waiting Reply' WHERE id='dwg-001'").run();
+    const oldSet = (await f.preview([{ name:'old.html', body:versionReply(x,client,1,['old reply']) }])).value;
+    const oldIds = [oldSet.files[0].id];
     f.hub.db.exec("CREATE TRIGGER fail_batch_reply BEFORE INSERT ON pcf_changes BEGIN SELECT RAISE(ABORT,'simulated write failure'); END");
-    const result=await f.apply(set.value.importSetId,[set.value.files[0].id]);assert.equal(result.value.results[0].category,'failed');
-    assert.equal((f.hub.db.prepare('SELECT status FROM drawings WHERE id=?').get('dwg-001') as any).status,'Waiting Reply');assert.equal((f.hub.db.prepare('SELECT status FROM pcf_exports WHERE export_id=?').get(x.exportId) as any).status,'exported');
+    assert.equal((await f.apply(oldSet.importSetId,oldIds,batch)).value.results[0].category,'failed');
+    assert.equal(f.hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(x.drawingId)?.status,'Waiting Reply');
+    assert.equal(f.hub.db.prepare('SELECT status FROM pcf_exports WHERE export_id=?').get(x.exportId)?.status,'exported');
+    assert.equal(f.hub.db.prepare('SELECT COUNT(*) AS n FROM pcf_builder_reply_versions WHERE export_id=?').get(x.exportId)?.n,0);
+    f.hub.db.exec('DROP TRIGGER fail_batch_reply');
+    const newSet = (await f.preview([{ name:'new.html', body:versionReply(x,client,2,['new reply']) }])).value;
+    assert.equal((await f.apply(newSet.importSetId,[newSet.files[0].id])).value.results[0].category,'applied');
+    assert.equal((await f.apply(oldSet.importSetId,oldIds,batch)).value.results[0].category,'superseded');
   } finally { await f.cleanup(); }
 });
 

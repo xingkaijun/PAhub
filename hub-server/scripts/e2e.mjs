@@ -20,6 +20,7 @@ const TESTS = [
   'manual-browser-smoke.mjs',
   'lobby-browser-smoke.mjs',
   'builder-handoff-browser-smoke.mjs',
+  'builder-drafts-browser-smoke.mjs',
   'kjx-features-browser-smoke.mjs',
   'kjx-acceptance-fixes-browser-smoke.mjs',
   'kjx-membership-browser-smoke.mjs',

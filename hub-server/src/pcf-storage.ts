@@ -145,6 +145,9 @@ export class PcfStorage {
     }
     return { replayed: false, result: { rev: nextRev, ...result, data: this.publicData(data) } };
   }
+  hasOpsReceipt(p: string, d: string, id: string) {
+    return (this.load(p, d).data.hub.receipts || []).some((r: any) => r.id === id && Date.now() - r.at < 86400000);
+  }
   replacementReplay(p: string, d: string, id: string, hash: string) {
     const { data, rev } = this.load(p, d);
     const prior = (data.hub.receipts || []).find((r: any) => r.id === id && Date.now() - r.at < 86400000);

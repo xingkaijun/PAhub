@@ -171,7 +171,7 @@ test('T6 template dry-run and fec6429 readers preserve IDs without a persistent 
   applyOps(data,[{type:'comment.add',id:'C',roundIdNew:'R'}],{clientId:'client',clientName:'',ip:''},2,{sub:'creator',name:'Creator'});
   const html=renderTemplate(data),dir=await mkdtemp(path.join(tmpdir(),'pahub-t6-upgrade-')),file=path.join(dir,'new.html');
   try {
-    await writeFile(file,html);assert.equal(upgradeFile(file,true).status,'current');assert.equal(await readFile(file,'utf8'),html);assert.equal(TEMPLATE_VERSION,6);
+    await writeFile(file,html);assert.equal(upgradeFile(file,true).status,'current');assert.equal(await readFile(file,'utf8'),html);assert.equal(TEMPLATE_VERSION,7);
     const baselineReader=execFileSync('git',['show','fec6429:hub-server/src/pcf-html.ts'],{encoding:'utf8'});
     const baselineModel=execFileSync('git',['show','fec6429:hub-server/src/pcf-model.ts'],{encoding:'utf8'});
     assert.equal(baselineReader.replace(/\r\n/g,'\n'),(await readFile('hub-server/src/pcf-html.ts','utf8')).replace(/\r\n/g,'\n'));
@@ -185,7 +185,7 @@ test('T6 template dry-run and fec6429 readers preserve IDs without a persistent 
     const old=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
     assert.equal(old.initData(old.parseHTML(html)).comments[0].rounds[0].initiatorId,'creator');
     assert.equal(old.initData(JSON.parse(JSON.stringify(data))).comments[0].rounds[0].initiatorId,'creator');
-    const legacyFile=path.join(dir,'old.html'),legacy=html.replace('name="pahub-template-version" content="6"','name="pahub-template-version" content="5"');
+    const legacyFile=path.join(dir,'old.html'),legacy=html.replace('name="pahub-template-version" content="7"','name="pahub-template-version" content="5"');
     await writeFile(legacyFile,legacy);assert.equal(upgradeFile(legacyFile,true).status,'would-upgrade');assert.equal(await readFile(legacyFile,'utf8'),legacy);
     const pcfDir=path.join(dir,'pcf','project');await mkdir(pcfDir,{recursive:true});await writeFile(path.join(pcfDir,'drawing.html'),html);
     const cli=JSON.parse(execFileSync(process.execPath,['hub-server/scripts/upgrade-pcf.mjs','--dry-run'],{encoding:'utf8',env:{...process.env,PAHUB_DATA_DIR:dir}}));

@@ -135,7 +135,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <li><div><h3>开始审图（A 轮）</h3><p>把图纸状态改成 Reviewing，系统按 A 轮周期（默认 14 个工作日）自动算出截止日。</p></div></li>
 <li><div><h3>写意见</h3><p>审图人员点图纸标题打开在线 PCF 写意见、贴附图；写完在 Tracker 里勾上自己的名字，全部勾完图纸就显示 Ready。</p></div></li>
 <li><div><h3>发给船厂</h3><p>管理员在 Tracker 点 Send All：点了 APR 的图纸转 Approved，其余转 Waiting Reply，并下载一个给船厂的压缩包，发邮件给船厂。</p></div></li>
-<li><div><h3>船厂回复</h3><p>船厂用浏览器打开 HTML，只在本轮未关闭的意见下填回复，点 Save copy to return 另存后发回。</p></div></li>
+<li><div><h3>船厂回复</h3><p>船厂用浏览器打开 HTML，填写解锁的 Builder 回复，点 Create reply file 后发送新下载的 HTML。</p></div></li>
 <li><div><h3>导回合并</h3><p>管理员在主表用 Import Builder Replies 批量导回，预览无冲突就确认合并，图纸从 Waiting Reply 自动回到 Reviewing，轮次加一（A→B）；其他状态的图纸导回后状态不变。每次导回都会在 Log 的 Server 视图留一条 Builder Reply 记录。</p></div></li>
 <li><div><h3>下一轮或关闭</h3><p>审图人员看回复，关闭已解决的意见，未解决的进入下一轮；全部关闭后改成 Approved。</p></div></li>
 </ol>
@@ -517,19 +517,16 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <figure class="shot"><img src="/manual/img/builder-1.jpg" loading="lazy" decoding="async" alt="EXPORT 下拉菜单"><figcaption>EXPORT 下拉：Export to Builder 和 Import Builder Reply</figcaption></figure>
 <h3>船厂：离线填写回复</h3>
 <ol class="steps">
-<li><div><h3>打开文件</h3><p>把邮件里的 HTML 保存到电脑，双击用浏览器打开，推荐 Chrome 或 Edge。顶部是黄色提示条：“Builder reply file — Please fill in the Builder replies, save this HTML file and return it by email. Owner comments and drawing control are read-only.”</p></div></li>
-<li><div><h3>填回复</h3><p>只有本轮、未关闭意见的 Builder 一栏能写，可以贴图。船东意见、图纸控制区、轮次登记都是只读的；关闭的意见会提示 “Reopen this comment before editing.”。</p></div></li>
-<li><div><h3>另存</h3><p>点黄色提示条旁边的绿色按钮 <b>Save copy to return</b>（和 Save options → Save as 一样）。Chrome 和 Edge 会弹出保存对话框，其他浏览器直接下载。</p></div></li>
-<li><div><h3>发回</h3><p>把另存的 HTML（多张可以打成 ZIP）邮件发回船东。不要用别的工具改文件内容，文件名可以改，匹配靠的是文件里的编号。</p></div></li>
+<li><div><h3>打开文件</h3><p>把邮件里的 HTML 保存到电脑，双击用浏览器打开，推荐 Chrome 或 Edge，不需要联网。</p></div></li>
+<li><div><h3>写回复</h3><p>填写解锁的 Builder 栏，可贴图。草稿保存在当前浏览器，重新打开同一份附件可以继续。船东意见、图纸控制区和轮次登记不能更改。浏览器不能存草稿时，请经常生成回复文件。</p></div></li>
+<li><div><h3>生成并发送</h3><p>点击 <b>Create reply file</b>，把浏览器下载的 <code>_reply-01.html</code> 等新文件发回，多张可打成 ZIP。不要发回原邮件附件。Chrome / Edge 用户也可在保存菜单中选择 <b>Save into this file (Chrome/Edge)</b>。</p></div></li>
 </ol>
-<figure class="shot"><img src="/manual/img/builder-2.jpg" loading="lazy" decoding="async" alt="船厂离线文件"><figcaption>船厂打开的离线文件：黄色提示条和绿色的 Save copy to return</figcaption></figure>
-<figure class="shot"><img src="/manual/img/builder-3.jpg" loading="lazy" decoding="async" alt="船厂填好回复"><figcaption>船厂在本轮的 Builder 栏填好回复</figcaption></figure>
 <h3>船东：批量导回 Import Builder Replies（管理员）</h3>
 <ol class="steps">
 <li><div><h3>打开导回窗口</h3><p>主表点 Import Builder Replies（手机在 More 里），或直接把文件拖到主表上。</p></div></li>
 <li><div><h3>放入文件</h3><p>拖入或选择 ZIP 或多个 .html。一次最多 50 个文件、共 50 MB。</p></div></li>
-<li><div><h3>点 Preview replies</h3><p>逐个文件列出 File、Drawing、Round、New replies、Auto、Conflicts、Result、PAPC status。匹配靠的是文件里嵌的导出编号，不看文件名。</p></div></li>
-<li><div><h3>点 Apply all clean</h3><p>导回所有没有冲突的文件。写入前会再预览一次，这期间有人改了的会变成 Conflict。图纸是 Waiting Reply 的自动转回 Reviewing 并进入下一轮；其他状态不动；不会自动变 Approved。每个导回成功的文件在 Log 里记一条 Builder Reply。</p></div></li>
+<li><div><h3>点 Preview replies</h3><p>列表显示浏览器短标识和回复序号。同一浏览器的旧版本标为 Superseded；不同浏览器的回件各自参与三方合并。如果看到 “No replies found — this may be the original attachment”，请向船厂索取新生成的回件。文件按内嵌导出编号匹配，不看文件名。</p></div></li>
+<li><div><h3>点 Apply all clean</h3><p>导回没有冲突的文件。写入前会再预览，这期间别人改过的回复可能变成 Conflict。同一导出只有首次实际应用回复才会把 Waiting Reply 转回 Reviewing 并进入下一轮。每份应用了回复的文件在 Log 里记一条 Builder Reply。</p></div></li>
 <li><div><h3>处理冲突</h3><p>Conflict 行点 Resolve…，会打开那张图纸的 PCF 逐条处理；不想处理点 Skip。没处理的冲突、跳过的、船东内容被改的，下次打开窗口还会列出来。点 New import 重新开始。</p></div></li>
 </ol>
 <figure class="shot"><img src="/manual/img/builder-4.jpg" loading="lazy" decoding="async" alt="批量导回预览"><figcaption>批量导回的预览结果</figcaption></figure>
@@ -691,7 +688,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <li><b>轮次怎么改：</b>不能手工改。Waiting Reply 转回 Reviewing 时自动加一，导回船厂回复时会自动转。</li>
 <li><b>Comments 里看不到最新意见：</b>点 Refresh register。</li>
 <li><b>Activity 报告打印不了：</b>先点 Refresh comments。</li>
-<li><b>船厂说文件存不了：</b>让他们点绿色的 Save copy to return，用 Chrome 或 Edge；其他浏览器会直接下载到下载文件夹。</li>
+<li><b>船厂说文件存不了：</b>让船厂点击 <b>Create reply file</b>，再从浏览器的下载记录找到新生成的 HTML。即使浏览器不能保存草稿，也可以生成回复文件。</li>
 <li><b>导回时显示 Unable to match：</b>文件不是这个项目发出的，或压缩包损坏、加了密。</li>
 <li><b>导回时显示 Owner changed：</b>船厂改了船东意见，这部分会被忽略，回复照常导入。</li>
 <li><b>图纸删错了：</b>删除在下次保存时生效。还没保存时，切换项目并选择放弃改动可以撤回 <span class="tag">看代码推断</span>；已经保存就只能从备份恢复。</li>

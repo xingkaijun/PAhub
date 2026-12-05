@@ -57,7 +57,7 @@ test('Builder export/offline save and authenticated three-way import through ops
     assert.doesNotMatch(exported,/phase4-secret|phase4-admin|internal-owner-server|X-PCF-Token|pahub-context|apiBase|clientId|\/api\//);
     const browser=offline(exported);let returnedHTML='';
     try {
-      assert.deepEqual(browser.errors,[]);assert.match(browser.w.document.querySelector('#builder-notice')!.textContent!,/save this HTML file and return/);
+      assert.deepEqual(browser.errors,[]);assert.match(browser.w.document.querySelector('#builder-notice')!.textContent!,/create and email the new HTML file/);
       for(const selector of ['.editor[data-side="owner"]','.page-field','.tag-toggle','.person-input','.pcf-date','#panel-lock','#add-btn']){
         const element:any=browser.w.document.querySelector(selector);assert.ok(element);assert.ok(element.disabled||element.getAttribute('contenteditable')==='false');
       }
@@ -100,7 +100,7 @@ test('Builder export/offline save and authenticated three-way import through ops
     assert.equal((await api('imports',{...body,batchId:randomUUID(),previewToken:repeated.previewToken,choices:{}})).status,409);
     const mismatched=structuredClone(returned);mismatched.documentId=randomUUID();assert.equal((await api('imports',{step:'preview',html:replaceData(returnedHTML,mismatched)})).status,409);
     mismatched.documentId=returned.documentId;mismatched.export.exportId=randomUUID();assert.equal((await api('imports',{step:'preview',html:replaceData(returnedHTML,mismatched)})).status,409);
-    const overwritten=await api('imports',{...body,batchId:randomUUID(),previewToken:repeated.previewToken,choices:{'r3:deleted':{choice:'server'}},overwrite:true});assert.equal(overwritten.status,200);assert.equal(overwritten.value.rev,live.rev);assert.deepEqual(overwritten.value.applied,[]);
+    const overwritten=await api('imports',{...body,batchId:randomUUID(),previewToken:repeated.previewToken,choices:{'r3:deleted':{choice:'server'}},overwrite:true});assert.equal(overwritten.status,409);assert.match(overwritten.value.error,/already imported/);
     const restored=await api('history/'+beforeApply+'/restore',{baseRev:live.rev});assert.equal(restored.status,200);assert.equal(restored.value.data.comments.find((x:any)=>x.id==='c1').rounds[0].reply.text,'');
     // Bodies and attachments must never enter SQLite, including the new exports table.
     for(const row of hub.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all())for(const value of hub.db.prepare('SELECT * FROM "'+row.name+'"').all())assert.doesNotMatch(JSON.stringify(value),/OWNER_SENTINEL|Builder first reply|Builder second reply|TAMPERED_OWNER/);
@@ -118,11 +118,11 @@ test('upgrade CLI: dry-run untouched; backup+atomic replacement; deep JSON equal
   const { mkdir }=await import('node:fs/promises');await mkdir(dir,{recursive:true});
   const template=await readFile(path.join(ROOT_DIR,'pcf/template/PG-PCF-hub.html'),'utf8'), data=parseHTML(template);
   data.hub={rev:9,entities:{example:{rev:8}},receipts:[{id:'keep-me',result:{rev:9}}],custom:'keep-hub'};data.custom={preserve:['all','data']};
-  const original=replaceData(template.replace('<meta name="pahub-template-version" content="6">','<meta name="pahub-template-version" content="5">'),data), file=path.join(dir,'drawing-y.html');await writeFile(file,original,'utf8');
+  const original=replaceData(template.replace('<meta name="pahub-template-version" content="7">','<meta name="pahub-template-version" content="5">'),data), file=path.join(dir,'drawing-y.html');await writeFile(file,original,'utf8');
   const run=(flags:string[])=>execFileSync(process.execPath,['hub-server/scripts/upgrade-pcf.mjs',...flags],{cwd:ROOT_DIR,env:{...process.env,PAHUB_DATA_DIR:temp},encoding:'utf8'});
   const report=JSON.parse(run(['--dry-run','--project','project-x','--drawing','drawing-y']));assert.equal(report.report[0].status,'would-upgrade');assert.equal(await readFile(file,'utf8'),original);assert.deepEqual(await readdir(dir),['drawing-y.html']);
   const upgraded=JSON.parse(run(['--project','project-x','--drawing','drawing-y']));assert.equal(upgraded.report[0].status,'upgraded');assert.equal(await readFile(upgraded.report[0].backup,'utf8'),original);
-  const final=await readFile(file,'utf8');data.hub.tombstones=[];assert.deepEqual(parseHTML(final),data);assert.match(final,/pahub-template-version" content="6/);assert.ok(!(await readdir(dir)).some(x=>x.endsWith('.tmp')));
+  const final=await readFile(file,'utf8');data.hub.tombstones=[];assert.deepEqual(parseHTML(final),data);assert.match(final,/pahub-template-version" content="7/);assert.ok(!(await readdir(dir)).some(x=>x.endsWith('.tmp')));
   const browser=offline(final);try{assert.deepEqual(browser.errors,[]);assert.equal(browser.w.document.querySelector('#save-btn')!.textContent,'Save');}finally{browser.dom.window.close();}
   assert.equal(JSON.parse(run([])).report[0].status,'current');
   console.log('Upgrade CLI: dry-run byte-identical/no backup; real backup byte-identical; JSON deep-equal (documentId/hub/receipts/custom); atomic temp cleared; jsdom page loaded; rerun=current');

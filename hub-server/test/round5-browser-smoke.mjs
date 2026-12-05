@@ -5,12 +5,13 @@
 //     (no local copy is opened);
 //  3. at 390px the inventory page and the hosted PCF page have no horizontal overflow (scrollWidth <= viewport),
 //     also with every PCF banner menu open, and the secondary inventory actions sit in a "More" menu;
-//  4. the Builder offline file at 390px: no overflow, the primary "Save copy to return" button is visible in the
-//     Builder notice and saves a copy; the owner/hosted page has no such button;
+//  4. the Builder offline file at 390px: no overflow, the "Create reply file" action is visible in the
+//     unsent notice and downloads a reply; the owner/hosted page has no such button;
 //  5. at 1440px the desktop toolbar is unchanged (all buttons inline, no "More").
 // Screenshots go to hub-server/test/artifacts/round5-*.png.
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -138,23 +139,33 @@ try {
   console.log(pcfLines.join('; '));
   await hosted.screenshot({ path: path.join(shots, 'round5-pcf-390.png') });
 
-  // 4. Builder offline file at 390px
-  const exported = hosted.waitForEvent('download'); await hosted.locator('#pahub-export').click();
-  const builderFile = path.join(temp, 'builder.html'); await (await exported).saveAs(builderFile);
-  // Without the File System Access API (Firefox, phones) Save copy downloads the HTML, as Save as does.
+  // 4. Builder offline file at 390px, with one writable reply from the authoritative PCF.
+  const pcf = origin + '/api/pcf/' + P + '/dwg-005/';
+  const live = await (await hosted.request.get(pcf + 'data')).json();
+  const extra = await hosted.request.post(pcf + 'ops', { headers: { Origin: origin }, data: {
+    clientId: 'round5-setup', baseRev: live.rev, batchId: randomUUID(), ops: [{ type: 'comment.add', id: 'round5-comment', roundIdNew: 'round5-round' }],
+  } });
+  assert.equal(extra.status(), 200);
+  const exportResponse = await hosted.request.post(pcf + 'exports', { headers: { Origin: origin }, data: {} });
+  assert.equal(exportResponse.status(), 200);
+  const { exportId } = await exportResponse.json();
+  const builderFile = path.join(temp, 'builder.html');
+  await writeFile(builderFile, await (await hosted.request.get(pcf + 'exports/' + exportId + '/download')).text());
+  // The primary action downloads even without the File System Access API.
   const builderPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, acceptDownloads: true });
   await builderPhone.addInitScript(() => { window.showOpenFilePicker = undefined; window.showSaveFilePicker = undefined; });
   const builder = await builderPhone.newPage(); watch(builder, 'builder390');
   await builder.goto(pathToFileURL(builderFile).href); await builder.locator('#builder-notice').waitFor(); await sleep(400);
   const builderLines = [await noOverflow(builder, 'Builder file 390')];
-  for (const menuName of ['save', 'json', 'excel']) {
+  for (const menuName of ['json', 'excel']) {
     await builder.locator(`.banner-menu[data-menu=${menuName}] .menu-trigger`).click(); await sleep(250);
     builderLines.push(await noOverflow(builder, `Builder file 390 (${menuName} menu open)`));
     await builder.mouse.click(5, 700); await sleep(200);
   }
-  const primary = builder.locator('#builder-notice #builder-save-copy');
+  await builder.locator('.editor[data-side=reply]').first().fill('Mobile Builder reply');
+  const primary = builder.locator('#builder-unsent #builder-save-copy');
   assert.equal(await primary.isVisible(), true);
-  assert.equal(await primary.innerText(), 'Save copy to return');
+  assert.equal(await primary.innerText(), 'Create reply file');
   const primaryBox = await primary.boundingBox();
   assert.ok(primaryBox.y < 300 && primaryBox.x >= 0 && primaryBox.x + primaryBox.width <= 390, 'primary button near the top, in view: ' + JSON.stringify(primaryBox));
   await builder.screenshot({ path: path.join(shots, 'round5-builder-primary-390.png') });
@@ -164,14 +175,23 @@ try {
   assert.match(copyHtml, /id="builder-notice"/); assert.ok(copyHtml.length > 100000);
   console.log(builderLines.join('; '));
   console.log('Builder primary button: visible at y=' + Math.round(primaryBox.y) + ', saved copy ' + copy.suggestedFilename() + ' (' + copyHtml.length + ' chars)');
-  // With the File System Access API (Edge / Chrome desktop) Save copy opens the save-file picker, as Save as does.
+  // The desktop also downloads by default; the explicit secondary menu leads to the picker flow.
   const builderDesktop = await desktop.newPage(); watch(builderDesktop, 'builder1440');
-  await builderDesktop.addInitScript(() => { window.__pickerCalls = []; window.showSaveFilePicker = async options => { window.__pickerCalls.push(options.suggestedName); throw new DOMException('cancelled', 'AbortError'); }; });
-  await builderDesktop.goto(pathToFileURL(builderFile).href); await builderDesktop.locator('#builder-save-copy').waitFor(); await sleep(300);
-  await builderDesktop.locator('#builder-save-copy').click(); await sleep(300);
-  const pickerCalls = await builderDesktop.evaluate(() => window.__pickerCalls);
-  assert.equal(pickerCalls.length, 1); assert.match(pickerCalls[0], /\.html$/);
-  console.log('Builder primary button (1440, File System Access API): save picker opened with ' + pickerCalls[0]);
+  await builderDesktop.addInitScript(() => {
+    window.__pickerCalls = [];
+    window.showOpenFilePicker = async () => [];
+    window.showSaveFilePicker = async options => { window.__pickerCalls.push(options.suggestedName); throw new DOMException('cancelled', 'AbortError'); };
+  });
+  await builderDesktop.goto(pathToFileURL(builderFile).href); await builderDesktop.locator('#builder-notice').waitFor();
+  const downloaded = builderDesktop.waitForEvent('download'); await builderDesktop.locator('#save-btn').click();
+  assert.match((await downloaded).suggestedFilename(), /_reply-01\.html$/);
+  assert.deepEqual(await builderDesktop.evaluate(() => window.__pickerCalls), []);
+  await builderDesktop.locator('#modal-footer [data-action=close-modal]').click();
+  await builderDesktop.locator('#save-menu-btn').click();
+  await builderDesktop.locator('#builder-save-in-place').click();
+  await builderDesktop.locator('#modal-footer [data-action=save-new]').click();
+  await builderDesktop.waitForFunction(() => window.__pickerCalls.length === 1);
+  assert.match((await builderDesktop.evaluate(() => window.__pickerCalls))[0], /\.html$/);
   await builderDesktop.screenshot({ path: path.join(shots, 'round5-builder-primary-1440.png') });
 
   assert.deepEqual(problems, []);

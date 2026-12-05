@@ -6,7 +6,7 @@ import { atomicWrite } from './atomic-write.ts';
 import { TemplateCache } from './template-cache.ts';
 import { cleanupLegacyImport, type PcfData } from './pcf-model.ts';
 
-export const TEMPLATE_VERSION = 6;
+export const TEMPLATE_VERSION = 7;
 const template = new TemplateCache(path.join(ROOT_DIR, 'pcf/template/PG-PCF-hub.html'), process.env.NODE_ENV === 'development');
 export const currentTemplate = () => template.read();
 export const templateVersion = (html: string) => Number(html.match(/name="pahub-template-version" content="(\d+)"/)?.[1] || 2);

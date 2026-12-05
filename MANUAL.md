@@ -122,13 +122,19 @@ ZIP 含每张有 PCF 图纸的船厂版 HTML 和带 BOM 的 manifest.csv；无 P
 
 ## 导出与导入船厂回复
 
-单张或 Send All 导出均生成船厂版：Owner 和非可写内容锁定，只能填写当前轮次未关闭意见的 Builder 回复。船厂保存 HTML 后回传，系统不负责邮件发送。导回预览会列出本轮仍无回复的意见（No reply yet）；应用后，有新回复的轮次会记录回复日期，已登记的日期不会被覆盖。
+单张或 Send All 导出均生成可断网使用的船厂版 HTML。Owner、图纸属性和轮次锁定，只能填写当前轮次未关闭的意见及解锁的未答复历史意见。
+
+1. **打开**：把邮件里的 HTML 附件保存到本机，用浏览器打开。不需要联网或连接文件。
+2. **写回复**：填入 Builder 回复，可添加图片。同一浏览器会在本机保存草稿；重新打开同一份附件可继续。若看到 “This browser cannot save drafts”，请经常生成回复文件。草稿不等于回件。
+3. **生成并发送**：点击 **Create reply file**，把下载文件夹（或浏览器提示选择的位置）里的 `_reply-01.html` 等新文件发回，**不要发回原邮件附件**。有未生成的修改时，顶部会显示橙色提醒。Chrome / Edge 的保存菜单还提供 **Save into this file (Chrome/Edge)**，供需要把回复写入文件时使用。系统不自动发邮件。
 
 PCF 页面还有两个整理工具：筛选栏的人员下拉（Owner 或 Builder 姓名）可只看某人的意见；Close shown 会关闭当前筛选结果里所有未关闭的意见（确认后执行，仅 manager 及以上）。
 
 在 PCF 的 Exchanges 中上传回传 HTML，先 Preview，检查自动合并、冲突和忽略项，再确认导入。Owner 不导入；只读内容被改会显示完整性警告，需要管理员确认才能忽略其改动。服务器在预览后改变会要求重新预览。不要打开不可信来信执行脚本，应直接上传解析。HMAC 是篡改检测，不是加密或身份签名。
 
-导回船厂回复（主表批量 Import Builder Replies 或 PCF 单个 Import Builder Reply）只会把 Waiting Reply 转回 Reviewing，其他状态不变；Export to Builder 不改状态。每个成功合并的回复文件在服务器日志里记一条 `BUILDER_REPLY`，Log 页切到 Server 可见，例如 “Builder replies imported: 2 replies (Round B) · status unchanged (Reviewing)”；同一批次重放或重复导回不会重复记录。Copy、CSV 包含这些行，Export PDF 在发文记录下方单列 “Builder Replies Imported”。
+批量预览会标明浏览器短标识和回复序号。同一浏览器对同一导出以最新版本为准；不同浏览器的回件分别参与三方合并。已导入的相同回复不会重复应用；旧版 HTML 仍可上传。看到 **No replies found — this may be the original attachment** 时，请向船厂索取生成的回件。预览同时列出仍无回复的意见；应用后登记尚未填写的轮次回复日期。
+
+同一个导出第一次应用回复时，若图纸是 Waiting Reply，才转为 Reviewing；同一导出的后续回复不再回写状态或推进轮次。每份实际合并了回复的文件在 Log 的 Server 视图记录一条 `BUILDER_REPLY`，重复导回或重试不重复记账。Copy、CSV 包含这些行，Export PDF 单列 “Builder Replies Imported”。
 
 ## 备份与恢复
 

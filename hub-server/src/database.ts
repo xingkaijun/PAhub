@@ -142,6 +142,14 @@ export function initializeSchema(db: DatabaseSync): void {
   migrate(db);
   initializeIdentitySchema(db);
   db.exec('CREATE TABLE IF NOT EXISTS project_passwords (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,version TEXT NOT NULL)');
+  // The reply ledger is independent of the PCF HTML-to-JSON storage migration.
+  db.exec(`CREATE TABLE IF NOT EXISTS pcf_builder_reply_versions (
+    export_id TEXT NOT NULL REFERENCES pcf_exports(export_id) ON DELETE CASCADE,
+    receipt_id TEXT NOT NULL, content_hash TEXT NOT NULL, reply_client_id TEXT, reply_seq INTEGER,
+    PRIMARY KEY (export_id, receipt_id)
+  );
+  CREATE INDEX IF NOT EXISTS pcf_builder_reply_hash ON pcf_builder_reply_versions(export_id, content_hash);
+  CREATE INDEX IF NOT EXISTS pcf_builder_reply_seq ON pcf_builder_reply_versions(export_id, reply_client_id, reply_seq);`);
   // Retire legacy read views for either storage version (1=HTML, 2=JSON).
   // Do not advance user_version here; the PCF converter owns version 2.
   for (const view of ['api_settings', 'api_projects', 'api_project_details', 'api_review_trackers']) db.exec('DROP VIEW IF EXISTS ' + view);

@@ -132,20 +132,20 @@ test('phase 8: PAPC single-project save notification reports affected drawings',
 test('phase 8: v5 template upgrade dry-run leaves source untouched', async () => {
   const temp = await mkdtemp(path.join(tmpdir(), 'pahub-phase8-upgrade-'));
   try {
-    const file = path.join(temp, 'legacy.html'); const source = currentTemplate().replace('content="6"', 'content="5"');
+    const file = path.join(temp, 'legacy.html'); const source = currentTemplate().replace('content="7"', 'content="5"');
     await writeFile(file, source); const dry = upgradeFile(file, true);
-    assert.equal(dry.from, 5); assert.equal(dry.to, 6); assert.equal(dry.status, 'would-upgrade'); assert.equal(await readFile(file, 'utf8'), source);
+    assert.equal(dry.from, 5); assert.equal(dry.to, 7); assert.equal(dry.status, 'would-upgrade'); assert.equal(await readFile(file, 'utf8'), source);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
 
-test('phase 8: v5 template upgrade creates backup and atomically writes v6', async () => {
+test('phase 8: v5 template upgrade creates backup and atomically writes the current template', async () => {
   const temp = await mkdtemp(path.join(tmpdir(), 'pahub-phase8-upgrade-'));
   try {
-    const file = path.join(temp, 'legacy.html'); const source = currentTemplate().replace('content="6"', 'content="5"');
+    const file = path.join(temp, 'legacy.html'); const source = currentTemplate().replace('content="7"', 'content="5"');
     await writeFile(file, source); const result = upgradeFile(file);
-    assert.equal(result.status, 'upgraded'); assert.equal(result.from, 5); assert.equal(result.to, 6);
+    assert.equal(result.status, 'upgraded'); assert.equal(result.from, 5); assert.equal(result.to, 7);
     assert.equal((await readFile(result.backup!, 'utf8')), source);
-    assert.match(await readFile(file, 'utf8'), /name="pahub-template-version" content="6"/);
+    assert.match(await readFile(file, 'utf8'), /name="pahub-template-version" content="7"/);
     const upgradedData = parseHTML(await readFile(file, 'utf8')); delete upgradedData.hub;
     assert.deepEqual(upgradedData, parseHTML(source));
   } finally { await rm(temp, { recursive: true, force: true }); }

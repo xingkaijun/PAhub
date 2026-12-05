@@ -17,6 +17,16 @@ function canonical(v: any): string {
 const equal = (a: any, b: any) => canonical(a) === canonical(b);
 const hash = (v: any) => createHash('sha256').update(canonical(v)).digest('hex');
 const bodyPart = (v: any) => ({ text: v.text, html: v.html, fill: v.fill || '' });
+const replyVersion = (exp: any) => {
+  const replyClientId = typeof exp?.replyClientId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(exp.replyClientId) ? exp.replyClientId.toLowerCase() : null;
+  const replySeq = Number.isSafeInteger(exp?.replySeq) && exp.replySeq > 0 ? exp.replySeq as number : null;
+  const generated = typeof exp?.replyGeneratedAt === 'string' ? Date.parse(exp.replyGeneratedAt) : NaN;
+  return { replyClientId, replySeq, replyGeneratedAt: Number.isFinite(generated) ? generated : null };
+};
+type ReplyVersion = ReturnType<typeof replyVersion> & { contentHash: string; changed: boolean };
+function rejectBuilderRepeat(category: 'duplicate' | 'superseded'): never {
+  throw Object.assign(Error(category === 'superseded' ? 'A newer reply from this browser was already imported' : 'This Builder reply was already imported'), { status: 409, replyCategory: category });
+}
 const uuid = (v: any) => { if (typeof v !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) fail('Expected UUID'); return v as string; };
 export function externalData(source: PcfData): PcfData {
   // Explicit allowlist: no hub clocks, receipts, clients, IPs, paths or internal audit history.
@@ -54,7 +64,11 @@ function unansweredPastRounds(data: PcfData, round: number): string[] {
 function readonlyPart(data: PcfData, round: number) {
   const copy = structuredClone(data); delete copy.updatedAt;
   const writable = new Set<string>(Array.isArray(copy.export?.writableRounds) ? copy.export.writableRounds : []);
-  if (copy.export) delete copy.export.ownerHmac;
+  if (copy.export) {
+    delete copy.export.ownerHmac;
+    // Builder-generated envelope fields are not Owner business data.
+    for (const field of ['replyClientId', 'replySeq', 'replyGeneratedAt']) delete copy.export[field];
+  }
   for (const c of copy.comments || []) {
     delete c.updatedAt;
     for (const r of c.rounds || []) {
@@ -72,7 +86,7 @@ function ignoredDiff(base: any, returned: any, prefix = ''): string[] {
 export type UnansweredItem = { commentId: string; roundId: string; commentNumber: number; round: number };
 export type MergeItem = { id: string; commentId: string; roundId: string; commentNumber: number; field: 'body'|'images'|'deleted'; base: any; builder: any; server: any; reason: string };
 // What a Builder reply apply wrote, for callers that log or react to it (status, audit).
-export type BuilderApplyInfo = { exportId: string; batchId: string; ops: any[] };
+export type BuilderApplyInfo = { exportId: string; batchId: string; receiptId: string; firstImport: boolean; ops: any[] };
 
 export class PcfExchange {
   private secret: string;
@@ -232,6 +246,13 @@ export class PcfExchange {
     fail('Expected returned HTML or complete JSON');
   }
   private returnedHash(body: any) { return hash(body.html ?? body.json); }
+  builderRepeat(exportId: string, version: Pick<ReplyVersion, 'contentHash'|'replyClientId'|'replySeq'>) {
+    const db = this.storage.db;
+    if (db.prepare('SELECT 1 FROM pcf_builder_reply_versions WHERE export_id=? AND content_hash=?').get(exportId, version.contentHash)) return 'duplicate';
+    if (!version.replyClientId || !version.replySeq) return null;
+    const latest = db.prepare('SELECT MAX(reply_seq) AS seq FROM pcf_builder_reply_versions WHERE export_id=? AND reply_client_id=?').get(exportId, version.replyClientId)?.seq;
+    return typeof latest === 'number' ? latest > version.replySeq ? 'superseded' : latest === version.replySeq ? 'duplicate' : null : null;
+  }
   preview(p: string, d: string, body: any): any {
     const returned = this.returned(body);
     if (returned.export?.mode === 'complete') return this.previewComplete(p, d, returned, this.returnedHash(body));
@@ -258,12 +279,18 @@ export class PcfExchange {
     // stored document use the reference form, so an inline image equals the stored reference of the same bytes.
     const baseRefs = comparableImages(base), returnedRefs = comparableImages(returned);
     const writable = new Set<string>(Array.isArray(base.export?.writableRounds) ? base.export.writableRounds : []);
-    const unanswered: UnansweredItem[] = [];
+    const unanswered: UnansweredItem[] = [], replies: Array<[string, string, ReturnType<typeof cleanContent>]> = [];
+    const returnedComments = new Map(returnedRefs.comments.map((c: any) => [c.id, new Map(c.rounds.map((r: any) => [r.id, r]))])) as Map<string, Map<string, any>>;
+    let changed = false;
     for (const bc of baseRefs.comments) for (const br of bc.rounds) {
       if (bc.status !== 'open' || (br.number !== round && !writable.has(br.id))) continue;
-      const rr = returnedRefs.comments.find((c: any) => c.id === bc.id)?.rounds.find((r: any) => r.id === br.id);
+      const rr = returnedComments.get(bc.id)?.get(br.id);
+      // Missing rows carry no edit: identify them by their baseline reply.
+      const builder = cleanContent(rr ? rr.reply : br.reply);
+      replies.push([bc.id, br.id, builder]);
       if (!rr) continue;
-      const builder = cleanContent(rr.reply), sc = live.data.comments.find((c: any) => c.id === bc.id), sr = sc?.rounds.find((r: any) => r.id === br.id);
+      if (!equal(br.reply, builder)) changed = true;
+      const sc = live.data.comments.find((c: any) => c.id === bc.id), sr = sc?.rounds.find((r: any) => r.id === br.id);
       // Open record the Builder was asked to answer, still without any reply on either side.
       if (sc && sr && sc.status === 'open' && !replied(rr) && !replied(sr)) unanswered.push({ commentId: bc.id, roundId: br.id, commentNumber: sc.number, round: br.number });
       if (!sr) {
@@ -277,9 +304,14 @@ export class PcfExchange {
         (equal(b, server) && sc.status === 'open' ? automatic : conflicts).push(item);
       }
     }
+    const byId = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+    replies.sort((a, b) => byId(a[0], b[0]) || byId(a[1], b[1]));
+    const version: ReplyVersion = { ...replyVersion(returned.export), changed, contentHash: hash(replies.map(([c, r, reply]) =>
+      [c, r, { ...reply, images: reply.images.map(({ id: _id, ...image }: { id: string; [key: string]: unknown }) => image) }])) };
+    const repeatCategory = this.builderRepeat(record.export_id, version);
     const payload = { p, d, exportId: record.export_id, rev: live.rev, hash: hash(body.html), expires: Date.now() + 30 * 60000 };
     const token = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    return { exportId: record.export_id, baseRev: record.base_rev, serverRev: live.rev, round, ownerTampered, repeated: record.status === 'imported', automatic, conflicts, ignored, unanswered, previewToken: token + '.' + this.mac(payload) };
+    return { exportId: record.export_id, baseRev: record.base_rev, serverRev: live.rev, round, ownerTampered, repeated: !!repeatCategory, repeatCategory, version, previouslyImported: record.status === 'imported', automatic, conflicts, ignored, unanswered, previewToken: token + '.' + this.mac(payload) };
   }
   private completeBaseline(p: string, d: string, returned: PcfData, live: { data: PcfData; rev: number }) {
     if (returned.documentId !== live.data.documentId) fail('documentId does not match this drawing', 409);
@@ -386,15 +418,21 @@ export class PcfExchange {
     this.storage.images.externalize(p, structuredClone(returned));
     return this.applyComplete(p, d, body, returned, requestedBy, { id: batchId, hash: requestHash });
   }
-  apply(p: string, d: string, body: any, requestedBy: Actor, afterApply?: (applied: BuilderApplyInfo) => void) {
+  private builderReceipt(p: string, d: string, receiptId: string) {
+    return path.join(this.storage.dataDir, 'pcf', p, d, 'imports', uuid(receiptId) + '.json');
+  }
+  hasBuilderReceipt(p: string, d: string, receiptId: string) { return existsSync(this.builderReceipt(p, d, receiptId)); }
+  apply(p: string, d: string, body: any, requestedBy: Actor, afterApply?: (applied: BuilderApplyInfo) => void, bulkReceiptId?: string) {
     const returned = this.returned(body);
     if (returned.export?.mode === 'complete') return this.applyCompleteReceipt(p, d, body, returned, requestedBy);
-    const batchId = uuid(body.batchId), file = path.join(this.storage.dataDir, 'pcf', p, d, 'imports', batchId + '.json');
-    // Do not persist the administrative password in the intent/receipt file.
-    const { adminPassword: _password, ...safeBody } = body;
-    const requestHash = hash({ body: safeBody, requestedBy: requestedBy.clientId });
+    const batchId = uuid(body.batchId), receiptId = bulkReceiptId ? uuid(bulkReceiptId) : batchId;
+    const file = this.builderReceipt(p, d, receiptId);
+    // The bulk route refreshes its preview token on retries; the stable file and batch identify the request.
+    const { adminPassword: _password, previewToken, ...safeBody } = body;
+    const requestHash = hash({ body: bulkReceiptId ? safeBody : { ...safeBody, previewToken }, requestedBy: requestedBy.clientId });
     let prepared: any;
-    if (existsSync(file)) {
+    const recovering = existsSync(file);
+    if (recovering) {
       prepared = JSON.parse(readFileSync(file, 'utf8'));
       if (prepared.hash !== requestHash) fail('batchId reused with a different import', 409);
       if (prepared.result) return { replayed: true, result: prepared.result, actor: prepared.actor };
@@ -404,7 +442,7 @@ export class PcfExchange {
         const [value, signature] = String(body.previewToken || '').split('.'), payload = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
         if (!this.matches(signature, this.mac(payload)) || payload.p !== p || payload.d !== d || payload.exportId !== preview.exportId || payload.hash !== hash(body.html) || payload.rev !== preview.serverRev || payload.expires <= Date.now()) fail('Preview expired or server changed; preview again', 409);
       } catch (e: any) { if (e.status) throw e; fail('Invalid preview token', 409); }
-      if (preview.repeated && body.overwrite !== true) fail('This export was already imported; explicitly allow another merge', 409);
+      if (preview.repeatCategory) rejectBuilderRepeat(preview.repeatCategory);
       // Store the returned file's images (content addressed) so accepted references resolve.
       this.storage.images.externalize(p, structuredClone(returned));
       if (preview.ownerTampered) {
@@ -452,18 +490,39 @@ export class PcfExchange {
       const actor = { clientId: requestedBy.clientId, clientName: 'Builder import (' + preview.exportId + ')', ip: requestedBy.ip };
       const check = applyOps(structuredClone(live.data), ops, actor, live.rev + 1);
       if (check.conflicts.length) fail('Import cannot be applied atomically; preview again or restore/reopen the record first', 409);
-      prepared = { hash: requestHash, exportId: preview.exportId, actor, body: { baseRev: live.rev, batchId, ops } };
+      prepared = { hash: requestHash, exportId: preview.exportId, version: preview.version, actor, batchId, body: { baseRev: live.rev, batchId: receiptId, ops } };
       atomicWrite(file, JSON.stringify(prepared));
+    }
+    const record = this.record(p, d, prepared.exportId);
+    if (record.status === 'void') fail('This export has been voided', 409);
+    if (recovering && prepared.version) {
+      const category = this.builderRepeat(prepared.exportId, prepared.version);
+      // An intent may exist even if the PCF write failed. Don't apply a now-stale
+      // version on retry. If it already committed, only replay its actual receipt.
+      if (category && !this.storage.hasOpsReceipt(p, d, receiptId)) rejectBuilderRepeat(category);
     }
     const outcome = this.storage.opsBatch(p, d, prepared.body, prepared.actor);
     if (outcome.result.conflicts.length) fail('Server changed while recovering import; manual recovery required', 409);
     if (outcome.result.applied.length && afterApply) {
-      // Also reached when a prepared intent is recovered (opsBatch replays its receipt): callbacks must be idempotent.
-      afterApply({ exportId: prepared.exportId, batchId: prepared.body.batchId, ops: prepared.body.ops });
+      // Recovery also runs this callback after an ops receipt replay. The audit
+      // and first-import guard keep it safe until the exchange receipt is saved.
+      afterApply({ exportId: prepared.exportId, batchId: prepared.batchId ?? prepared.body.batchId,
+        receiptId, firstImport: record.status !== 'imported', ops: prepared.body.ops });
       const latest = this.storage.load(p, d);
       outcome.result = { ...outcome.result, rev: latest.rev, data: this.storage.publicData(latest.data) };
     }
-    this.storage.db.prepare("UPDATE pcf_exports SET status='imported' WHERE export_id=? AND status!='void'").run(prepared.exportId);
+    const db = this.storage.db;
+    db.exec('SAVEPOINT builder_reply_version');
+    try {
+      const version = prepared.version as ReplyVersion | undefined;
+      if (version?.changed) db.prepare('INSERT OR IGNORE INTO pcf_builder_reply_versions VALUES(?,?,?,?,?)')
+        .run(prepared.exportId, receiptId, version.contentHash, version.replyClientId, version.replySeq);
+      if (outcome.result.applied.length || !version) db.prepare("UPDATE pcf_exports SET status='imported' WHERE export_id=? AND status!='void'").run(prepared.exportId);
+      db.exec('RELEASE builder_reply_version');
+    } catch (error) {
+      db.exec('ROLLBACK TO builder_reply_version; RELEASE builder_reply_version');
+      throw error;
+    }
     prepared.result = outcome.result; atomicWrite(file, JSON.stringify(prepared));
     return { ...outcome, actor: prepared.actor };
   }

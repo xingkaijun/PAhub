@@ -1,5 +1,5 @@
 import { writeAudit } from './audit.ts';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -13,8 +13,18 @@ import { roundToLetters } from '../../lib/rounds.ts';
 const MAX_FILES = Number(process.env.MAX_BUILDER_REPLY_FILES || 50);
 const MAX_BYTES = Number(process.env.MAX_BUILDER_REPLY_BYTES || 50 * 1024 * 1024);
 const MAX_UNPACKED = Number(process.env.MAX_BUILDER_REPLY_UNPACKED_BYTES || 200 * 1024 * 1024);
-const validUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-type Input = { name: string; bytes: Buffer };
+const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+type Input = { name: string; bytes: Buffer; lastModified: number };
+const replyReason = {
+  duplicate: 'This reply content or version was already imported.',
+  superseded: 'A newer reply from the same browser supersedes this file.',
+};
+// A request may contain multiple returns for one drawing. Keep its batch ID in
+// the audit but scope the internal ops/intent receipt to each selected file.
+function bulkReceipt(batchId: string, fileId: string) {
+  const id = createHash('sha256').update(`builder-bulk:${batchId}:${fileId}`).digest('hex');
+  return `${id.slice(0,8)}-${id.slice(8,12)}-8${id.slice(13,16)}-8${id.slice(17,20)}-${id.slice(20,32)}`;
+}
 
 export function updateBuilderReplyPapcStatus(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, exportId: string) {
   const row: any = storage.db.prepare('SELECT status FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(projectId, drawingId);
@@ -26,18 +36,23 @@ export function updateBuilderReplyPapcStatus(storage: PcfStorage, realtime: PcfR
 
 // One BUILDER_REPLY audit row per applied Builder reply import, so the Daily Log (Server) shows imports that
 // change no comment counts and no status. Status rule is unchanged: only Waiting Reply -> Reviewing.
-// Idempotent per drawing + batchId + exportId: a replayed or recovered apply never writes a second row.
+// Idempotent per drawing + export + internal file receipt; retain the external batch ID for audit correlation.
+function builderAudit(storage: PcfStorage, projectId: string, drawingId: string, info: BuilderApplyInfo) {
+  return storage.db.prepare(`SELECT json_extract(detail,'$.status') AS status FROM audit_log
+    WHERE project_id=? AND row_id=? AND action='BUILDER_REPLY' AND json_extract(detail,'$.exportId')=?
+      AND COALESCE(json_extract(detail,'$.receiptId'),json_extract(detail,'$.batchId'))=?`)
+    .get(projectId, drawingId, info.exportId, info.receiptId);
+}
 export function recordBuilderReplyImport(storage: PcfStorage, projectId: string, drawingId: string, info: BuilderApplyInfo, statusBefore: string, via: 'bulk' | 'pcf') {
   const db = storage.db;
-  const exists = db.prepare("SELECT 1 FROM audit_log WHERE project_id=? AND row_id=? AND action='BUILDER_REPLY' AND json_extract(detail,'$.batchId')=? AND json_extract(detail,'$.exportId')=?").get(projectId, drawingId, info.batchId, info.exportId);
-  if (exists) return false;
+  if (builderAudit(storage, projectId, drawingId, info)) return false;
   const row: any = db.prepare('SELECT custom_id,drawing_no,status FROM drawings WHERE project_id=? AND id=?').get(projectId, drawingId) || {};
   const exported: any = db.prepare('SELECT round FROM pcf_exports WHERE project_id=? AND export_id=?').get(projectId, info.exportId);
   const replies = new Set((info.ops || []).filter((op: any) => op?.type === 'content.set' && op.side === 'reply').map((op: any) => op.roundId)).size;
   const statusAfter = String(row.status || statusBefore || '');
   const status = statusBefore !== statusAfter ? `${statusBefore} -> ${statusAfter}` : `unchanged (${statusAfter})`;
   const detail = {
-    customId: row.custom_id || '', drawingNo: row.drawing_no || '', exportId: info.exportId, batchId: info.batchId,
+    customId: row.custom_id || '', drawingNo: row.drawing_no || '', exportId: info.exportId, batchId: info.batchId, receiptId: info.receiptId,
     round: exported ? roundToLetters(Number(exported.round)) : '', replies, status, statusFrom: statusBefore, statusTo: statusAfter,
     via, source: via === 'bulk' ? 'Builder reply import (bulk)' : 'Builder reply import (PCF)',
   };
@@ -49,13 +64,15 @@ export function recordBuilderReplyImport(storage: PcfStorage, projectId: string,
 // with nothing interleaved. They are not wrapped in one SQL savepoint because a round change also rewrites the
 // PCF JSON file, which a rollback could not undo.
 export function completeBuilderReplyImport(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, info: BuilderApplyInfo, via: 'bulk' | 'pcf') {
+  const prior = builderAudit(storage, projectId, drawingId, info);
+  if (prior) return String(prior.status).endsWith('-> Reviewing') ? 'Reviewing' : `status ${prior.status}`;
   const before: any = storage.db.prepare('SELECT status FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(projectId, drawingId);
-  const state = updateBuilderReplyPapcStatus(storage, realtime, projectId, drawingId, info.exportId);
+  const state = info.firstImport ? updateBuilderReplyPapcStatus(storage, realtime, projectId, drawingId, info.exportId) : `status unchanged (${before?.status || ''})`;
   recordBuilderReplyImport(storage, projectId, drawingId, info, String(before?.status || ''), via);
   return state;
 }
 
-function zipEntries(bytes: Buffer): Array<{ name: string; bytes?: Buffer; error?: string }> {
+function zipEntries(bytes: Buffer): Array<{ name: string; bytes?: Buffer; error?: string; lastModified?: number }> {
   let eocd = -1;
   for (let i = Math.max(0, bytes.length - 65557); i <= bytes.length - 22; i++) if (bytes.readUInt32LE(i) === 0x06054b50) eocd = i;
   if (eocd < 0) throw Error('Invalid ZIP: end record missing');
@@ -65,6 +82,8 @@ function zipEntries(bytes: Buffer): Array<{ name: string; bytes?: Buffer; error?
   for (let i = 0; i < count; i++) {
     if (bytes.readUInt32LE(cursor) !== 0x02014b50) throw Error('Invalid ZIP entry');
     const flags = bytes.readUInt16LE(cursor + 8), method = bytes.readUInt16LE(cursor + 10), crc = bytes.readUInt32LE(cursor + 16), compressed = bytes.readUInt32LE(cursor + 20), size = bytes.readUInt32LE(cursor + 24), n = bytes.readUInt16LE(cursor + 28), x = bytes.readUInt16LE(cursor + 30), c = bytes.readUInt16LE(cursor + 32), external = bytes.readUInt32LE(cursor + 38), local = bytes.readUInt32LE(cursor + 42);
+    const time = bytes.readUInt16LE(cursor + 12), date = bytes.readUInt16LE(cursor + 14);
+    const lastModified = date ? Date.UTC(1980 + (date >> 9), ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2) : undefined;
     const name = bytes.subarray(cursor + 46, cursor + 46 + n).toString(flags & 0x800 ? 'utf8' : 'latin1'); cursor += 46 + n + x + c;
     if (name.startsWith('/') || /^[a-z]:/i.test(name) || name.split(/[\\/]/).includes('..') || name.includes('\\')) { result.push({ name, error: 'Unsafe ZIP path rejected' }); continue; }
     if (name.startsWith('__MACOSX/') || name.includes('/__MACOSX/')) continue;
@@ -79,7 +98,7 @@ function zipEntries(bytes: Buffer): Array<{ name: string; bytes?: Buffer; error?
       if (start + compressed > bytes.length) throw Error('Truncated ZIP entry');
       const file = method === 0 ? Buffer.from(packed) : method === 8 ? inflateRawSync(packed, { maxOutputLength: MAX_UNPACKED }) : undefined;
       if (!file || file.length !== size || crc32(file) !== crc) throw Error('ZIP entry data or CRC is invalid');
-      result.push({ name, bytes: file });
+      result.push({ name, bytes: file, lastModified });
     } catch (e: any) { result.push({ name, error: e.message || 'ZIP entry could not be unpacked' }); }
   }
   return result;
@@ -94,15 +113,19 @@ export class PcfBuilderReplies {
   }
   async preview(projectId: string, form: FormData, authorize = () => {}) {
     const files: Input[] = [], failures: any[] = [], evidence: Input[] = []; let uploadBytes = 0;
+    const timestamps = form.getAll('lastModified'); let uploadIndex = 0;
     for (const item of form.getAll('files')) {
+      const rawTime = timestamps[uploadIndex++];
       if (!(item instanceof File)) continue;
+      const time = typeof rawTime === 'string' && /^\d+$/.test(rawTime) ? Number(rawTime) : 0;
+      const lastModified = Number.isSafeInteger(time) ? time : 0;
       const bytes = Buffer.from(await item.arrayBuffer()); uploadBytes += bytes.length;
       if (uploadBytes > MAX_BYTES) throw Object.assign(Error('Upload exceeds configured 50 MB limit'), { status: 413 });
-      evidence.push({ name: item.name, bytes });
+      evidence.push({ name: item.name, bytes, lastModified });
       if (item.name.toLowerCase().endsWith('.zip')) {
-        try { for (const entry of zipEntries(bytes)) entry.error ? failures.push({ fileName: entry.name, category: 'unmatched', reason: entry.error }) : entry.bytes && files.push({ name: entry.name, bytes: entry.bytes }); }
+        try { for (const entry of zipEntries(bytes)) entry.error ? failures.push({ fileName: entry.name, category: 'unmatched', reason: entry.error }) : entry.bytes && files.push({ name: entry.name, bytes: entry.bytes, lastModified: entry.lastModified ?? lastModified }); }
         catch (e: any) { failures.push({ fileName: item.name, category: 'unmatched', reason: e.message }); }
-      } else if (item.name.toLowerCase().endsWith('.html')) files.push({ name: item.name, bytes });
+      } else if (item.name.toLowerCase().endsWith('.html')) files.push({ name: item.name, bytes, lastModified });
     }
     authorize();
     if (files.length + failures.length > MAX_FILES) throw Object.assign(Error('Upload exceeds configured 50 file limit'), { status: 413 });
@@ -113,6 +136,7 @@ export class PcfBuilderReplies {
       writeFileSync(path.join(evidenceDir, randomUUID() + extension), source.bytes, { flag: 'wx' });
     }
     const rows = [...failures];
+    const versions = new Map<string, any[]>();
     for (const file of files) {
       const id = randomUUID(), html = file.bytes.toString('utf8'), target = path.join(root, id + '.html');
       writeFileSync(target, file.bytes, { flag: 'wx' });
@@ -120,15 +144,30 @@ export class PcfBuilderReplies {
         const data = parseHTML(html), exp = data.export;
         if (!exp?.documentId || !exp?.exportId) throw Error('Missing documentId/exportId metadata');
         const rec: any = this.storage.db.prepare('SELECT e.*,d.drawing_no,d.title,d.status AS papc_status FROM pcf_exports e JOIN drawings d ON d.project_id=e.project_id AND d.id=e.drawing_id WHERE e.project_id=? AND e.export_id=?').get(projectId, exp.exportId);
+        if (exp.mode !== 'builder') throw Error('Not a Builder reply file');
         if (!rec || rec.document_id !== exp.documentId || rec.document_id !== data.documentId) throw Error('No matching documentId/exportId in this project');
         const preview = this.exchange.preview(projectId, rec.drawing_id, { html });
         // Summary properties come from the authoritative document, not returned Owner metadata.
         const tags = [...new Set<string>(this.storage.load(projectId, rec.drawing_id).data.comments.flatMap((c: any) => c.tags || []))];
         const changed = [...preview.automatic, ...preview.conflicts];
         const replies = new Set(changed.map((item: any) => `${item.commentId}:${item.roundId}`)).size;
-        const category = preview.repeated ? 'duplicate' : preview.conflicts.length ? 'conflict' : preview.ownerTampered && replies ? 'owner-tampered' : replies ? 'clean' : 'unchanged';
-        rows.push({ id, fileName: file.name, drawingId: rec.drawing_id, drawingNo: rec.drawing_no, title: rec.title, tags, exportId: preview.exportId, round: roundToLetters(preview.round), newReplies: replies, automatic: preview.automatic.length, conflicts: preview.conflicts.length, noReply: preview.unanswered.map((x: any) => x.commentNumber).sort((a: number, b: number) => a - b), papcStatus: rec.papc_status, statusNote: rec.papc_status === 'Waiting Reply' ? 'will change to Reviewing' : `status unchanged (${rec.papc_status})`, category, previewToken: preview.previewToken, ownerTampered: preview.ownerTampered, reason: '', htmlPath: path.basename(target) });
+        const category = preview.repeatCategory || (preview.conflicts.length ? 'conflict' : preview.ownerTampered && replies ? 'owner-tampered' : replies ? 'clean' : 'unchanged');
+        const { replyClientId, replySeq, replyGeneratedAt, contentHash, changed: hasChanges } = preview.version;
+        const row = { id, fileName: file.name, drawingId: rec.drawing_id, drawingNo: rec.drawing_no, title: rec.title, tags, exportId: preview.exportId, round: roundToLetters(preview.round), newReplies: replies, automatic: preview.automatic.length, conflicts: preview.conflicts.length, noReply: preview.unanswered.map((x: any) => x.commentNumber).sort((a: number, b: number) => a - b), papcStatus: rec.papc_status, statusNote: replies && !preview.repeated && !preview.previouslyImported && rec.papc_status === 'Waiting Reply' ? 'will change to Reviewing' : `status unchanged (${rec.papc_status})`, category, previewToken: preview.previewToken, ownerTampered: preview.ownerTampered, reason: replyReason[preview.repeatCategory as keyof typeof replyReason] || '', htmlPath: path.basename(target), replyClientId, replySeq, contentHash, original: !hasChanges, time: replyGeneratedAt ?? file.lastModified, lastModified: file.lastModified };
+        rows.push(row);
+        if (replyClientId && replySeq) {
+          const key = preview.exportId + '|' + replyClientId;
+          versions.set(key, [...(versions.get(key) || []), row]);
+        }
       } catch (e: any) { rows.push({ id, fileName: file.name, category: 'unmatched', reason: e.message || 'Invalid PCF reply', htmlPath: path.basename(target) }); }
+    }
+    const newest = (a: any, b: any) => b.time - a.time || b.lastModified - a.lastModified;
+    for (const group of versions.values()) {
+      group.sort((a, b) => b.replySeq - a.replySeq || newest(a, b));
+      for (const row of group.slice(1)) {
+        if (row.category === 'duplicate') continue;
+        Object.assign(row, { category: 'superseded', reason: `Newer file in this upload: ${group[0].fileName}`, statusNote: `status unchanged (${row.papcStatus})` });
+      }
     }
     writeFileSync(path.join(root, 'manifest.json'), JSON.stringify({ projectId, setId, rows }, null, 2));
     return { importSetId: setId, files: rows };
@@ -145,37 +184,51 @@ export class PcfBuilderReplies {
     if (!existsSync(root)) return [];
     return readdirSync(root, { withFileTypes: true }).filter(x => x.isDirectory()).flatMap(x => { try { const m = JSON.parse(readFileSync(path.join(root, x.name, 'manifest.json'), 'utf8')); return m.rows.filter((r: any) => {
       if (!['conflict','skipped','owner-tampered'].includes(r.category)) return false;
-      if (r.exportId && this.storage.db.prepare("SELECT status FROM pcf_exports WHERE export_id=? AND project_id=?").get(r.exportId, projectId)?.status === 'imported') return false;
+      if (r.exportId && r.contentHash && this.exchange.builderRepeat(r.exportId, r)) return false;
+      if (r.exportId && !r.contentHash) {
+        // Manifests from before reply versioning have no content hash to query.
+        const html = this.getFile(projectId, x.name, r.id).html;
+        if (this.exchange.preview(projectId, r.drawingId, { html }).repeated) return false;
+      }
       return true;
     }).map((r: any) => ({ ...r, importSetId: x.name })); } catch { return []; } });
   }
   async apply(projectId: string, setId: string, ids: string[], batchId: string, authorize = () => {}) {
     const file = path.join(this.dir(projectId, setId), 'manifest.json'), manifest = JSON.parse(readFileSync(file, 'utf8'));
-    if (manifest.projectId !== projectId || !Array.isArray(ids) || ids.length > MAX_FILES) throw Error('Invalid import set or file list');
+    if (manifest.projectId !== projectId || !validUuid(batchId) || !Array.isArray(ids) || ids.length > MAX_FILES) throw Error('Invalid import set, batch ID or file list');
     const results = [];
     for (const id of ids) {
       const row = manifest.rows.find((r: any) => r.id === id);
+      if (row?.category === 'applied') { results.push({ id, category: 'applied', applied: row.applied, status: row.result }); continue; }
       if (!row || !['clean','owner-tampered'].includes(row.category)) { results.push({ id, category: row?.category || 'unmatched', reason: row?.reason || 'File is not clean and cannot be applied automatically' }); continue; }
       if (row.htmlPath !== row.id + '.html') { results.push({ id, category: 'failed', reason: 'Invalid stored reply path' }); continue; }
-      const html = readFileSync(path.join(this.dir(projectId, setId), row.id + '.html'), 'utf8');
+      const html = readFileSync(path.join(this.dir(projectId, setId), row.id + '.html'), 'utf8'), receiptId = bulkReceipt(batchId, row.id);
       try {
         await this.storage.serial(projectId, row.drawingId, () => {
           authorize();
-          const fresh = this.exchange.preview(projectId, row.drawingId, { html });
-          if (fresh.repeated) throw Error('duplicate');
-          if (fresh.conflicts.length) { row.category = 'conflict'; row.conflicts = fresh.conflicts.length; row.previewToken = fresh.previewToken; results.push({ id, category: 'conflict', conflicts: fresh.conflicts.length }); return; }
-          let state = `status unchanged (${row.papcStatus})`;
-          const outcome = this.exchange.apply(projectId, row.drawingId, { step: 'apply', html, previewToken: fresh.previewToken, batchId, ignoreOwner: true, adminPassword: this.adminPassword }, { clientId: 'builder-import', clientName: `Builder import (${fresh.exportId})`, ip: '127.0.0.1' }, applied => {
-            state = completeBuilderReplyImport(this.storage, this.realtime, projectId, row.drawingId, applied, 'bulk');
+          const recover = this.exchange.hasBuilderReceipt(projectId, row.drawingId, receiptId);
+          const fresh = recover ? null : this.exchange.preview(projectId, row.drawingId, { html });
+          if (fresh?.repeatCategory) {
+            row.category = fresh.repeatCategory; row.reason = replyReason[row.category as keyof typeof replyReason];
+            results.push({ id, category: row.category, reason: row.reason }); return;
+          }
+          if (fresh?.conflicts.length) { row.category = 'conflict'; row.conflicts = fresh.conflicts.length; row.previewToken = fresh.previewToken; results.push({ id, category: 'conflict', conflicts: fresh.conflicts.length }); return; }
+          if (fresh && !fresh.automatic.length) { row.category = 'unchanged'; results.push({ id, category: 'unchanged' }); return; }
+          const outcome = this.exchange.apply(projectId, row.drawingId, { step: 'apply', html, previewToken: fresh?.previewToken, batchId, ignoreOwner: true, adminPassword: this.adminPassword }, { clientId: 'builder-import', clientName: `Builder import (${row.exportId})`, ip: '127.0.0.1' }, applied => {
+            completeBuilderReplyImport(this.storage, this.realtime, projectId, row.drawingId, applied, 'bulk');
+          }, receiptId);
+          const info = { exportId: row.exportId, receiptId, batchId, firstImport: false, ops: [] };
+          const audit = builderAudit(this.storage, projectId, row.drawingId, info);
+          const status = audit ? String(audit.status).endsWith('-> Reviewing') ? 'Reviewing' : `status ${audit.status}` : `status unchanged (${row.papcStatus})`;
+          if (!outcome.replayed && outcome.result.applied.length) {
+            const latest = this.storage.load(projectId, row.drawingId);
+            this.realtime.changed(projectId + '/' + row.drawingId, { ...outcome.result, rev: latest.rev, data: this.storage.publicData(latest.data) }, outcome.actor);
+            this.realtime.projectChanged(projectId, row.drawingId, ['builder-reply', 'status']);
+          }
+          row.category = 'applied'; row.result = status; row.applied = outcome.result.applied.length;
+          results.push({ id, category: 'applied', applied: row.applied, status });
         });
-        if (!outcome.replayed && outcome.result.applied.length) {
-          const latest = this.storage.load(projectId, row.drawingId);
-          this.realtime.changed(projectId + '/' + row.drawingId, { ...outcome.result, rev: latest.rev, data: this.storage.publicData(latest.data) }, outcome.actor);
-          this.realtime.projectChanged(projectId, row.drawingId, ['builder-reply', 'status']);
-        }
-        row.category = 'applied'; row.result = state; results.push({ id, category: 'applied', applied: outcome.result.applied.length, status: state });
-        });
-      } catch (e: any) { results.push({ id, category: e.message === 'duplicate' ? 'duplicate' : 'failed', reason: e.message || 'Apply failed' }); }
+      } catch (e: any) { results.push({ id, category: e.replyCategory || 'failed', reason: e.message || 'Apply failed' }); }
     }
     writeFileSync(file, JSON.stringify(manifest, null, 2)); return { results };
   }
@@ -183,7 +236,7 @@ export class PcfBuilderReplies {
     const file = path.join(this.dir(projectId, setId), 'manifest.json'), manifest = JSON.parse(readFileSync(file, 'utf8'));
     if (manifest.projectId !== projectId) throw Error('Import set does not belong to this project');
     const row = manifest.rows.find((r: any) => r.id === id);
-    if (!row || ['applied','duplicate','unmatched'].includes(row.category)) throw Error('This reply cannot be skipped');
+    if (!row || !['clean','conflict','owner-tampered','skipped'].includes(row.category)) throw Error('This reply cannot be skipped');
     row.category = 'skipped'; writeFileSync(file, JSON.stringify(manifest, null, 2)); return { id, category: 'skipped' };
   }
 }
