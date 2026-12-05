@@ -529,6 +529,43 @@ main{width:calc(100% - 24px);margin:12px auto 0;background-color:var(--nb-canvas
 :root:not([data-theme="dark"]) .tool-divider{background:var(--nb-line-2)}
 }
 @media screen{header.banner.pahub-unified~main{margin-top:30px}}
+/* Step 5: comment cards, status toggle, footer bar, floating buttons. No transforms or blur on cards. */
+@media screen{
+.comment{border-radius:var(--nb-r-card);box-shadow:var(--nb-sh-1);transition:box-shadow .18s var(--nb-ease)}
+.comment:hover{box-shadow:var(--nb-sh-2)}
+:root:not([data-theme="dark"]) .comment{border-color:var(--nb-line-1)}
+:root:not([data-theme="dark"]) .comment:not(.closed) .comment-head{background:var(--nb-surface);border-bottom-color:var(--nb-line-1);box-shadow:inset 4px 0 0 var(--nb-accent)}
+:root:not([data-theme="dark"]) .comment:not(.closed) .comment-head:hover{box-shadow:inset 6px 0 0 var(--nb-accent),inset 0 -1px 0 var(--nb-accent-line)}
+:root:not([data-theme="dark"]) .comment:not(.closed) .comment-head::before{background:linear-gradient(90deg,rgba(15,118,110,.1) 0%,rgba(15,118,110,.04) 45%,transparent 80%)}
+:root:not([data-theme="dark"]) .comment:not(.closed) .comment-head .comment-number{color:var(--nb-accent)}
+:root:not([data-theme="dark"]) .comment:not(.closed) .comment-head:hover .comment-number{color:var(--nb-accent-ink)}
+:root:not([data-theme="dark"]) .comment-head .inline-label,:root:not([data-theme="dark"]) .comment-people label{color:var(--nb-text-muted)}
+.comment-number{font-family:var(--nb-mono);font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.comment-number span{font-family:var(--nb-sans);font-weight:400;letter-spacing:0}
+:root:not([data-theme="dark"]) .comment.closed{background:var(--nb-st-neutral-bg);border-color:var(--nb-line)}
+:root:not([data-theme="dark"]) .comment.closed .comment-head,:root:not([data-theme="dark"]) .comment.closed .round-bar{background:var(--nb-surface-strong)}
+:root:not([data-theme="dark"]) .round-bar{background:var(--nb-card-soft);border-bottom-color:var(--nb-line-1)}
+:root:not([data-theme="dark"]) .round-title{color:var(--nb-ink-2)}
+:root:not([data-theme="dark"]) .editor:hover{border-color:var(--nb-line-2)}
+:root:not([data-theme="dark"]) .editor:focus{border-color:var(--nb-accent-line);box-shadow:var(--nb-focus-ring)}
+:root:not([data-theme="dark"]) .resize-handle:after{background:var(--nb-line-2)}
+:root:not([data-theme="dark"]) .resize-handle:hover{background:rgba(15,118,110,.08)}
+:root:not([data-theme="dark"]) .attach-button{color:var(--nb-text-muted)}
+:root:not([data-theme="dark"]) .status-drag{background:var(--nb-st-warn-bg);border-color:rgba(173,111,20,.3)}
+:root:not([data-theme="dark"]) .status-drag .status-label{color:var(--nb-st-warn)}
+:root:not([data-theme="dark"]) .status-drag.closed{background:var(--nb-st-success-bg);border-color:rgba(47,122,87,.3)}
+:root:not([data-theme="dark"]) .status-drag.closed .status-label{color:var(--nb-st-success)}
+.status-drag.dragging{box-shadow:var(--nb-focus-ring)}
+:root:not([data-theme="dark"]) .closed-by{background:var(--nb-st-success-bg);border-color:rgba(47,122,87,.3);color:var(--nb-st-success)}
+:root:not([data-theme="dark"]) #bottom-status{background:rgba(255,255,255,.9);border-top-color:var(--nb-line-1);color:var(--nb-text-muted)}
+:root:not([data-theme="dark"]) #bottom-status strong{color:var(--nb-ink-1)}
+:root:not([data-theme="dark"]) #autosave-feedback{color:var(--nb-st-success)}
+#app-version{font-family:var(--nb-mono)}
+:root:not([data-theme="dark"]) #app-version{color:var(--nb-text-muted);border-left-color:var(--nb-line-1)}
+:root:not([data-theme="dark"]) .fab-save{border-color:var(--nb-accent-line);background:#fff;box-shadow:0 6px 18px rgba(15,118,110,.18),0 2px 5px rgba(15,23,42,.12)}
+:root:not([data-theme="dark"]) .fab-save:hover{background:var(--nb-accent-soft);border-color:var(--nb-accent)}
+:root:not([data-theme="dark"]) .fab-save.dirty::after{box-shadow:0 0 0 2px #fff}
+}
 </style>
 </head>
 <body>
