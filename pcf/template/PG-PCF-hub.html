@@ -494,6 +494,41 @@ header.banner:not(.pahub-unified) .banner-nav{background:rgba(0,0,0,.15);border-
 :root[data-theme="dark"] header.banner:not(.pahub-unified) .banner-nav{background:rgba(0,0,0,.22)}
 @media(max-width:760px){header.banner{margin:8px 8px 0}}
 }
+/* Step 4: drafting-grid workspace, white cards, control panel, toolbar. */
+@media screen{
+main{width:calc(100% - 24px);margin:12px auto 0;background-color:var(--nb-canvas);background-image:linear-gradient(var(--nb-grid) 1px,transparent 1px),linear-gradient(90deg,var(--nb-grid) 1px,transparent 1px);background-size:28px 28px;border:1px solid var(--nb-line-1);border-radius:12px}
+:root[data-theme="dark"] main{background-color:#202526;background-image:linear-gradient(rgba(150,220,210,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(150,220,210,.04) 1px,transparent 1px);border-color:rgba(255,255,255,.07)}
+#overview{border-radius:var(--nb-r-card);box-shadow:var(--nb-sh-1)}
+#sticky-tools{border-radius:var(--nb-r-card);box-shadow:var(--nb-sh-1)}
+:root:not([data-theme="dark"]) #overview{background:var(--nb-card);border-color:var(--nb-line-1)}
+:root:not([data-theme="dark"]) #sticky-tools{background:var(--nb-bg-elevated);border-color:var(--nb-line-1)}
+.control-heading>span,.section-label{font-family:var(--nb-mono);font-size:9.5px;font-weight:600;letter-spacing:.16em;text-transform:uppercase}
+:root:not([data-theme="dark"]) .control-heading>span,:root:not([data-theme="dark"]) .section-label{color:var(--nb-text-muted)}
+:root:not([data-theme="dark"]) .control-heading,:root:not([data-theme="dark"]) .pcf-history-header{background:var(--nb-surface)}
+:root:not([data-theme="dark"]) .overview-v11.unlocked .control-heading{background:var(--nb-accent-soft)}
+:root:not([data-theme="dark"]) .overview-v11.unlocked .lock-button{background:#fff;color:var(--nb-accent)}
+:root:not([data-theme="dark"]) .identity-subgrid{border-top-color:var(--nb-line)}
+:root:not([data-theme="dark"]) .pcf-table th,:root:not([data-theme="dark"]) .pcf-table thead{background:var(--nb-surface);color:var(--nb-text-muted);border-color:var(--nb-line)}
+:root:not([data-theme="dark"]) .pcf-table td{border-color:var(--nb-line)}
+:root:not([data-theme="dark"]) .control-footer{color:var(--nb-text-muted)}
+:root:not([data-theme="dark"]) .approval-display{background:var(--nb-st-warn-bg);color:var(--nb-st-warn);border-color:rgba(173,111,20,.28)}
+:root:not([data-theme="dark"]) .approval-display.approved{background:var(--nb-st-success-bg);color:var(--nb-st-success);border-color:rgba(47,122,87,.3)}
+:root:not([data-theme="dark"]) .approval-display.rejected{background:var(--nb-st-danger-bg);color:var(--nb-st-danger);border-color:rgba(174,58,51,.3)}
+#approval-code{font-family:var(--nb-serif)}
+:root:not([data-theme="dark"]) #overview button:hover,:root:not([data-theme="dark"]) #sticky-tools button:not(.primary):hover{background:var(--nb-surface-strong);border-color:var(--nb-line-2)}
+:root:not([data-theme="dark"]) .tab.active{background:var(--nb-accent-soft);border-color:var(--nb-accent-line);color:var(--nb-accent-ink)}
+:root[data-theme="dark"] .tab.active{background:#1f3d3a;border-color:#2f6b64;color:#7fd6cc}
+.tab span,#round-badge{font-family:var(--nb-mono);font-variant-numeric:tabular-nums}
+.tab span{line-height:1.2;padding:1px 6px;border-radius:999px;background:var(--nb-surface-strong);color:var(--muted);font-size:10px}
+:root[data-theme="dark"] .tab span{background:rgba(255,255,255,.08)}
+.searchbox{border-radius:10px}
+:root:not([data-theme="dark"]) .searchbox{background:#fff;border-color:var(--nb-line-2)}
+.searchbox:focus-within{border-color:var(--nb-accent);box-shadow:var(--nb-focus-ring)}
+:root:not([data-theme="dark"]) .formatbar{border-top-color:var(--nb-line-1)}
+:root:not([data-theme="dark"]) .formatbar button:hover{background:var(--nb-accent-soft)}
+:root:not([data-theme="dark"]) .tool-divider{background:var(--nb-line-2)}
+}
+@media screen{header.banner.pahub-unified~main{margin-top:30px}}
 </style>
 </head>
 <body>
