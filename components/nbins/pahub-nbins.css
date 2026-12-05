@@ -497,6 +497,15 @@
 .paAvatarGroup {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.paAvatar.paAvatarMore {
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  border-color: var(--nb-line);
+  font-size: 8px;
 }
 
 .paAvatar {

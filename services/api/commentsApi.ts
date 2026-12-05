@@ -6,7 +6,7 @@ import { projectResource } from './projectsApi';
 export function commentsQuery(filters: CommentsFilters): string {
   const query = new URLSearchParams();
   const keys: Array<keyof CommentsFilters> = [
-    'discipline', 'drawingStatus', 'commentStatus', 'round', 'tag', 'q', 'openOlderThanDays',
+    'discipline', 'drawingStatus', 'commentStatus', 'round', 'tag', 'initiator', 'q', 'openOlderThanDays',
   ];
   for (const key of keys) {
     const value = filters[key];

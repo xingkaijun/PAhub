@@ -259,6 +259,23 @@ test('phase 9: one latest-round row uses newest nonempty owner/reply, business d
   } finally { await f.cleanup(); }
 });
 
+test('Raised by filter matches the initiator of any live round and search covers later rounds', async () => {
+  const f = await fixture(); try {
+    f.drawing('raised');
+    const a = comment('', { rounds: [round(1, 'round A text', '', { initiator: 'Alice' }), round(2, 'round B only marker', '', { initiator: 'Bob' })] });
+    const b = comment('', { rounds: [round(1, 'other comment', '', { initiator: 'Carol' }), round(2, '', '', { initiator: 'Bob' })] });
+    await f.store('raised', documentData([a, b]));
+    const all = await f.query(); assert.deepEqual(all.options.initiators, ['Alice', 'Bob', 'Carol']);
+    assert.deepEqual(ids(await f.query(params({ initiator: 'Bob' }))), [a.id], 'an empty round does not count as raising');
+    assert.deepEqual(ids(await f.query(params({ initiator: 'Alice' }))), [a.id]);
+    assert.deepEqual(ids(await f.query(params({ initiator: 'Carol' }))), [b.id]);
+    assert.deepEqual(ids(await f.query(params({ q: 'round b only marker' }))), [a.id], 'search reaches round B text');
+    const page = await f.query(params({ initiator: 'Alice', mode: 'page' }));
+    assert.deepEqual(page.comments.map((row: any) => row.commentId), [a.id]);
+    assert.ok(!('initiators' in all.comments[0]), 'internal filter field is not sent');
+  } finally { await f.cleanup(); }
+});
+
 test('comments pages apply global filters and stable sorting before slicing', async () => {
   const f = await fixture(); try {
     f.drawing('a', project, { title: 'Equipment 10' });

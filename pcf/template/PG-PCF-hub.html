@@ -1252,6 +1252,8 @@ const builderBaseline=new Map(),builderChanged=new Set(),builderImageWaiters=[];
 const builderRoundKey=(c,r)=>c.id+'|'+r.id;
 const builderClock=value=>Date.parse(value)||0;
 const builderSequence=value=>Number.isSafeInteger(value)&&value>0?value:0;
+// localStorage mirrors the browser ID and sequence so a browser without IndexedDB still counts as one client.
+function builderLocal(key,value){try{if(value===undefined)return localStorage.getItem(key);localStorage.setItem(key,String(value));}catch{}return null;}
 const builderTime=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 function builderRounds(){return state.comments.flatMap(c=>c.rounds.filter(r=>builderWritable(c,r,'reply')).map(r=>({c,r})));}
 function builderSameReply(a,b){return a.text===b.text&&a.html===b.html&&(a.fill||'')===(b.fill||'')&&a.images.length===b.images.length&&a.images.every((image,i)=>['id','name','mime','data','width','height'].every(k=>image[k]===b.images[i][k]));}
@@ -1326,7 +1328,8 @@ async function builderOpenDraft(){
 async function builderVersion(){
   const next=()=>builderSeq+1;
   if(builderDB){try{builderSeq=await builderRead('versions',builderDocumentKey(),value=>Math.max(builderSequence(value),builderSeq)+1);}catch{builderStorageFailed();builderSeq=next();}}
-  else builderSeq=next();
+  else builderSeq=Math.max(next(),builderSequence(Number(builderLocal('pahub-builder-seq:'+builderDocumentKey())))+1);
+  builderLocal('pahub-builder-seq:'+builderDocumentKey(),builderSeq);
   return {replyClientId:builderClient,replySeq:builderSeq,replyGeneratedAt:now()};
 }
 function builderOutputComplete(rev,rounds,message){
@@ -2394,7 +2397,9 @@ function init(){closeBannerMenus();if(state.schemaVersion!=='1.0')throw Error('U
 function finishInit(){render();restartAutoSave();setTimeout(followHash,0);if(!hubMode&&(!builderMode||fileAPISupported()))restoreConnection();completeUI();if(hubMode)hubInit();}
 init();
 if(builderMode){
-  builderClient=uid();for(const key of BUILDER_REPLY_FIELDS)state.export[key]??=null;
+  builderClient=builderLocal('pahub-builder-client')||uid();builderLocal('pahub-builder-client',builderClient);
+  builderSeq=Math.max(state.export.replyClientId===builderClient?builderSequence(state.export.replySeq):0,builderSequence(Number(builderLocal('pahub-builder-seq:'+builderDocumentKey()))));
+  for(const key of BUILDER_REPLY_FIELDS)state.export[key]??=null;
   builderCaptureBaseline();builderProtect();
   document.addEventListener('visibilitychange',()=>{if(document.hidden)builderSaveDraft();});
   window.addEventListener('pagehide',builderSaveDraft);

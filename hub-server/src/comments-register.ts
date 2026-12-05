@@ -11,10 +11,10 @@ export type CommentRow = {
   createdAt: string; updatedAt: string; openDays: number | null; hasImages: boolean;
 };
 type RoundSummary = Pick<CommentsPageRow, 'firstRound' | 'roundCount'>;
-type DerivedComment = Omit<CommentRow, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'openDays'> & RoundSummary & { search: string };
+type DerivedComment = Omit<CommentRow, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'openDays'> & RoundSummary & { search: string; initiators: string[] };
 type Entry = { signature: string; comments: DerivedComment[] };
-type SearchRow = CommentRow & RoundSummary & { search: string };
-type Options = { disciplines: string[]; drawingStatuses: string[]; commentStatuses: string[]; rounds: number[]; tags: string[] };
+type SearchRow = CommentRow & RoundSummary & { search: string; initiators: string[] };
+type Options = { disciplines: string[]; drawingStatuses: string[]; commentStatuses: string[]; rounds: number[]; tags: string[]; initiators: string[] };
 type Coverage = { totalActiveDrawings: number; parsedPcfDrawings: number; missingPcfDrawings: number; unreadablePcfDrawings: number };
 type CommentsResult = { comments: CommentRow[]; statistics: ReturnType<typeof commentStatistics>; options: Options; coverage: Coverage; warnings: { drawingId: string; drawingNo: string; message: string }[]; generatedAt: string } | CommentsPageResponse;
 const text = (value: unknown) => typeof value === 'string' ? value : '';
@@ -177,7 +177,7 @@ export class ProjectComments {
         all.push({ ...item, drawingId: d, drawingNo: text(drawing.drawing_no), drawingTitle: text(drawing.title), discipline: text(drawing.discipline), drawingStatus: text(drawing.status), openDays, search: [drawing.drawing_no, drawing.title, drawing.discipline, drawing.status, item.search].join('\n').toLocaleLowerCase() });
       }
       const unique = (items: string[]) => [...new Set(items)].sort((a, b) => a.localeCompare(b));
-      options = { disciplines: unique(all.map(r => r.discipline)), drawingStatuses: unique(all.map(r => r.drawingStatus)), commentStatuses: unique(all.map(r => r.status)), rounds: [...new Set(all.map(r => r.round))].sort((a, b) => a - b), tags: unique(all.flatMap(r => r.tags)) };
+      options = { disciplines: unique(all.map(r => r.discipline)), drawingStatuses: unique(all.map(r => r.drawingStatus)), commentStatuses: unique(all.map(r => r.status)), rounds: [...new Set(all.map(r => r.round))].sort((a, b) => a - b), tags: unique(all.flatMap(r => r.tags)), initiators: unique(all.flatMap(r => r.initiators)) };
       this.projects.delete(p); this.projects.set(p, { signature, rows: all, options, expires, results: new Map() });
       while (this.projects.size > 6) this.projects.delete(this.projects.keys().next().value!);
     }
@@ -194,7 +194,7 @@ export class ProjectComments {
       if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: true });
       return cached;
     }
-    const selections = new Map(['discipline', 'drawingStatus', 'commentStatus', 'round', 'tag'].map(key => [key, params.getAll(key).filter(Boolean)]));
+    const selections = new Map(['discipline', 'drawingStatus', 'commentStatus', 'round', 'tag', 'initiator'].map(key => [key, params.getAll(key).filter(Boolean)]));
     const values = (key: string) => selections.get(key)!;
     const matches = (key: string, value: string) => !values(key).length || values(key).includes(value);
     const rounds = values('round').map(value => {
@@ -204,7 +204,7 @@ export class ProjectComments {
     const older = params.get('openOlderThanDays');
     if (older !== null && older !== '' && (!/^\d+$/.test(older) || !Number.isSafeInteger(Number(older)))) fail('Invalid openOlderThanDays filter');
     const q = (params.get('q') || '').trim().toLocaleLowerCase();
-    const matched = all.filter(row => matches('discipline', row.discipline) && matches('drawingStatus', row.drawingStatus) && matches('commentStatus', row.status) && (!rounds.length || rounds.includes(row.round)) && (!values('tag').length || values('tag').some(tag => row.tags.includes(tag))) && (!q || row.search.includes(q)) && (!older || row.openDays !== null && row.openDays > Number(older)));
+    const matched = all.filter(row => matches('discipline', row.discipline) && matches('drawingStatus', row.drawingStatus) && matches('commentStatus', row.status) && (!rounds.length || rounds.includes(row.round)) && (!values('tag').length || values('tag').some(tag => row.tags.includes(tag))) && (!values('initiator').length || values('initiator').some(name => row.initiators.includes(name))) && (!q || row.search.includes(q)) && (!older || row.openDays !== null && row.openDays > Number(older)));
     const meta = { options, coverage, warnings, generatedAt: new Date(now).toISOString() };
     let result: CommentsResult;
     if (pageQuery) {
@@ -219,7 +219,7 @@ export class ProjectComments {
       const total = sorted.length, page = Math.min(pageQuery.page, Math.max(1, Math.ceil(total / pageSize)));
       result = { comments: sorted.slice((page - 1) * pageSize, page * pageSize).map(({ row }) => pageRow(row)), pagination: { page, pageSize, total }, ...meta };
     } else {
-      const comments = matched.map(({ search: _search, firstRound: _firstRound, roundCount: _roundCount, ...row }) => row);
+      const comments = matched.map(({ search: _search, initiators: _initiators, firstRound: _firstRound, roundCount: _roundCount, ...row }) => row);
       result = { comments, statistics: commentStatistics(comments), ...meta };
     }
     snapshot.results.set(key, result);
@@ -279,6 +279,8 @@ export class ProjectComments {
         createdAt: text(c.createdAt),
         hasImages: rounds.some(r => r.owner.images.length || r.reply.images.length),
         search: [c.number, number, c.status, ...(c.tags || []), ...rounds.flatMap(r => [r.owner.text, r.reply.text, r.initiator, r.responder])].join('\n').toLocaleLowerCase(),
+        // Everyone who raised an Owner comment in any live round, for the "Raised by" filter.
+        initiators: [...new Set(rounds.filter(r => hasContent(r.owner)).map(r => text(r.initiator).trim()).filter(Boolean))],
         firstRound, roundCount: rounds.length,
       };
     });

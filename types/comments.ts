@@ -40,6 +40,8 @@ export interface CommentsOptions {
   commentStatuses: string[];
   rounds: number[];
   tags: string[];
+  /** Names that raised an Owner comment in any round. Optional for older servers. */
+  initiators?: string[];
 }
 
 /** Project-wide canonical PCF coverage, independent of comment filters. */
@@ -68,6 +70,8 @@ export interface CommentsFilters {
   commentStatus?: string;
   round?: number | string;
   tag?: string;
+  /** Matches comments raised by this person in any round. */
+  initiator?: string;
   q?: string;
   openOlderThanDays?: number | string;
 }

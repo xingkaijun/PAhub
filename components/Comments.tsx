@@ -46,6 +46,7 @@ const emptyOptions: CommentsOptions = {
   commentStatuses: [],
   rounds: [],
   tags: [],
+  initiators: [],
 };
 
 const emptyCoverage = {
@@ -730,6 +731,12 @@ export const Comments: React.FC<{ projectId: string | null }> = ({ projectId }) 
             value={draft.tag || ''}
             values={stringOptions(options.tags)}
             onChange={(value) => updateDraft('tag', value)}
+          />
+          <SelectFilter
+            label="Raised by"
+            value={draft.initiator || ''}
+            values={stringOptions(options.initiators || [])}
+            onChange={(value) => updateDraft('initiator', value)}
           />
           <label className="cmFilterField">
             <span>Open older than (days)</span>

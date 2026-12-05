@@ -110,10 +110,15 @@
 /* ---------- Assignee Cell Dropdown ---------- */
 .paAssigneeCell {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .paAssigneeTrigger {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -140,6 +145,9 @@
 
 .paAssigneeReadonly {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   align-items: center;
   justify-content: space-between;
   gap: 6px;

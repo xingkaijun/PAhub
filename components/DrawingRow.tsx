@@ -82,6 +82,9 @@ const StatusBadge = ({
   );
 };
 
+// Cells are narrow: show at most this many circles, the last one a +N counter.
+const MAX_AVATARS = 3;
+
 const MultiAssigneeDropdown = ({
   drawing,
   reviewers,
@@ -119,11 +122,16 @@ const MultiAssigneeDropdown = ({
 
   const avatars = (
     <div className="paAvatarGroup" title={resolvedList.map(p => p.name).join(', ') || undefined}>
-      {resolvedList.map(person => (
+      {resolvedList.slice(0, resolvedList.length > MAX_AVATARS ? MAX_AVATARS - 1 : MAX_AVATARS).map(person => (
         <span key={person.id} className="paAvatar" title={person.name} aria-label={person.name}>
           {getInitials(person.name)}
         </span>
       ))}
+      {resolvedList.length > MAX_AVATARS && (
+        <span className="paAvatar paAvatarMore" aria-label={`${resolvedList.length - MAX_AVATARS + 1} more`}>
+          +{resolvedList.length - MAX_AVATARS + 1}
+        </span>
+      )}
       {resolvedList.length === 0 && <span className="paAvatarUnset">Unset</span>}
     </div>
   );
