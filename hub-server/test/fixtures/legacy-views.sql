@@ -9,15 +9,15 @@ DROP VIEW IF EXISTS api_review_trackers;
 CREATE VIEW api_settings AS
 SELECT
   json_object(
-    'reviewers', (
+    'reviewers', json((
       SELECT json_group_array(json_object('id', id, 'name', display_name))
       FROM reviewers
-    ),
-    'disciplineDefaults', COALESCE((
+    )),
+    'disciplineDefaults', json(COALESCE((
       SELECT json_group_object(discipline, reviewer_id)
       FROM discipline_defaults
       WHERE project_id = (SELECT id FROM projects LIMIT 1)
-    ), json('{}')),
+    ), '{}')),
     'holidays', COALESCE((
       SELECT json(setting_value) FROM project_settings
       WHERE setting_key = 'holidays' LIMIT 1
@@ -56,7 +56,7 @@ SELECT
   json_object(
     'id', p.id,
     'name', p.name,
-    'drawings', COALESCE((
+    'drawings', json(COALESCE((
       SELECT json_group_array(
         json_object(
           'id', d.id,
@@ -64,10 +64,10 @@ SELECT
           'drawingNo', COALESCE(d.drawing_no, ''),
           'title', COALESCE(d.title, ''),
           'discipline', COALESCE(d.discipline, ''),
-          'assignees', COALESCE((
+          'assignees', json(COALESCE((
             SELECT json_group_array(da.reviewer_id)
             FROM drawing_assignees da WHERE da.drawing_id = d.id
-          ), json('[]')),
+          ), '[]')),
           'status', COALESCE(d.status, 'Pending'),
           'currentRound', COALESCE(d.current_round, 'A'),
           'version', COALESCE(d.version, ''),
@@ -80,7 +80,7 @@ SELECT
           'checked', d.checked,
           'checkedSynced', d.checked_synced,
           'logs', json('[]'),
-          'remarks', COALESCE((
+          'remarks', json(COALESCE((
             SELECT json_group_array(
               json_object(
                 'id', rm.id,
@@ -91,8 +91,8 @@ SELECT
             )
             FROM drawing_remarks rm
             WHERE rm.drawing_id = d.id
-          ), json('[]')),
-          'statusHistory', COALESCE((
+          ), '[]')),
+          'statusHistory', json(COALESCE((
             SELECT json_group_array(
               json_object(
                 'id', sh.id,
@@ -101,21 +101,21 @@ SELECT
               )
             )
             FROM drawing_status_history sh WHERE sh.drawing_id = d.id
-          ), json('[]'))
+          ), '[]'))
         )
       )
       FROM drawings d WHERE d.project_id = p.id AND IFNULL(d._deleted, 0) != 1
-    ), json('[]'))
+    ), '[]'))
   ) AS project_json,
   json_object(
-    'reviewers', COALESCE((
+    'reviewers', json(COALESCE((
       SELECT json_group_array(json_object('id', r.id, 'name', r.display_name))
       FROM reviewers r
-    ), json('[]')),
-    'disciplineDefaults', COALESCE((
+    ), '[]')),
+    'disciplineDefaults', json(COALESCE((
       SELECT json_group_object(dd.discipline, dd.reviewer_id)
       FROM discipline_defaults dd WHERE dd.project_id = p.id
-    ), json('{}')),
+    ), '{}')),
     'holidays', COALESCE((
       SELECT json(ps.setting_value) FROM project_settings ps
       WHERE ps.project_id = p.id AND ps.setting_key = 'holidays'
@@ -144,15 +144,15 @@ SELECT
       SELECT json(ps.setting_value) FROM project_settings ps
       WHERE ps.project_id = p.id AND ps.setting_key = 'projectSummary'
     ), json('null')),
-    'defaultAssignees', COALESCE((
+    'defaultAssignees', json(COALESCE((
       SELECT json_group_object(
         sub.discipline,
-        (SELECT json_group_array(dda2.reviewer_id)
+        json((SELECT json_group_array(dda2.reviewer_id)
          FROM discipline_default_assignees dda2
-         WHERE dda2.project_id = p.id AND dda2.discipline = sub.discipline)
+         WHERE dda2.project_id = p.id AND dda2.discipline = sub.discipline))
       )
       FROM (SELECT DISTINCT discipline FROM discipline_default_assignees WHERE project_id = p.id) sub
-    ), json('{}'))
+    ), '{}'))
   ) AS conf_json
 FROM projects p;
 
