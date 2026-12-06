@@ -18,10 +18,10 @@ SELECT
       FROM discipline_defaults
       WHERE project_id = (SELECT id FROM projects LIMIT 1)
     ), '{}')),
-    'holidays', COALESCE((
-      SELECT json(setting_value) FROM project_settings
+    'holidays', json(COALESCE(NULLIF((
+      SELECT setting_value FROM project_settings
       WHERE setting_key = 'holidays' LIMIT 1
-    ), json('[]')),
+    ), ''), '[]')),
     'roundACycle', COALESCE((
       SELECT CAST(setting_value AS INTEGER) FROM project_settings
       WHERE setting_key = 'roundACycle' LIMIT 1
@@ -116,10 +116,10 @@ SELECT
       SELECT json_group_object(dd.discipline, dd.reviewer_id)
       FROM discipline_defaults dd WHERE dd.project_id = p.id
     ), '{}')),
-    'holidays', COALESCE((
-      SELECT json(ps.setting_value) FROM project_settings ps
+    'holidays', json(COALESCE(NULLIF((
+      SELECT ps.setting_value FROM project_settings ps
       WHERE ps.project_id = p.id AND ps.setting_key = 'holidays'
-    ), json('[]')),
+    ), ''), '[]')),
     'roundACycle', COALESCE((
       SELECT CAST(ps.setting_value AS INTEGER) FROM project_settings ps
       WHERE ps.project_id = p.id AND ps.setting_key = 'roundACycle'
@@ -140,10 +140,10 @@ SELECT
       SELECT CAST(ps.setting_value AS INTEGER) FROM project_settings ps
       WHERE ps.project_id = p.id AND ps.setting_key = 'autoSyncInterval'
     ),
-    'projectSummary', COALESCE((
-      SELECT json(ps.setting_value) FROM project_settings ps
+    'projectSummary', json(COALESCE(NULLIF((
+      SELECT ps.setting_value FROM project_settings ps
       WHERE ps.project_id = p.id AND ps.setting_key = 'projectSummary'
-    ), json('null')),
+    ), ''), 'null')),
     'defaultAssignees', json(COALESCE((
       SELECT json_group_object(
         sub.discipline,
