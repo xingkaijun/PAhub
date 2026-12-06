@@ -151,6 +151,28 @@ export class PcfStorage {
     const nextRev = this.save(p, d, data, actor, result.applied, commit);
     return { rev: nextRev, ...result, data: this.publicData(data) };
   }
+  syncProjectFields(
+    p: string,
+    d: string,
+    fields: { planNo?: string; planTitle?: string },
+    actor: Actor,
+    commit?: () => void,
+  ) {
+    if (!existsSync(this.storedFile(p, d))) return null;
+    const { data, rev } = this.load(p, d);
+    const ops: Op[] = [];
+    if (fields.planNo !== undefined && data.project?.planNo !== fields.planNo) {
+      ops.push({ type: 'project.set', field: 'planNo', value: fields.planNo, baseRev: data.hub.entities['project:planNo']?.rev || 0 });
+    }
+    if (fields.planTitle !== undefined && data.project?.planTitle !== fields.planTitle) {
+      ops.push({ type: 'project.set', field: 'planTitle', value: fields.planTitle, baseRev: data.hub.entities['project:planTitle']?.rev || 0 });
+    }
+    if (!ops.length) return null;
+    const result = applyOps(data, ops, actor, rev + 1);
+    if (result.conflicts.length) fail('PCF metadata sync conflict', 409);
+    const nextRev = this.save(p, d, data, actor, result.applied, commit);
+    return { rev: nextRev, ...result, data: this.publicData(data) };
+  }
   publicData(data: PcfData) { const copy = structuredClone(data); delete copy.hub.receipts; return copy; }
   ops(p: string, d: string, body: any, actor: Actor, requestActor?: RequestActor) { return this.opsBatch(p, d, body, actor, requestActor).result; }
   opsBatch(p: string, d: string, body: any, actor: Actor, requestActor?: RequestActor) {

@@ -671,6 +671,18 @@
   gap: 4px;
 }
 
+.paField--span2 {
+  grid-column: span 2;
+}
+
+.paField--span3 {
+  grid-column: span 3;
+}
+
+.paField--full {
+  grid-column: 1 / -1;
+}
+
 .paField label {
   font-family: var(--nb-mono);
   font-size: 9.5px;

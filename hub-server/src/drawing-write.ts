@@ -104,6 +104,10 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
     const changes = changesOf(input);
     const remarkOps = remarkOpsOf(input);
     const hasPcf = !!db.prepare('SELECT 1 FROM pcf_index WHERE project_id=? AND drawing_id=?').get(projectId, id);
+    const drawingNoChanged = Boolean(owner && hasPcf && changes.drawingNo !== undefined && String(changes.drawingNo ?? '') !== String(owner.drawing_no ?? ''));
+    const titleChanged = Boolean(owner && hasPcf && changes.title !== undefined && String(changes.title ?? '') !== String(owner.title ?? ''));
+    let pcfSynced: ReturnType<PcfStorage['syncProjectFields']> = null;
+    const pcfActor = { clientId: 'drawing-write', clientName: source, ip: '' };
     for (const field of Object.keys(changes)) if (hasPcf && pcfFields.has(field)) delete changes[field];
     // Rounds of non-PCF drawings are also server-owned after creation.
     if (owner) delete changes.currentRound;
@@ -154,8 +158,20 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
         if (source === 'import' && !owner && !hasPcf) db.prepare('UPDATE drawings SET status=? WHERE id=?').run(changes.status,id);
         else transitionDrawingStatus(storage, realtime, projectId, id, changes.status, source);
       }
+      if (drawingNoChanged || titleChanged) {
+        pcfSynced = storage.syncProjectFields(
+          projectId,
+          id,
+          {
+            ...(drawingNoChanged ? { planNo: String(changes.drawingNo ?? '') } : {}),
+            ...(titleChanged ? { planTitle: String(changes.title ?? '') } : {}),
+          },
+          pcfActor,
+        );
+      }
       db.exec('RELEASE native_drawing');
     } catch (e) { db.exec('ROLLBACK TO native_drawing; RELEASE native_drawing'); throw e; }
+    if (pcfSynced) realtime.changed(projectId + '/' + id, pcfSynced, pcfActor);
     const changedFields = Object.keys(changes).filter(f => f !== 'id' && f !== 'hasPcf');
     if (remarkOps && !changedFields.includes('remarks')) changedFields.push('remarks');
     realtime.projectChanged(projectId, id, input.changes === undefined ? ['project-data'] : changedFields);

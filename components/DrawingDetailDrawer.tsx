@@ -223,9 +223,9 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
         <header className="nbDrawerHeader">
           <div className="nbDrawerTitleGroup">
             <div className="nbDetailHeader__eyebrow">
-              <span>#{drawing.customId}</span>
+              <span>#{drawing.customId || '\u2014'}</span>
               <span>·</span>
-              <span>{drawing.drawingNo}</span>
+              <span>{drawing.drawingNo || '\u2014'}</span>
               <span>·</span>
               <span>Ver {drawing.version || '0'}</span>
               <span>·</span>
@@ -233,7 +233,7 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
               {pcfManaged && <span className="nbTag nbTag--accent">PCF Managed</span>}
               {pcfOnline > 0 && <span className="paPcfDot">● {pcfOnline} online</span>}
             </div>
-            <h2 className="nbDetailHeader__title">{drawing.title}</h2>
+            <h2 className="nbDetailHeader__title">{drawing.title || drawing.drawingNo || 'Untitled Drawing'}</h2>
           </div>
 
           <div className="nbDrawerHeaderActions">
@@ -350,6 +350,47 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
               </div>
 
               <div className="paFormGrid">
+                <div className="paField">
+                  <label htmlFor="drawer-custom-id">ID</label>
+                  <input
+                    id="drawer-custom-id"
+                    type="text"
+                    className="paInput nbMono"
+                    disabled={!editable}
+                    value={drawing.customId ?? ''}
+                    onChange={e => onUpdate(drawing.id, { customId: e.target.value })}
+                    placeholder="e.g. 001"
+                  />
+                </div>
+
+                <div className="paField paField--span3">
+                  <label htmlFor="drawer-drawing-no">Drawing No.</label>
+                  <input
+                    id="drawer-drawing-no"
+                    type="text"
+                    className="paInput nbMono"
+                    disabled={!editable}
+                    title={pcfManaged ? 'Changes also sync to the linked PCF' : undefined}
+                    value={drawing.drawingNo ?? ''}
+                    onChange={e => onUpdate(drawing.id, { drawingNo: e.target.value })}
+                    placeholder="e.g. H2684-100-01"
+                  />
+                </div>
+
+                <div className="paField paField--full">
+                  <label htmlFor="drawer-title">Drawing Title</label>
+                  <input
+                    id="drawer-title"
+                    type="text"
+                    className="paInput"
+                    disabled={!editable}
+                    title={pcfManaged ? 'Changes also sync to the linked PCF' : undefined}
+                    value={drawing.title ?? ''}
+                    onChange={e => onUpdate(drawing.id, { title: e.target.value })}
+                    placeholder="Drawing title"
+                  />
+                </div>
+
                 <div className="paField">
                   <label htmlFor="drawer-discipline">Discipline</label>
                   <select
