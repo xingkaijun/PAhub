@@ -18,6 +18,49 @@ export type RecordValue = Record<string, any>;
 export type Verification = { ok: boolean; checked: number; mismatched: { id: string; customId?: string; fields: string[] }[]; error?: string };
 const skipped = (): Verification => ({ ok: true, checked: 0, mismatched: [] });
 
+function findDuplicateCustomIds(
+  db: DatabaseSync,
+  projectId: string,
+  updates: RecordValue[],
+  deleted: string[],
+): Array<{ id: string; customId: string; conflictWithId: string }> {
+  const normalize = (v: unknown) => String(v ?? '').trim().toLowerCase();
+  const deletedSet = new Set(deleted);
+  const existingRows = db.prepare('SELECT id, custom_id FROM drawings WHERE project_id=?').all(projectId) as Array<{ id: string; custom_id: string | null }>;
+  const prevNormById = new Map<string, string>();
+  const finalCustomIds = new Map<string, { raw: string; norm: string }>();
+  for (const row of existingRows) {
+    const id = String(row.id);
+    const raw = String(row.custom_id ?? '').trim();
+    const norm = raw.toLowerCase();
+    prevNormById.set(id, norm);
+    if (!deletedSet.has(id)) finalCustomIds.set(id, { raw, norm });
+  }
+  const checkedTargets: Array<{ id: string; raw: string; norm: string }> = [];
+  for (const drawing of updates) {
+    const id = String(drawing.id);
+    const changes = drawing.changes && typeof drawing.changes === 'object' && !Array.isArray(drawing.changes) ? drawing.changes : null;
+    const hasCustomId = changes ? Object.hasOwn(changes, 'customId') : Object.hasOwn(drawing, 'customId');
+    if (!hasCustomId) continue;
+    const raw = String((changes ? changes.customId : drawing.customId) ?? '').trim();
+    const norm = normalize(raw);
+    const isNewOrReintroduced = !prevNormById.has(id) || deletedSet.has(id);
+    const changed = isNewOrReintroduced ? norm !== '' : (norm !== '' && norm !== prevNormById.get(id));
+    finalCustomIds.set(id, { raw, norm });
+    if (changed) checkedTargets.push({ id, raw, norm });
+  }
+  const duplicates: Array<{ id: string; customId: string; conflictWithId: string }> = [];
+  for (const target of checkedTargets) {
+    for (const [otherId, entry] of finalCustomIds.entries()) {
+      if (otherId !== target.id && entry.norm === target.norm) {
+        duplicates.push({ id: target.id, customId: target.raw, conflictWithId: otherId });
+        break;
+      }
+    }
+  }
+  return duplicates;
+}
+
 export function transaction<T>(db: DatabaseSync, name: string, work: () => T): T {
   db.exec('SAVEPOINT ' + name);
   try { const result = work(); db.exec('RELEASE ' + name); return result; }
@@ -187,6 +230,13 @@ export class ProjectWriter {
       const confConflicts = config?.conflicts || [];
       if (conflicts.length) throw Object.assign(new Error('Drawing changed on the server since it was loaded'), { status: 409, body: { code: 'DRAWING_CONFLICT', conflicts, confConflicts } });
       if (confConflicts.length) throw Object.assign(new Error('Project settings changed on the server since they were loaded'), { status: 409, body: { code: 'CONFIG_CONFLICT', conflicts: [], confConflicts } });
+      const duplicateCustomIds = findDuplicateCustomIds(db, projectId, updates, deleted);
+      if (duplicateCustomIds.length) {
+        throw Object.assign(
+          new Error(`Duplicate drawing ID: ${duplicateCustomIds.map(d => d.customId).join(', ')}`),
+          { status: 409, body: { code: 'DUPLICATE_CUSTOM_ID', duplicates: duplicateCustomIds } },
+        );
+      }
       for (const id of deleted) this.removeLocked(projectId,id);
       // Legacy delta response counted only the final tracker/timestamp group:
       // configuration/deletions were drained before native drawing writes.

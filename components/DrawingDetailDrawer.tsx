@@ -9,6 +9,7 @@ import {
   Lock,
   Plus,
   StickyNote,
+  Unlock,
   X,
 } from 'lucide-react';
 import { differenceInCalendarDays } from 'date-fns';
@@ -18,11 +19,13 @@ import { useStore } from '../store';
 import { Drawing, DrawingStatus, ReviewTrackerEntry } from '../types';
 import { assigneeChecked, displayedAssignees, personId, personName, toggleAssignee } from '../lib/assignee-display';
 import { safeFormatDate, toValidDate } from '../lib/date';
+import { findDuplicateCustomId } from '../lib/drawing-id';
 import { useToast } from './nbins/Toast';
 import { WorkspaceDrawer } from './nbins/WorkspaceDrawer';
 
 export interface DrawingDetailDrawerProps {
   drawing: Drawing | null;
+  drawings?: Drawing[];
   activeProjectId: string;
   reviewers: (string | { id: string; name: string })[];
   disciplines: string[];
@@ -77,6 +80,7 @@ function getWaitDays(drawing: Drawing): number | null {
 
 export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
   drawing,
+  drawings = [],
   activeProjectId,
   reviewers,
   disciplines,
@@ -98,10 +102,18 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
   const session = useStore(s => s.session);
   const kjx = session?.mode === 'kjx';
   const [remarkDraft, setRemarkDraft] = useState('');
+  const [basicInfoUnlocked, setBasicInfoUnlocked] = useState(false);
+  const [customIdDraft, setCustomIdDraft] = useState(drawing?.customId ?? '');
 
   useEffect(() => {
     setRemarkDraft('');
+    setBasicInfoUnlocked(false);
+    setCustomIdDraft(drawing?.customId ?? '');
   }, [drawing?.id]);
+
+  useEffect(() => {
+    setCustomIdDraft(drawing?.customId ?? '');
+  }, [drawing?.customId]);
 
   const disciplineOptions = useMemo(() => {
     if (!drawing) return disciplines;
@@ -132,6 +144,8 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
   if (!drawing) return null;
 
   const editable = isEditMode && canWrite;
+  const basicInfoEditable = editable && basicInfoUnlocked;
+  const customIdConflict = findDuplicateCustomId(drawings, drawing.id, customIdDraft);
   const deadlineDate = toValidDate(drawing.reviewDeadline);
   const deadlineDays = deadlineDate ? differenceInCalendarDays(deadlineDate, new Date()) : null;
   const isOverdue = drawing.status === 'Reviewing' && deadlineDays !== null && deadlineDays < 0;
@@ -286,10 +300,6 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                   <div className="nbDetailHero__label">{drawing.status}</div>
                   <p className="nbDetailHero__sub">{heroSubtitle}</p>
                 </div>
-                <div>
-                  <span className="nbLabel">Checked</span>
-                  <strong>{drawing.checked ? (drawing.checkedSynced ? 'Synced' : 'Local') : '—'}</strong>
-                </div>
               </div>
 
               <div className="paDrawerMetaGrid">
@@ -349,16 +359,48 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                 })}
               </div>
 
+              <div className="paBasicInfoHeader">
+                <span className="nbLabel" style={{ marginBottom: 0 }}>Basic Info</span>
+                {editable && (
+                  <button
+                    type="button"
+                    className={`paLockToggle${basicInfoUnlocked ? ' isUnlocked' : ''}`}
+                    data-testid="drawer-basic-info-lock"
+                    aria-pressed={basicInfoUnlocked}
+                    aria-label={basicInfoUnlocked ? 'Lock basic info' : 'Unlock basic info'}
+                    title={basicInfoUnlocked ? 'Lock basic info to prevent accidental edits' : 'Unlock to edit basic info'}
+                    onClick={() => {
+                      setBasicInfoUnlocked(prev => {
+                        const next = !prev;
+                        if (!next) setCustomIdDraft(drawing.customId ?? '');
+                        return next;
+                      });
+                    }}
+                  >
+                    {basicInfoUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
+                    <span>{basicInfoUnlocked ? 'Unlocked' : 'Locked'}</span>
+                  </button>
+                )}
+              </div>
+
               <div className="paFormGrid">
                 <div className="paField">
                   <label htmlFor="drawer-custom-id">ID</label>
                   <input
                     id="drawer-custom-id"
                     type="text"
-                    className="paInput nbMono"
-                    disabled={!editable}
-                    value={drawing.customId ?? ''}
-                    onChange={e => onUpdate(drawing.id, { customId: e.target.value })}
+                    className={`paInput nbMono${customIdConflict ? ' paInput--error' : ''}`}
+                    disabled={!basicInfoEditable}
+                    aria-invalid={Boolean(customIdConflict)}
+                    value={customIdDraft}
+                    onChange={e => {
+                      const nextValue = e.target.value;
+                      setCustomIdDraft(nextValue);
+                      const conflict = findDuplicateCustomId(drawings, drawing.id, nextValue);
+                      if (!conflict) {
+                        onUpdate(drawing.id, { customId: nextValue });
+                      }
+                    }}
                     placeholder="e.g. 001"
                   />
                 </div>
@@ -369,7 +411,7 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                     id="drawer-drawing-no"
                     type="text"
                     className="paInput nbMono"
-                    disabled={!editable}
+                    disabled={!basicInfoEditable}
                     title={pcfManaged ? 'Changes also sync to the linked PCF' : undefined}
                     value={drawing.drawingNo ?? ''}
                     onChange={e => onUpdate(drawing.id, { drawingNo: e.target.value })}
@@ -377,13 +419,20 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                   />
                 </div>
 
+                {customIdConflict && (
+                  <p role="alert" data-testid="drawer-custom-id-error" className="paFieldError paField--full">
+                    ID &ldquo;{customIdDraft.trim()}&rdquo; is already used by{' '}
+                    {customIdConflict.drawingNo || customIdConflict.title || customIdConflict.id}. Each drawing must have a unique ID.
+                  </p>
+                )}
+
                 <div className="paField paField--full">
                   <label htmlFor="drawer-title">Drawing Title</label>
                   <input
                     id="drawer-title"
                     type="text"
                     className="paInput"
-                    disabled={!editable}
+                    disabled={!basicInfoEditable}
                     title={pcfManaged ? 'Changes also sync to the linked PCF' : undefined}
                     value={drawing.title ?? ''}
                     onChange={e => onUpdate(drawing.id, { title: e.target.value })}
@@ -391,12 +440,12 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                   />
                 </div>
 
-                <div className="paField">
+                <div className="paField paField--span2">
                   <label htmlFor="drawer-discipline">Discipline</label>
                   <select
                     id="drawer-discipline"
                     className="paInput"
-                    disabled={!editable}
+                    disabled={!basicInfoEditable}
                     value={drawing.discipline}
                     onChange={e => onUpdate(drawing.id, { discipline: e.target.value })}
                   >
@@ -408,21 +457,23 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                   </select>
                 </div>
 
-                <div className="paField">
+                <div className="paField paField--span2">
                   <label htmlFor="drawer-ver">Version {pcfManaged ? '(PCF)' : ''}</label>
                   <input
                     id="drawer-ver"
                     type="text"
                     className="paInput"
-                    disabled={!editable}
+                    disabled={!basicInfoEditable}
                     readOnly={pcfManaged}
                     title={pcfManagedTitle}
                     value={drawing.version}
                     onChange={e => onUpdate(drawing.id, { version: e.target.value })}
                   />
                 </div>
+              </div>
 
-                <div className="paField">
+              <div className="paFormGrid">
+                <div className="paField paField--span2">
                   <label htmlFor="drawer-deadline">Deadline</label>
                   <input
                     id="drawer-deadline"
@@ -440,7 +491,7 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                   />
                 </div>
 
-                <div className="paField">
+                <div className="paField paField--span2">
                   <label htmlFor="drawer-total-cmt">Total / Open {pcfManaged ? '(PCF)' : ''}</label>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <input

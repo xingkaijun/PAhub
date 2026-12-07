@@ -19,6 +19,7 @@ import { BuilderRepliesImport, type BuilderRepliesImportHandle } from './Builder
 import { AdminLoginDialog } from './AdminLoginDialog';
 import { DirectoryPicker } from './DirectoryPicker';
 import { parseBulkLoadText } from '../lib/bulk-load';
+import { findBulkDuplicateCustomIds } from '../lib/drawing-id';
 import { displayedAssignees } from '../lib/assignee-display';
 import { safeFormatDate, toValidDate } from '../lib/date';
 import { projectsApi } from '../services/api/projectsApi';
@@ -369,6 +370,26 @@ export const DrawingList: React.FC = () => {
   };
 
   const parsedBulk = useMemo(() => parseBulkLoadText(importText), [importText]);
+  const bulkDuplicates = useMemo(
+    () => findBulkDuplicateCustomIds(drawings, parsedBulk.rows),
+    [drawings, parsedBulk.rows]
+  );
+  const hasBulkDuplicates =
+    bulkDuplicates.duplicateInExisting.length > 0 || bulkDuplicates.duplicateInBatch.length > 0;
+  const bulkDuplicateMessage = useMemo(() => {
+    const parts: string[] = [];
+    if (bulkDuplicates.duplicateInExisting.length > 0) {
+      parts.push(
+        `Duplicate ID(s) already exist in this project: ${bulkDuplicates.duplicateInExisting.join(', ')}.`
+      );
+    }
+    if (bulkDuplicates.duplicateInBatch.length > 0) {
+      parts.push(
+        `Duplicate ID(s) found within pasted lines: ${bulkDuplicates.duplicateInBatch.join(', ')}.`
+      );
+    }
+    return parts.join(' ');
+  }, [bulkDuplicates]);
 
   const handleBulkImport = () => {
     const { rows, skipped } = parsedBulk;
@@ -380,6 +401,10 @@ export const DrawingList: React.FC = () => {
           ? `No valid rows found. ${skipped.length} line(s) need 4 columns (ID, Drawing No., Discipline, Title).`
           : 'Paste at least one line with 4 columns (ID, Drawing No., Discipline, Title).'
       );
+      return;
+    }
+    if (hasBulkDuplicates) {
+      setBulkLoadError(bulkDuplicateMessage);
       return;
     }
     const newDrawings: any[] = rows.map(row => ({
@@ -890,6 +915,7 @@ export const DrawingList: React.FC = () => {
       {/* Warm-Paper Slide-Over Detail Drawer */}
       <DrawingDetailDrawer
         drawing={activeDrawing}
+        drawings={drawings}
         activeProjectId={activeProjectId || ''}
         reviewers={effectiveReviewers}
         disciplines={derivedDisciplines}
@@ -927,7 +953,7 @@ export const DrawingList: React.FC = () => {
             <button
               type="button"
               className="nbButton nbButton--primary"
-              disabled={parsedBulk.rows.length === 0}
+              disabled={parsedBulk.rows.length === 0 || hasBulkDuplicates}
               onClick={handleBulkImport}
             >
               <FileUp size={13} />
@@ -944,9 +970,11 @@ export const DrawingList: React.FC = () => {
               importText.trim() !== '' && parsedBulk.rows.length === 0 && parsedBulk.skipped.length > 0;
             const message = bulkLoadError
               ? bulkLoadError
-              : invalidPaste
-                ? `No valid rows yet. ${parsedBulk.skipped.length} line(s) need 4 columns (ID, Drawing No., Discipline, Title).`
-                : '';
+              : hasBulkDuplicates
+                ? bulkDuplicateMessage
+                : invalidPaste
+                  ? `No valid rows yet. ${parsedBulk.skipped.length} line(s) need 4 columns (ID, Drawing No., Discipline, Title).`
+                  : '';
             return message ? (
               <p role="alert" className="alert error paDialogAlert">
                 {message}

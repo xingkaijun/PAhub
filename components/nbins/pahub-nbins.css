@@ -717,6 +717,62 @@
   cursor: not-allowed;
 }
 
+.paInput--error {
+  border-color: var(--nb-st-danger);
+  background: var(--nb-st-danger-bg);
+}
+
+.paInput--error:focus-visible {
+  border-color: var(--nb-st-danger);
+  box-shadow: 0 0 0 3px rgba(174, 58, 51, 0.16);
+}
+
+.paFieldError {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nb-st-danger);
+}
+
+.paBasicInfoHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--nb-paper-line);
+}
+
+.paLockToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--nb-line);
+  border-radius: 999px;
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.paLockToggle:hover {
+  border-color: var(--nb-ink-2);
+  color: var(--nb-ink-1);
+}
+
+.paLockToggle.isUnlocked {
+  background: var(--nb-accent-soft, rgba(15, 118, 110, 0.1));
+  border-color: var(--nb-accent);
+  color: var(--nb-accent);
+}
+
 .paAssigneeWrap {
   display: flex;
   flex-wrap: wrap;

@@ -594,6 +594,20 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       const failure=saveFailure(err),attempts=(previousStatus?.attempts || 0)+1;
       status({phase:'failed',lastSuccess:previousStatus?.lastSuccess,attempts,failure,reason:failureText(failure)+(err instanceof ApiError?' (HTTP '+err.status+')':''),...(retryable(failure)?{retryAt:Date.now()+retryDelay(attempts)}:{})});
       if(!retryable(failure) && failure!=='login' && failure!=='oversize')set(current=>{const pendingSaves={...current.pendingSaves};delete pendingSaves[projectId];return{pendingSaves};});
+      if (err instanceof ApiError && err.status === 409 && err.data?.code === 'DUPLICATE_CUSTOM_ID') {
+        const duplicates = Array.isArray(err.data.duplicates) ? err.data.duplicates as Array<{ id: string; customId?: string }> : [];
+        const ids = [...new Set(duplicates.map(d => d.customId).filter(Boolean))];
+        const message = ids.length
+          ? `Duplicate drawing ID: ${ids.join(', ')}. Each drawing must have a unique ID.`
+          : err.message;
+        console.warn(`[Save] ${message}`);
+        status({phase:'failed',failure:'conflict',reason:message,attempts,lastSuccess:previousStatus?.lastSuccess});
+        set({
+          error: message,
+          saveConflict: { message, drawingIds: duplicates.map(d => d.id).filter(Boolean), at: Date.now() },
+        });
+        return false;
+      }
       if (err instanceof ApiError && err.status === 409 && (err.data?.code === 'DRAWING_CONFLICT' || err.data?.code === 'CONFIG_CONFLICT') && Array.isArray(err.data.conflicts)) {
         // 整批没有写入。冲突字段换成服务端最新值并放弃本地修改，其余未冲突的修改保留，下次自动保存再发
         const conflicts = err.data.conflicts as DrawingConflict[];

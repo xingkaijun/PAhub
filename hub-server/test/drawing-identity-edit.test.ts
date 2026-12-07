@@ -71,9 +71,16 @@ function drawing(hasPcf: boolean) {
   };
 }
 
-function drawerProps(state: any, hasPcf: boolean, updates: Array<{ id: string; patch: any }>) {
+function drawerProps(
+  state: any,
+  hasPcf: boolean,
+  updates: Array<{ id: string; patch: any }>,
+  overrides: { drawing?: any; drawings?: any[] } = {},
+) {
+  const current = overrides.drawing ?? drawing(hasPcf);
   return {
-    drawing: drawing(hasPcf),
+    drawing: current,
+    drawings: overrides.drawings ?? [current],
     activeProjectId: 'proj-1',
     reviewers: ['Reviewer A'],
     disciplines: ['Hull', 'Piping'],
@@ -103,6 +110,8 @@ function loadUi() {
         stdin: {
           contents: [
             "export { DrawingDetailDrawer } from './components/DrawingDetailDrawer';",
+            "export { UnsavedChangesIndicator } from './components/UnsavedChangesIndicator';",
+            "export { findDuplicateCustomId, findBulkDuplicateCustomIds } from './lib/drawing-id';",
             "export { useStore } from './store';",
             "export { act, createElement } from 'react';",
             "export { createRoot } from 'react-dom/client';",
@@ -126,17 +135,21 @@ function loadUi() {
   return uiPromise;
 }
 
-async function mountDrawer(ui: any, state: { isEditMode: boolean; canWrite: boolean }, hasPcf: boolean) {
+async function mountDrawer(
+  ui: any,
+  state: { isEditMode: boolean; canWrite: boolean },
+  hasPcf: boolean,
+  overrides: { drawing?: any; drawings?: any[] } = {},
+) {
   const dom = installUiGlobals();
   const updates: Array<{ id: string; patch: any }> = [];
   const originalState = { isEditMode: ui.useStore.getState().isEditMode };
   ui.useStore.setState({ isEditMode: state.isEditMode });
-  const mount = dom.window.document.createElement('div');
-  dom.window.document.body.appendChild(mount);
+  const mount = dom.window.document.getElementById('root') || dom.window.document.body.appendChild(dom.window.document.createElement('div'));
   const root = ui.createRoot(mount);
   let mounted = true;
   try {
-    await ui.act(async () => root.render(ui.createElement(ui.DrawingDetailDrawer, drawerProps(state, hasPcf, updates))));
+    await ui.act(async () => root.render(ui.createElement(ui.DrawingDetailDrawer, drawerProps(state, hasPcf, updates, overrides))));
   } catch (error) {
     mounted = false;
     root.unmount();
@@ -145,6 +158,7 @@ async function mountDrawer(ui: any, state: { isEditMode: boolean; canWrite: bool
   }
   return {
     dom,
+    root,
     updates,
     async cleanup() {
       try {
@@ -166,15 +180,32 @@ function changeValue(dom: JSDOM, element: HTMLInputElement, value: string) {
   element.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 }
 
-async function uiFixture(state: { isEditMode: boolean; canWrite: boolean }, hasPcf: boolean) {
+async function uiFixture(
+  state: { isEditMode: boolean; canWrite: boolean },
+  hasPcf: boolean,
+  overrides: { drawing?: any; drawings?: any[] } = {},
+) {
   const ui = await loadUi();
-  const mounted = await mountDrawer(ui, state, hasPcf);
+  const mounted = await mountDrawer(ui, state, hasPcf, overrides);
   return { ui, ...mounted };
 }
 
-test('DrawingDetailDrawer edits ID, drawing number and title when writable', async () => {
+test('DrawingDetailDrawer locks basic info by default, hides Checked status, and edits after unlock', async () => {
   const f = await uiFixture({ isEditMode: true, canWrite: true }, false);
   try {
+    const basicIds = ['drawer-custom-id', 'drawer-drawing-no', 'drawer-title', 'drawer-discipline', 'drawer-ver'];
+    for (const id of basicIds) {
+      const el = f.dom.window.document.getElementById(id) as HTMLInputElement | HTMLSelectElement;
+      assert.equal(el.disabled, true, `${id} should be locked by default`);
+    }
+    assert.equal(f.dom.window.document.body.textContent?.includes('Checked'), false);
+
+    const lockBtn = f.dom.window.document.querySelector('[data-testid="drawer-basic-info-lock"]') as HTMLButtonElement;
+    assert.ok(lockBtn);
+    assert.equal(lockBtn.getAttribute('aria-pressed'), 'false');
+    await f.ui.act(async () => lockBtn.click());
+    assert.equal(lockBtn.getAttribute('aria-pressed'), 'true');
+
     const fields = ['drawer-custom-id', 'drawer-drawing-no', 'drawer-title'].map(id => f.dom.window.document.getElementById(id) as HTMLInputElement);
     assert.deepEqual(fields.map(input => input.value), ['001', 'D-001', 'Test drawing']);
     for (const input of fields) {
@@ -189,14 +220,24 @@ test('DrawingDetailDrawer edits ID, drawing number and title when writable', asy
       { id: 'dwg-1', patch: { drawingNo: 'D-002' } },
       { id: 'dwg-1', patch: { title: 'Revised title' } },
     ]);
+
+    // Switching to another drawing re-locks basic info.
+    const second = { ...drawing(false), id: 'dwg-2', customId: '002' };
+    await f.ui.act(async () => f.root.render(f.ui.createElement(f.ui.DrawingDetailDrawer, drawerProps({ isEditMode: true, canWrite: true }, false, f.updates, { drawing: second }))));
+    for (const id of basicIds) {
+      const el = f.dom.window.document.getElementById(id) as HTMLInputElement | HTMLSelectElement;
+      assert.equal(el.disabled, true, `${id} should re-lock on drawing change`);
+    }
   } finally {
     await f.cleanup();
   }
 });
 
-test('DrawingDetailDrawer keeps identity fields editable for PCF drawings and protects PCF-owned fields', async () => {
+test('DrawingDetailDrawer keeps identity fields editable after unlock for PCF drawings and protects PCF-owned fields', async () => {
   const f = await uiFixture({ isEditMode: true, canWrite: true }, true);
   try {
+    const lockBtn = f.dom.window.document.querySelector('[data-testid="drawer-basic-info-lock"]') as HTMLButtonElement;
+    await f.ui.act(async () => lockBtn.click());
     for (const id of ['drawer-custom-id', 'drawer-drawing-no', 'drawer-title']) {
       const input = f.dom.window.document.getElementById(id) as HTMLInputElement;
       assert.equal(input.disabled, false);
@@ -213,10 +254,77 @@ test('DrawingDetailDrawer keeps identity fields editable for PCF drawings and pr
   }
 });
 
+test('DrawingDetailDrawer detects duplicate customId and blocks onUpdate', async () => {
+  const first = drawing(false);
+  const second = { ...drawing(false), id: 'dwg-2', customId: '002', drawingNo: 'D-002' };
+  const f = await uiFixture({ isEditMode: true, canWrite: true }, false, { drawing: first, drawings: [first, second] });
+  try {
+    const lockBtn = f.dom.window.document.querySelector('[data-testid="drawer-basic-info-lock"]') as HTMLButtonElement;
+    await f.ui.act(async () => lockBtn.click());
+    const idInput = f.dom.window.document.getElementById('drawer-custom-id') as HTMLInputElement;
+    await f.ui.act(async () => changeValue(f.dom, idInput, ' 002 '));
+    assert.equal(f.updates.length, 0);
+    assert.equal(idInput.getAttribute('aria-invalid'), 'true');
+    const errEl = f.dom.window.document.querySelector('[data-testid="drawer-custom-id-error"]');
+    assert.ok(errEl);
+    assert.ok(errEl.textContent?.includes('002'));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('UnsavedChangesIndicator portals outside inert #root when drawer is open', async () => {
+  const ui = await loadUi();
+  const dom = installUiGlobals();
+  const prevState = ui.useStore.getState();
+  const dirty = new Set(['dwg-1']);
+  ui.useStore.setState({ isEditMode: true, _dirtyDrawingIds: dirty });
+  const rootEl = dom.window.document.getElementById('root')!;
+  const root = ui.createRoot(rootEl);
+  const updates: Array<{ id: string; patch: any }> = [];
+  try {
+    await ui.act(async () => {
+      root.render(ui.createElement('div', null, [
+        ui.createElement(ui.DrawingDetailDrawer, { key: 'drawer', ...drawerProps({ isEditMode: true, canWrite: true }, false, updates) }),
+        ui.createElement(ui.UnsavedChangesIndicator, { key: 'unsaved' }),
+      ]));
+    });
+    assert.equal(rootEl.inert, true);
+    const saveNowBtn = Array.from(dom.window.document.querySelectorAll('button')).find(b => b.textContent?.includes('Save Now'));
+    assert.ok(saveNowBtn, 'Save Now button should be rendered');
+    assert.equal(rootEl.contains(saveNowBtn), false, 'Save Now button must be portaled outside inert #root');
+  } finally {
+    await ui.act(async () => root.unmount());
+    ui.useStore.setState({ isEditMode: prevState.isEditMode, _dirtyDrawingIds: prevState._dirtyDrawingIds });
+    for (const [key, descriptor] of Object.entries(uiDescriptors)) descriptor ? Object.defineProperty(globalThis, key, descriptor) : Reflect.deleteProperty(globalThis, key);
+    uiDom?.window.close();
+    uiDom = undefined;
+    uiDescriptors = {};
+  }
+});
+
+test('drawing-id helpers detect existing and in-batch duplicate IDs case-insensitively', async () => {
+  const ui = await loadUi();
+  const existing = [
+    { id: 'dwg-1', customId: '001', drawingNo: 'D-001' },
+    { id: 'dwg-2', customId: 'A-10', drawingNo: 'D-002' },
+  ];
+  assert.equal(ui.findDuplicateCustomId(existing, 'dwg-1', '001'), null);
+  assert.equal(ui.findDuplicateCustomId(existing, 'dwg-1', ' a-10 ')?.id, 'dwg-2');
+  const bulk = ui.findBulkDuplicateCustomIds(existing, [
+    { customId: '001' },
+    { customId: 'NEW-1' },
+    { customId: ' new-1 ' },
+  ]);
+  assert.deepEqual(bulk.duplicateInExisting, ['001']);
+  assert.deepEqual(bulk.duplicateInBatch, ['new-1']);
+});
+
 test('DrawingDetailDrawer disables identity fields outside edit mode or without write access', async () => {
   for (const state of [{ isEditMode: false, canWrite: true }, { isEditMode: true, canWrite: false }]) {
     const f = await uiFixture(state, false);
     try {
+      assert.equal(f.dom.window.document.querySelector('[data-testid="drawer-basic-info-lock"]'), null);
       for (const id of ['drawer-custom-id', 'drawer-drawing-no', 'drawer-title']) {
         const input = f.dom.window.document.getElementById(id) as HTMLInputElement;
         assert.equal(input.disabled, true);
@@ -395,6 +503,52 @@ test('PCF planNo and planTitle updates do not overwrite drawing identity', async
     const after = drawingById(await f.project());
     assert.equal(after.drawingNo, before.drawingNo);
     assert.equal(after.title, before.title);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('PATCH rejects duplicate customId within a project and allows unrelated updates when legacy duplicates exist', async () => {
+  const f = await serverFixture();
+  try {
+    const initial = await f.project();
+    const dwg1 = drawingById(initial, 'dwg-001');
+    const dwg2 = drawingById(initial, 'dwg-002');
+    assert.ok(dwg1 && dwg2);
+
+    const dupExistingRes = await fetch('http://127.0.0.1:' + f.hub.port + '/api/projects/proj-test-001', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        updatedDrawings: [{ id: dwg1.id, changes: { customId: dwg2.customId } }],
+      }),
+    });
+    assert.equal(dupExistingRes.status, 409);
+    const dupExistingBody = await dupExistingRes.json() as any;
+    assert.equal(dupExistingBody.code, 'DUPLICATE_CUSTOM_ID');
+    assert.equal(drawingById(await f.project(), 'dwg-001').customId, dwg1.customId);
+
+    const dupBatchRes = await fetch('http://127.0.0.1:' + f.hub.port + '/api/projects/proj-test-001', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        updatedDrawings: [
+          { id: 'dwg-new-a', changes: { customId: 'BATCH-1', drawingNo: 'D-B1', title: 'Batch 1', status: 'Pending' } },
+          { id: 'dwg-new-b', changes: { customId: 'batch-1', drawingNo: 'D-B2', title: 'Batch 2', status: 'Pending' } },
+        ],
+      }),
+    });
+    assert.equal(dupBatchRes.status, 409);
+    const dupBatchBody = await dupBatchRes.json() as any;
+    assert.equal(dupBatchBody.code, 'DUPLICATE_CUSTOM_ID');
+
+    // Simulate legacy pre-existing duplicate customId; unrelated field update must still succeed.
+    f.hub.db.prepare('UPDATE drawings SET custom_id=? WHERE id=?').run(dwg2.customId, dwg1.id);
+    const unrelatedSaved = await f.request('/api/projects/proj-test-001', 'PATCH', {
+      updatedDrawings: [{ id: dwg1.id, changes: { title: 'Updated despite legacy dup' } }],
+    });
+    assert.equal(unrelatedSaved.verification.ok, true);
+    assert.equal(drawingById(await f.project(), 'dwg-001').title, 'Updated despite legacy dup');
   } finally {
     await f.cleanup();
   }
