@@ -79,6 +79,44 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
   _dirtyConfBase: {},
   saveConflict: null,
   clearSaveConflict: () => set({ saveConflict: null }),
+  bulkUndo: null,
+  clearBulkUndo: () => set({ bulkUndo: null }),
+  applyBulkChange: (label, updates) => {
+    const state = get();
+    const projectId = state.activeProjectId;
+    const drawings = state.data.projects.find(p => p.id === projectId)?.drawings || [];
+    if (!projectId || !updates.length) return;
+    const before = updates.map(u => {
+      const d = drawings.find(x => x.id === u.id);
+      return { id: u.id, changes: Object.fromEntries(Object.keys(u.changes).map(k => [k, structuredClone((d as any)?.[k])])) as Partial<Drawing> };
+    });
+    get().batchUpdateDrawings(updates);
+    set({ bulkUndo: { projectId, label, before, at: Date.now() } });
+  },
+  undoBulkChange: () => {
+    const undo = get().bulkUndo;
+    if (!undo || undo.projectId !== get().activeProjectId) return 0;
+    get().batchUpdateDrawings(undo.before);
+    set({ bulkUndo: null });
+    return undo.before.length;
+  },
+  discardUnsavedChanges: async (projectId: string) => {
+    editSnapshots.get(get)?.delete(projectId);
+    set(state => {
+      const pendingSaves = { ...state.pendingSaves }; delete pendingSaves[projectId];
+      const saveStatuses = { ...state.saveStatuses }; delete saveStatuses[projectId];
+      return {
+        pendingSaves, saveStatuses, saveConflict: null,
+        trackerWrites: Object.fromEntries(Object.entries(state.trackerWrites).filter(([, intent]) => intent.projectId !== projectId)),
+        _dirtyDrawingIds: new Set<string>(), _dirtyDrawingFields: {}, _dirtyDrawingBase: {}, _deletedDrawingIds: new Set<string>(),
+        _dirtyConf: false, _dirtyConfKeys: new Set<keyof ProjectConfig>(), _dirtyConfBase: {},
+        _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set<string>(),
+      };
+    });
+    await get().loadProject(projectId);
+    const tracker = await projectsApi.loadReviewTracker(projectId).catch(() => null);
+    if (tracker && get().activeProjectId === projectId) set({ reviewTracker: tracker });
+  },
   keepMyConflictValues: async () => {
     const conflict = get().saveConflict;
     if (!conflict?.mine?.length || !conflict.projectId || get().activeProjectId !== conflict.projectId) return false;

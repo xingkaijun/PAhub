@@ -65,6 +65,14 @@ export interface ProjectSlice {
   clearSaveConflict: () => void;
   /** Re-applies the user's own values from the last drawing conflict on top of the latest server copy, then saves. */
   keepMyConflictValues: () => Promise<boolean>;
+  /** Throws away this browser's unsaved edits for the project and loads the server copy. */
+  discardUnsavedChanges: (projectId: string) => Promise<void>;
+  /** The last bulk change (batch status, command bar), kept so it can be undone in one click. */
+  bulkUndo: { projectId: string; label: string; before: { id: string; changes: Partial<Drawing> }[]; at: number } | null;
+  /** Applies bulk changes and remembers the previous values of the changed fields for undo. */
+  applyBulkChange: (label: string, updates: { id: string; changes: Partial<Drawing> }[]) => void;
+  undoBulkChange: () => number;
+  clearBulkUndo: () => void;
   /** Shown when the server answers 404 for a project (deleted, or never saved). */
   projectNotice: { message: string; projectId: string; at: number; requiresReload?: boolean } | null;
   clearProjectNotice: () => void;

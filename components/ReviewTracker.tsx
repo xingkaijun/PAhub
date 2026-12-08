@@ -31,6 +31,8 @@ import { ShipyardPanel } from './ShipyardPanel';
 import { WorkbenchCard, WorkbenchCardGrid } from './nbins/WorkbenchCard';
 import { EmptyState } from './nbins/EmptyState';
 import { useToast } from './nbins/Toast';
+import { drawingMatchesSearch } from '../lib/drawing-search';
+import { recallView, rememberView } from '../lib/view-memory';
 
 const ADMIN_REQUIRED = 'Administrator permission required';
 
@@ -53,32 +55,6 @@ function writeSendBatch(batch: SendBatch) {
     else localStorage.removeItem(sendBatchKey(batch.projectId));
   } catch { /* storage full or blocked: the batch still lives for this page */ }
 }
-
-// 单个关键词对图纸各字段做子串匹配
-const matchTerm = (drawing: Drawing, term: string): boolean => {
-  const t = term.trim().toLowerCase();
-  if (!t) return true;
-  return (
-    drawing.customId.toLowerCase().includes(t) ||
-    drawing.title.toLowerCase().includes(t) ||
-    (!!drawing.discipline && drawing.discipline.toLowerCase().includes(t)) ||
-    drawing.assignees.some(a => a.toLowerCase().includes(t))
-  );
-};
-
-// 布尔筛选语法：'+' 为与(AND)，'/' 为或(OR)，AND 优先级高于 OR。
-// 例：owner+shell = 同时匹配；owner/shell = 匹配任一；a+b/c = (a 且 b) 或 c
-const matchFilter = (drawing: Drawing, filterText: string): boolean => {
-  const raw = filterText.trim();
-  if (!raw) return true;
-  const orGroups = raw.split('/').map(g => g.trim()).filter(Boolean);
-  if (orGroups.length === 0) return true;
-  return orGroups.some(group => {
-    const andTerms = group.split('+').map(t => t.trim()).filter(Boolean);
-    if (andTerms.length === 0) return true;
-    return andTerms.every(term => matchTerm(drawing, term));
-  });
-};
 
 export const ReviewTracker: React.FC = () => {
   const toast = useToast();
@@ -112,10 +88,13 @@ export const ReviewTracker: React.FC = () => {
   const assigneeName = (id: string) =>
     session?.mode === 'kjx' ? currentProject?.conf.reviewers.find(r => r.id === id)?.name || id : id;
 
-  const [filterText, setFilterText] = useState('');
-  const [showReady, setShowReady] = useState(true);
-  const [showUrgeOnly, setShowUrgeOnly] = useState(false);
-  const [focusFilter, setFocusFilter] = useState<FocusFilter>('all');
+  const trackerViewKey = 'tracker.' + (activeProjectId || '');
+  const initialView = recallView(trackerViewKey, { text: '', ready: true, urge: false, focus: 'all' as FocusFilter });
+  const [filterText, setFilterText] = useState(initialView.text);
+  const [showReady, setShowReady] = useState(initialView.ready);
+  const [showUrgeOnly, setShowUrgeOnly] = useState(initialView.urge);
+  const [focusFilter, setFocusFilter] = useState<FocusFilter>(initialView.focus);
+  useEffect(() => { rememberView(trackerViewKey, { text: filterText, ready: showReady, urge: showUrgeOnly, focus: focusFilter }); }, [trackerViewKey, filterText, showReady, showUrgeOnly, focusFilter]);
   const [sendPhase, setSendPhase] = useState<'saving' | 'verifying' | 'packing' | null>(null);
   // Kept per project in localStorage, so a batch whose save failed can still be finished after a tab switch or reload.
   const [lastSendBatch, setLastSendBatchState] = useState<SendBatch | null>(() => readSendBatch(activeProjectId));
@@ -158,8 +137,9 @@ export const ReviewTracker: React.FC = () => {
   // 筛选后的图纸（支持布尔语法：+ 与、/ 或）
   const filteredDrawings = useMemo(() => {
     if (!filterText.trim()) return reviewingDrawings;
-    return reviewingDrawings.filter(d => matchFilter(d, filterText));
-  }, [reviewingDrawings, filterText]);
+    const nameOf = (id: string) => currentProject?.conf.reviewers.find(r => r.id === id)?.name;
+    return reviewingDrawings.filter(d => drawingMatchesSearch(d, filterText, nameOf));
+  }, [reviewingDrawings, filterText, currentProject?.conf.reviewers]);
 
   // 按 ready / not ready 分组
   const { readyDrawings, pendingDrawings } = useMemo(() => {

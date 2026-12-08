@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useStore } from '../store';
 import { describeAuditEntry } from '../lib/auditLogDescribe';
 import type { AuditEntry } from '../types';
+import { mergeNewest } from '../lib/audit-merge';
 import { actorLabel, actorOptions, filterActor, actorExport, spreadsheetCell } from '../lib/auditActors';
 import {
     Calendar,
@@ -87,7 +88,7 @@ export const DailyLogReport: React.FC = () => {
     const [expandRaw, setExpandRaw] = useState(true);
     const [nextCursor, setNextCursor] = useState<string>();
     const [refreshVersion, setRefreshVersion] = useState(0);
-    const generation = useRef(0), loadingMore = useRef(false);
+    const generation = useRef(0), loadingMore = useRef(false), queryKey = useRef(''), loadedOnce = useRef(false);
 
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -129,24 +130,37 @@ export const DailyLogReport: React.FC = () => {
         if (logSource !== 'server' || !activeProjectId) return;
 
         let cancelled = false;
-        generation.current++;
-        setNextCursor(undefined);
-        setServerEntries([]);
+        const key = [logSource, activeProjectId, startDate, endDate].join('|');
+        // A live change only adds the newest entries on top: pages already loaded with "Load more" stay.
+        const merge = queryKey.current === key && loadedOnce.current;
+        queryKey.current = key;
+        if (!merge) {
+            generation.current++;
+            loadedOnce.current = false;
+            setNextCursor(undefined);
+            setServerEntries([]);
+        }
         const fromISO = startOfDay(parseISO(startDate)).toISOString();
         const toISO = addDays(startOfDay(parseISO(endDate)), 1).toISOString();
 
-        setServerLoading(true);
+        if (!merge) setServerLoading(true);
         setServerError(null);
+        const version = generation.current;
         loadAuditLog(activeProjectId, fromISO, toISO).then(result => {
-            if (cancelled) return;
-            setServerEntries(result.entries);
-            setServerTruncated(result.truncated);
-            setNextCursor(result.nextCursor);
+            if (cancelled || version !== generation.current) return;
+            if (merge) {
+                if (!result.error) setServerEntries(entries => mergeNewest(entries, result.entries));
+            } else {
+                setServerEntries(result.entries);
+                setServerTruncated(result.truncated);
+                setNextCursor(result.nextCursor);
+                loadedOnce.current = !result.error;
+            }
             setServerError(result.error || null);
             setServerLoading(false);
         });
 
-        return () => { cancelled = true; generation.current++; };
+        return () => { cancelled = true; };
     }, [logSource, activeProjectId, startDate, endDate, loadAuditLog, refreshVersion]);
 
     // 数据聚合引擎（transition 筛选前，供 KPI 计数与筛选共用）

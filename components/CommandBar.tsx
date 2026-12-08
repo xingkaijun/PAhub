@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Terminal, Send } from 'lucide-react';
 import { useStore } from '../store';
 import { DrawingStatus } from '../types';
+import { describeMisses, matchesAssignee, resolveDrawings, resolveReviewers, splitTokens } from '../lib/command-targets';
 import { useToast } from './nbins/Toast';
 
 export type ManualOwnershipField = 'comments' | 'version' | 'round';
@@ -47,9 +48,18 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
     deleteRemark,
     updateDrawing,
     batchUpdateDrawings,
+    applyBulkChange,
     setFilterQuery,
     isEditMode,
+    session,
   } = useStore();
+  const kjx = session?.mode === 'kjx';
+  const people = React.useMemo(() => {
+    const listed = ((activeProjectId && data.projects.find(p => p.id === activeProjectId)?.conf?.reviewers) || data.settings.reviewers || []) as Array<string | { id: string; name: string }>;
+    const names = data.projects.find(p => p.id === activeProjectId)?.assigneeNames || {};
+    const extra = Object.entries(names).filter(([id]) => !listed.some(p => (typeof p === 'string' ? p : p.id) === id)).map(([id, name]) => ({ id, name }));
+    return [...listed, ...(kjx ? extra : [])].filter(p => !(typeof p === 'string' ? p : p.id).startsWith('__'));
+  }, [activeProjectId, data.projects, data.settings.reviewers, kjx]);
   const kjxCanCommand = useStore(state => state.session?.mode !== 'kjx' || state.can('bulk.command'));
   const activeProject = data.projects.find(p => p.id === activeProjectId);
 
@@ -95,26 +105,21 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
         a: 'Approved',
       };
       const targetStatus = statusMap[cmd.toLowerCase()];
-      const targetIds = idString.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-
-      const matchedIds: string[] = [];
-      targetIds.forEach(id => {
-        const drawing = activeProject.drawings.find(
-          d =>
-            d.customId.toLowerCase() === id.toLowerCase() ||
-            d.drawingNo.toLowerCase() === id.toLowerCase()
-        );
-        if (drawing) {
-          updateDrawing(drawing.id, { status: targetStatus });
-          matchedIds.push(drawing.id);
-        }
-      });
-      if (matchedIds.length > 0) {
-        onFlashDrawings?.(matchedIds);
-        setInput('');
-        toast.success(`Updated ${matchedIds.length} drawing(s) to ${targetStatus}.`);
+      const { found, missing } = resolveDrawings(activeProject.drawings, splitTokens(idString));
+      const misses = describeMisses(missing);
+      if (found.length === 0) {
+        toast.error(`No drawings changed; ${misses || 'no IDs given'}.`);
         return;
       }
+      const changed = found.filter(d => d.status !== targetStatus);
+      applyBulkChange(`Moved ${changed.length} drawing(s) to ${targetStatus}`, changed.map(d => ({ id: d.id, changes: { status: targetStatus } })));
+      onFlashDrawings?.(found.map(d => d.id));
+      setInput('');
+      if (misses) toast.error(`Updated ${changed.length} drawing(s) to ${targetStatus}; ${misses}.`);
+      else toast.success(`Updated ${changed.length} drawing(s) to ${targetStatus}. Undo is in the bar above the table.`);
+      // @W only changes the status; it does not build the shipyard archive (no confirm dialogs in the command bar).
+      if (targetStatus === 'Waiting Reply' && changed.length) toast.info('No PCF archive was created. To send drawings to the shipyard, use Send All in Review Tracker.');
+      return;
     }
 
     // 2. Generic Multi-Target Command Parsing
@@ -122,17 +127,9 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
     if (genericMatch) {
       const [, idPart, actionPart] = genericMatch;
 
-      const targetIds = idPart.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-      const validDrawings = targetIds
-        .map(id =>
-          activeProject.drawings.find(
-            d =>
-              d.customId.toLowerCase() === id.toLowerCase() ||
-              d.drawingNo.toLowerCase() === id.toLowerCase() ||
-              d.drawingNo.toLowerCase().includes(id.toLowerCase())
-          )
-        )
-        .filter((d): d is NonNullable<typeof d> => !!d);
+      const targets = resolveDrawings(activeProject.drawings, splitTokens(idPart), true);
+      const validDrawings = targets.found;
+      const misses = describeMisses(targets.missing, targets.ambiguous);
 
       if (validDrawings.length > 0) {
         let actionHandled = false;
@@ -222,8 +219,16 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
         const assignMatch = actionPart.match(/^(assign|to|add|plus|rm|drop)[:：]\s*(.+)$/i);
         if (!actionHandled && assignMatch) {
           const [, cmd, namesStr] = assignMatch;
-          const names = namesStr.split(/[,，\s]+/).map(n => n.trim()).filter(Boolean);
+          const typed = splitTokens(namesStr);
           const command = cmd.toLowerCase();
+          const removing = command === 'rm' || command === 'drop';
+          // Only people on this project's reviewer list can be assigned.
+          const resolved = resolveReviewers(typed, people, kjx);
+          if (!removing && resolved.unknown.length) {
+            toast.error(`Not on this project's reviewer list: ${resolved.unknown.join(', ')}. Add them in Settings first.`);
+            return;
+          }
+          const names = resolved.values;
 
           const updates = validDrawings.map(d => {
             let newAssignees = [...(d.assignees || [])];
@@ -232,17 +237,15 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
               newAssignees = names;
             } else if (command === 'add' || command === 'plus') {
               names.forEach(name => {
-                if (!newAssignees.some(a => a.toLowerCase() === name.toLowerCase())) {
-                  newAssignees.push(name);
-                }
+                if (!newAssignees.includes(name)) newAssignees.push(name);
               });
-            } else if (command === 'rm' || command === 'drop') {
-              newAssignees = newAssignees.filter(a => !names.some(n => n.toLowerCase() === a.toLowerCase()));
+            } else if (removing) {
+              newAssignees = newAssignees.filter(a => !typed.some(t => matchesAssignee(a, t, people)));
             }
             return { id: d.id, changes: { assignees: newAssignees } };
           });
 
-          batchUpdateDrawings(updates);
+          applyBulkChange(`Updated reviewers on ${updates.length} drawing(s)`, updates);
           actionHandled = true;
           toast.success(`Updated reviewers on ${validDrawings.length} drawing(s).`);
         }
@@ -257,6 +260,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
         if (actionHandled) {
           onFlashDrawings?.(matchedIds);
           setInput('');
+          if (misses) toast.error(`Some targets were skipped; ${misses}.`);
           return;
         }
       }
@@ -266,37 +270,37 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
       if (validDrawings.length === 0) {
         const assigneeBatchMatch = actionPart.match(/^(add|rm)[:：]\s*(.+)$/i);
         if (assigneeBatchMatch) {
-          const assigneeName = idPart;
           const action = assigneeBatchMatch[1].toLowerCase();
-          const batchTargetIds = assigneeBatchMatch[2].split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-
-          const updates: { id: string; changes: Partial<typeof activeProject.drawings[0]> }[] = [];
-          activeProject.drawings.forEach(d => {
-            if (d.customId && batchTargetIds.some(id => id.toLowerCase() === d.customId.toLowerCase())) {
-              const current = d.assignees || [];
-              let newAssignees = [...current];
-
-              if (action === 'add') {
-                if (!current.some(a => a.toLowerCase() === assigneeName.toLowerCase())) {
-                  newAssignees.push(assigneeName);
-                }
-              } else if (action === 'rm') {
-                newAssignees = current.filter(a => a.toLowerCase() !== assigneeName.toLowerCase());
-              }
-
-              if (newAssignees.length !== current.length) {
-                updates.push({ id: d.id, changes: { assignees: newAssignees } });
-              }
+          const { found, missing, ambiguous } = resolveDrawings(activeProject.drawings, splitTokens(assigneeBatchMatch[2]));
+          let value = idPart, label = idPart;
+          if (action === 'add') {
+            const resolved = resolveReviewers([idPart], people, kjx);
+            if (resolved.unknown.length) {
+              toast.error(`${idPart} is not on this project's reviewer list. Add them in Settings first.`);
+              return;
             }
-          });
-
+            value = resolved.values[0];
+            label = people.map(p => (typeof p === 'string' ? { id: p, name: p } : p)).find(p => p.id === value)?.name || value;
+          }
+          const updates: { id: string; changes: Partial<typeof activeProject.drawings[0]> }[] = [];
+          for (const d of found) {
+            const current = d.assignees || [];
+            const next = action === 'add'
+              ? (current.includes(value) ? current : [...current, value])
+              : current.filter(a => !matchesAssignee(a, idPart, people));
+            if (next.length !== current.length) updates.push({ id: d.id, changes: { assignees: next } });
+          }
+          const batchMisses = describeMisses(missing, ambiguous);
           if (updates.length > 0) {
-            batchUpdateDrawings(updates);
+            applyBulkChange(`${action === 'add' ? 'Added' : 'Removed'} ${label} on ${updates.length} drawing(s)`, updates);
             onFlashDrawings?.(updates.map(u => u.id));
             setInput('');
-            toast.success(`Updated ${assigneeName} across ${updates.length} drawing(s).`);
+            if (batchMisses) toast.error(`Updated ${label} on ${updates.length} drawing(s); ${batchMisses}.`);
+            else toast.success(`Updated ${label} across ${updates.length} drawing(s).`);
             return;
           }
+          toast.error(batchMisses ? `Nothing changed; ${batchMisses}.` : 'Nothing changed.');
+          return;
         }
 
         toast.error(`No matching drawing found for "${idPart}".`);

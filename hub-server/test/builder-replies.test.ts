@@ -304,3 +304,14 @@ test('single-file import from Waiting Reply logs the status move; an import with
     assert.equal(builderReplyRows(f,'dwg-001')[0].status,'Waiting Reply -> Reviewing');assert.equal(builderReplyRows(f,'dwg-004').length,0);
   } finally { await f.cleanup(); }
 });
+
+test('a skipped reply does not come back in the pending list', async () => {
+  const f=await fixture(); try { const x=await f.record('dwg-001'),live=(await (await fetch(f.origin+x.base+'data',{headers:f.auth})).json()) as any;
+    await f.post(x.base+'ops',{clientId:'other',baseRev:live.rev,batchId:randomUUID(),ops:[{type:'record.delete',commentId:x.commentId,deleteId:randomUUID(),baseRev:live.data.hub.entities['comment:'+x.commentId+':record'].rev}]});
+    const set=await f.preview([{name:'skipme.html',body:f.reply(x,'late reply')}]); assert.equal(set.value.files[0].category,'conflict');
+    const skipped=await fetch(f.origin+'/api/projects/proj-test-001/builder-replies/'+set.value.importSetId+'/skip',{method:'POST',headers:{...f.auth,'Content-Type':'application/json'},body:JSON.stringify({fileId:set.value.files[0].id,id:set.value.files[0].id})});
+    assert.equal(skipped.status,200,await skipped.clone().text());
+    const pending=await (await fetch(f.origin+'/api/projects/proj-test-001/builder-replies/pending',{headers:f.auth})).json() as any[];
+    assert.ok(!pending.some(row=>row.fileName==='skipme.html'));
+  } finally { await f.cleanup(); }
+});

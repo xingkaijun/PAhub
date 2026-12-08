@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { drawingMatchesSearch } from '../lib/drawing-search';
+import { recallView, rememberView } from '../lib/view-memory';
+import { describeMisses, matchesAssignee, resolveDrawings, resolveReviewers, splitTokens } from '../lib/command-targets';
 import { Check,
   FileUp,
   FilterX,
@@ -62,16 +65,26 @@ export const DrawingList: React.FC = () => {
     isEditMode,
     reviewTracker,
     batchUpdateDrawings,
+    applyBulkChange,
+    undoBulkChange,
+    clearBulkUndo,
+    bulkUndo,
     loadReviewTracker,
     toggleAssigneeDone,
     pcfPresence,
   } = useStore();
 
   const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set<string>());
-  const [disciplineFilter, setDisciplineFilter] = useState<string | null>(null);
-  const [statusFilters, setStatusFilters] = useState<Set<string>>(() => new Set<string>());
-  const [daysSortDirection, setDaysSortDirection] = useState<'none' | 'asc' | 'desc'>('none');
-  const [lastChangeSortDirection, setLastChangeSortDirection] = useState<'none' | 'asc' | 'desc'>('none');
+  const savedView = () => recallView('inventory.' + (activeProjectId || ''), { discipline: null as string | null, statuses: [] as string[], days: 'none' as 'none' | 'asc' | 'desc', lastChange: 'none' as 'none' | 'asc' | 'desc' });
+  const [disciplineFilter, setDisciplineFilter] = useState<string | null>(() => savedView().discipline);
+  const [statusFilters, setStatusFilters] = useState<Set<string>>(() => new Set<string>(savedView().statuses));
+  const [daysSortDirection, setDaysSortDirection] = useState<'none' | 'asc' | 'desc'>(() => savedView().days);
+  const [lastChangeSortDirection, setLastChangeSortDirection] = useState<'none' | 'asc' | 'desc'>(() => savedView().lastChange);
+  const viewProject = useRef(activeProjectId);
+  useEffect(() => {
+    if (viewProject.current !== activeProjectId) return; // the project-switch effect restores first
+    rememberView('inventory.' + (activeProjectId || ''), { discipline: disciplineFilter, statuses: [...statusFilters], days: daysSortDirection, lastChange: lastChangeSortDirection });
+  }, [activeProjectId, disciplineFilter, statusFilters, daysSortDirection, lastChangeSortDirection]);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -113,6 +126,10 @@ export const DrawingList: React.FC = () => {
         : reviewers,
     [kjx, reviewers, project?.assigneeNames]
   );
+  const reviewerNameOf = useMemo(() => {
+    const names = new Map(effectiveReviewers.map(r => (typeof r === 'string' ? [r, r] : [r.id, r.name]) as [string, string]));
+    return (assignee: string) => names.get(assignee);
+  }, [effectiveReviewers]);
 
   // Initialize defaultAssignees when Team Setup opens
   useEffect(() => {
@@ -152,8 +169,14 @@ export const DrawingList: React.FC = () => {
   useEffect(() => {
     setSelectedIds(new Set());
     setActiveDrawingId(null);
-    setDisciplineFilter(null);
-    setStatusFilters(new Set());
+    if (viewProject.current !== activeProjectId) {
+      viewProject.current = activeProjectId;
+      const view = savedView();
+      setDisciplineFilter(view.discipline);
+      setStatusFilters(new Set(view.statuses));
+      setDaysSortDirection(view.days);
+      setLastChangeSortDirection(view.lastChange);
+    }
   }, [activeProjectId]);
 
   const flashDrawings = useCallback((ids: string[]) => {
@@ -172,17 +195,11 @@ export const DrawingList: React.FC = () => {
   const matchesSearchQuery = useCallback(
     (d: Drawing) => {
       if (!filterQuery) return true;
-      const lowerSearch = filterQuery.toLowerCase();
-      return (
-        d.drawingNo.toLowerCase().includes(lowerSearch) ||
-        d.title.toLowerCase().includes(lowerSearch) ||
-        d.discipline.toLowerCase().includes(lowerSearch) ||
-        d.customId.toLowerCase().includes(lowerSearch) ||
-        (d.assignees && d.assignees.some(a => a.toLowerCase().includes(lowerSearch))) ||
-        (d.remarks && d.remarks.some(r => r.content.toLowerCase().includes(lowerSearch)))
-      );
+      // Commands typed into the box (@name add:...) are not searches.
+      if (/^@[^\s]+\s+(add|rm)[:：]/i.test(filterQuery.trim())) return true;
+      return drawingMatchesSearch(d, filterQuery, reviewerNameOf);
     },
-    [filterQuery]
+    [filterQuery, reviewerNameOf]
   );
 
   const isReadyDrawing = useCallback(
@@ -362,11 +379,23 @@ export const DrawingList: React.FC = () => {
       toast.error(ADMIN_REQUIRED);
       return;
     }
-    const ids: string[] = Array.from(selectedIds);
-    batchUpdateDrawings(ids.map(id => ({ id, changes: { status } })));
-    flashDrawings(ids);
+    // Only rows the user can see right now: a filter change must not carry hidden rows into a batch.
+    const visible = new Set(filteredDrawings.map(d => d.id));
+    const ids: string[] = (Array.from(selectedIds) as string[]).filter(id => visible.has(id));
+    const hidden = selectedIds.size - ids.length;
+    const targets = ids.filter(id => drawings.find(d => d.id === id)?.status !== status);
+    if (targets.length === 0) {
+      toast.info(hidden ? `The ${hidden} selected drawing(s) are hidden by the current filters. Nothing changed.` : `All selected drawings are already ${status}.`);
+      return;
+    }
+    const warning = status === 'Waiting Reply'
+      ? '\n\nThis does not create the builder PCF archive. To send drawings to the shipyard, use Send All in Review Tracker.'
+      : '';
+    if (!window.confirm(`Move ${targets.length} drawing(s) to ${status}?` + (hidden ? `\n${hidden} selected drawing(s) hidden by filters will be left as they are.` : '') + warning)) return;
+    applyBulkChange(`Moved ${targets.length} drawing(s) to ${status}`, targets.map(id => ({ id, changes: { status } })));
+    flashDrawings(targets);
     setSelectedIds(new Set());
-    toast.success(`Moved ${ids.length} selected drawing(s) to ${status}.`);
+    toast.success(`Moved ${targets.length} drawing(s) to ${status}. Use Undo in the selection bar to reverse it.`);
   };
 
   const parsedBulk = useMemo(() => parseBulkLoadText(importText), [importText]);
@@ -648,41 +677,43 @@ export const DrawingList: React.FC = () => {
                   onKeyDown={e => {
                     if (e.key !== 'Enter') return;
                     const query = filterQuery.trim();
-                    const match = query.match(/^@([\w.\-]+)\s+(add|rm):(.+)$/i);
+                    // Any non-space name, so Chinese names work too.
+                    const match = query.match(/^@(\S+)\s+(add|rm)[:：](.+)$/i);
                     if (!match) return;
                     e.preventDefault();
                     if (!isEditMode) {
                       toast.error(ADMIN_REQUIRED);
                       return;
                     }
-                    const assignee = match[1];
+                    if (!project) return;
                     const action = match[2].toLowerCase();
-                    const targetIds = match[3]
-                      .split(/[\s,，]+/)
-                      .filter(Boolean)
-                      .map(id => id.toLowerCase());
-
-                    if (targetIds.length > 0 && project) {
-                      const updates: { id: string; changes: Partial<Drawing> }[] = [];
-                      project.drawings.forEach(d => {
-                        if (d.customId && targetIds.includes(d.customId.toLowerCase())) {
-                          const currentAssignees = d.assignees || [];
-                          let newAssignees = [...currentAssignees];
-                          if (action === 'add' && !currentAssignees.includes(assignee)) {
-                            newAssignees.push(assignee);
-                            updates.push({ id: d.id, changes: { assignees: newAssignees } });
-                          } else if (action === 'rm' && currentAssignees.includes(assignee)) {
-                            newAssignees = currentAssignees.filter(a => a !== assignee);
-                            updates.push({ id: d.id, changes: { assignees: newAssignees } });
-                          }
-                        }
-                      });
-                      if (updates.length > 0) {
-                        batchUpdateDrawings(updates);
-                        flashDrawings(updates.map(u => u.id));
-                        setFilterQuery('');
-                        toast.success(`Updated ${assignee} on ${updates.length} drawing(s).`);
+                    const { found, missing, ambiguous } = resolveDrawings(project.drawings, splitTokens(match[3]));
+                    const updates: { id: string; changes: Partial<Drawing> }[] = [];
+                    let label = match[1];
+                    if (action === 'add') {
+                      const { values, unknown } = resolveReviewers([match[1]], effectiveReviewers, kjx);
+                      if (unknown.length) {
+                        toast.error(`${match[1]} is not on this project's reviewer list. Add them in Settings first.`);
+                        return;
                       }
+                      const value = values[0];
+                      label = reviewerNameOf(value) || value;
+                      for (const d of found) if (!(d.assignees || []).includes(value)) updates.push({ id: d.id, changes: { assignees: [...(d.assignees || []), value] } });
+                    } else {
+                      for (const d of found) {
+                        const next = (d.assignees || []).filter(a => !matchesAssignee(a, match[1], effectiveReviewers));
+                        if (next.length !== (d.assignees || []).length) updates.push({ id: d.id, changes: { assignees: next } });
+                      }
+                    }
+                    const misses = describeMisses(missing, ambiguous);
+                    if (updates.length > 0) {
+                      applyBulkChange(`${action === 'add' ? 'Added' : 'Removed'} ${label} on ${updates.length} drawing(s)`, updates);
+                      flashDrawings(updates.map(u => u.id));
+                      setFilterQuery('');
+                      if (misses) toast.error(`Updated ${label} on ${updates.length} drawing(s); ${misses}.`);
+                      else toast.success(`Updated ${label} on ${updates.length} drawing(s).`);
+                    } else {
+                      toast.error(misses ? `Nothing changed; ${misses}.` : 'Nothing changed.');
                     }
                   }}
                 />
@@ -747,10 +778,37 @@ export const DrawingList: React.FC = () => {
             </div>
           </div>
 
+          {bulkUndo && bulkUndo.projectId === activeProjectId && selectedIds.size === 0 && (
+            <div className="nbSelectionBar" role="status" aria-label="Last bulk change">
+              <div className="nbSelectionBar__left">
+                <span>{bulkUndo.label}</span>
+              </div>
+              <div className="nbSelectionBar__actions">
+                <button
+                  type="button"
+                  className="nbButton"
+                  disabled={!isEditMode || !canWrite}
+                  onClick={() => {
+                    const ids = bulkUndo.before.map(b => b.id);
+                    const n = undoBulkChange();
+                    if (n) { flashDrawings(ids); toast.success(`Undid the change on ${n} drawing(s).`); }
+                  }}
+                >
+                  Undo
+                </button>
+                <button type="button" className="nbButton" onClick={clearBulkUndo} aria-label="Dismiss">
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
           {selectedIds.size > 0 && (
             <div className="nbSelectionBar" role="region" aria-label="Batch selection actions">
               <div className="nbSelectionBar__left">
-                <span>{selectedIds.size} drawing(s) selected</span>
+                <span>
+                  {selectedIds.size} drawing(s) selected
+                  {(() => { const visible = new Set(filteredDrawings.map(d => d.id)); const hidden = [...selectedIds].filter(id => !visible.has(id)).length; return hidden ? ` · ${hidden} hidden by filters (not affected)` : ''; })()}
+                </span>
               </div>
               <div className="nbSelectionBar__actions">
                 <button

@@ -185,7 +185,8 @@ export class PcfBuilderReplies {
     const root = path.join(this.storage.dataDir, 'pcf', projectId, 'imports');
     if (!existsSync(root)) return [];
     return readdirSync(root, { withFileTypes: true }).filter(x => x.isDirectory()).flatMap(x => { try { const m = JSON.parse(readFileSync(path.join(root, x.name, 'manifest.json'), 'utf8')); return m.rows.filter((r: any) => {
-      if (!['conflict','skipped','owner-tampered'].includes(r.category)) return false;
+      // A reply the user skipped stays skipped; importing the file again brings it back.
+      if (!['conflict','owner-tampered'].includes(r.category)) return false;
       if (r.exportId && r.contentHash && this.exchange.builderRepeat(r.exportId, r)) return false;
       if (r.exportId && !r.contentHash) {
         // Manifests from before reply versioning have no content hash to query.

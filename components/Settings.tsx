@@ -35,6 +35,7 @@ export const Settings: React.FC = () => {
     data,
     updateSettings,
     updateProjectConfig,
+    batchUpdateDrawings,
     saveActiveProject,
     loadProject,
     isLoading,
@@ -167,29 +168,38 @@ export const Settings: React.FC = () => {
   const removeItem = (type: 'reviewers' | 'holidays', value: string) => {
     if (type === 'reviewers') {
       const list = (activeSettings.reviewers || []) as Array<Reviewer | string>;
+      const removed = list.find(r => (typeof r === 'string' ? r : r.id) === value || (typeof r === 'string' ? r : r.name) === value);
+      // Assignments may hold the reviewer's id (signed-in mode) or name (classic mode).
+      const keys = new Set([value, ...(removed ? [typeof removed === 'string' ? removed : removed.id, typeof removed === 'string' ? removed : removed.name] : [])]);
       const newList = list.filter(r => {
         const rId = typeof r === 'string' ? r : r.id;
         const rName = typeof r === 'string' ? r : r.name;
         return rId !== value && rName !== value;
       }) as Reviewer[];
       if (project) {
-        updateProjectConfig(
-          project.id,
-          kjx
-            ? {
-                reviewers: newList,
-                disciplineDefaults: Object.fromEntries(
-                  Object.entries(project.conf.disciplineDefaults).filter(([, id]) => id !== value)
-                ),
-                defaultAssignees: Object.fromEntries(
-                  Object.entries(project.conf.defaultAssignees || {}).map(([discipline, ids]) => [
-                    discipline,
-                    ids.filter(id => id !== value),
-                  ])
-                ),
-              }
-            : { reviewers: newList }
-        );
+        const assigned = project.drawings.filter(d => (d.assignees || []).some(a => keys.has(a)));
+        const label = removed ? (typeof removed === 'string' ? removed : removed.name) : value;
+        if (assigned.length > 0) {
+          const reviewing = assigned.filter(d => d.status === 'Reviewing').length;
+          const ok = window.confirm(
+            `${label} is assigned to ${assigned.length} drawing(s)` + (reviewing ? `, ${reviewing} still in Reviewing` : '') + '.\n\n' +
+            'Removing them also takes them off those drawings and clears their sign-offs, so nothing waits on someone who is no longer on the team.\n\nContinue?'
+          );
+          if (!ok) return;
+          batchUpdateDrawings(assigned.map(d => ({ id: d.id, changes: { assignees: (d.assignees || []).filter(a => !keys.has(a)) } })));
+        }
+        updateProjectConfig(project.id, {
+          reviewers: newList,
+          disciplineDefaults: Object.fromEntries(
+            Object.entries(project.conf.disciplineDefaults || {}).filter(([, id]) => !keys.has(id as string))
+          ),
+          defaultAssignees: Object.fromEntries(
+            Object.entries(project.conf.defaultAssignees || {}).map(([discipline, ids]) => [
+              discipline,
+              (ids || []).filter(id => !keys.has(id)),
+            ])
+          ),
+        });
       } else {
         updateSettings({ reviewers: newList });
       }
@@ -279,13 +289,20 @@ export const Settings: React.FC = () => {
 
   const handleCloudFetch = async () => {
     if (!activeProjectId) return;
-    const confirmed = window.confirm(
-      '⚠️ Warning: fetching from the cloud will overwrite local changes that have not been saved.\n\nContinue?'
-    );
-    if (!confirmed) return;
+    // Unsaved edits are kept on a normal fetch; throwing them away is a separate, explicit choice.
+    const unsaved = useStore.getState().getUnsavedChangesCount();
+    let discard = false;
+    if (unsaved > 0) {
+      discard = window.confirm(
+        `You have ${unsaved} unsaved change(s) on this computer.\n\n` +
+        'OK: discard them and load the server copy.\nCancel: keep them (they are not touched).'
+      );
+      if (!discard) return;
+    }
     try {
-      await loadProject(activeProjectId);
-      toast.success('Cloud fetch complete.');
+      if (discard) await useStore.getState().discardUnsavedChanges(activeProjectId);
+      else await loadProject(activeProjectId);
+      toast.success(discard ? 'Local changes discarded. Loaded the server copy.' : 'Cloud fetch complete.');
     } catch (e: unknown) {
       toast.error(`Cloud fetch failed: ${e instanceof Error ? e.message : String(e)}`);
     }
