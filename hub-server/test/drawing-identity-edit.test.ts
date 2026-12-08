@@ -180,6 +180,10 @@ function changeValue(dom: JSDOM, element: HTMLInputElement, value: string) {
   element.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 }
 
+function blurInput(dom: JSDOM, element: HTMLInputElement) {
+  element.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true }));
+}
+
 async function uiFixture(
   state: { isEditMode: boolean; canWrite: boolean },
   hasPcf: boolean,
@@ -213,6 +217,8 @@ test('DrawingDetailDrawer locks basic info by default, hides Checked status, and
       assert.equal(input.readOnly, false);
     }
     await f.ui.act(async () => changeValue(f.dom, fields[0], '002'));
+    assert.deepEqual(f.updates, [], 'ID keystrokes stay in the draft until editing ends');
+    await f.ui.act(async () => blurInput(f.dom, fields[0]));
     await f.ui.act(async () => changeValue(f.dom, fields[1], 'D-002'));
     await f.ui.act(async () => changeValue(f.dom, fields[2], 'Revised title'));
     assert.deepEqual(f.updates, [
@@ -268,6 +274,30 @@ test('DrawingDetailDrawer detects duplicate customId and blocks onUpdate', async
     const errEl = f.dom.window.document.querySelector('[data-testid="drawer-custom-id-error"]');
     assert.ok(errEl);
     assert.ok(errEl.textContent?.includes('002'));
+    await f.ui.act(async () => blurInput(f.dom, idInput));
+    assert.equal(f.updates.length, 0);
+    assert.equal(idInput.value, '001', 'a conflicting ID falls back to the stored one');
+    assert.equal(f.dom.window.document.querySelector('[data-testid="drawer-custom-id-error"]'), null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('DrawingDetailDrawer never saves a half-typed ID on the way to a duplicate', async () => {
+  const first = drawing(false);
+  const second = { ...drawing(false), id: 'dwg-2', customId: '002', drawingNo: 'D-002' };
+  const f = await uiFixture({ isEditMode: true, canWrite: true }, false, { drawing: first, drawings: [first, second] });
+  try {
+    const lockBtn = f.dom.window.document.querySelector('[data-testid="drawer-basic-info-lock"]') as HTMLButtonElement;
+    await f.ui.act(async () => lockBtn.click());
+    const idInput = f.dom.window.document.getElementById('drawer-custom-id') as HTMLInputElement;
+    for (const value of ['', '0', '00', '002']) await f.ui.act(async () => changeValue(f.dom, idInput, value));
+    await f.ui.act(async () => blurInput(f.dom, idInput));
+    assert.deepEqual(f.updates, []);
+    assert.equal(idInput.value, '001');
+    for (const value of ['00', '003']) await f.ui.act(async () => changeValue(f.dom, idInput, value));
+    await f.ui.act(async () => blurInput(f.dom, idInput));
+    assert.deepEqual(f.updates, [{ id: 'dwg-1', patch: { customId: '003' } }]);
   } finally {
     await f.cleanup();
   }

@@ -5,6 +5,7 @@ import { mergeProjectPreservingDirty } from '../lib/merge-project';
 import { calculateDeadline, projectDateKey } from '../lib/deadline';
 import { buildDrawingPatch, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
 import { describeDrawingConflicts } from '../lib/project-save';
+import { revertDuplicateCustomIds } from '../lib/drawing-id';
 import { ApiError } from '../services/api/apiClient';
 import { ensureDrawingHasId, normalizeProjectDrawingIds, stripProjectPayload, recalculateReviewDeadline, withoutProjectSecrets } from '../lib/project';
 import { editableDrawingUpdates, applyDrawingUpdates } from '../lib/drawing-edit';
@@ -601,11 +602,27 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           ? `Duplicate drawing ID: ${ids.join(', ')}. Each drawing must have a unique ID.`
           : err.message;
         console.warn(`[Save] ${message}`);
-        status({phase:'failed',failure:'conflict',reason:message,attempts,lastSuccess:previousStatus?.lastSuccess});
-        set({
-          error: message,
-          saveConflict: { message, drawingIds: duplicates.map(d => d.id).filter(Boolean), at: Date.now() },
+        // 整批没有写入。重复的 ID 退回编辑前的值，其余修改保留并重新排队保存
+        const duplicateIds = [...new Set(duplicates.map(d => d.id).filter(Boolean))];
+        let unresolved: string[] = [];
+        set(state => {
+          const project = state.data.projects.find(p => p.id === projectId);
+          const result = revertDuplicateCustomIds(project?.drawings || [], state._dirtyDrawingIds, state._dirtyDrawingFields, state._dirtyDrawingBase, duplicateIds);
+          unresolved = result.unresolved;
+          return {
+            error: message,
+            saveConflict: { message, drawingIds: duplicateIds, at: Date.now() },
+            _dirtyDrawingIds: result.dirtyIds,
+            _dirtyDrawingFields: result.dirtyFields,
+            _dirtyDrawingBase: result.dirtyBase,
+            data: result.reverted.length ? { ...state.data, projects: state.data.projects.map(p => p.id === projectId ? { ...p, drawings: result.drawings } : p) } : state.data,
+          };
         });
+        // 载入别人刚占用的 ID 等最新数据（不覆盖仍在编辑的字段）
+        void get().refreshProjectPreservingDirty(projectId).catch(e => console.warn('[Save] Refresh after duplicate ID failed', e));
+        // 还有无法退回的重复 ID 时不自动重试，否则会一直 409
+        const retry = !unresolved.length && get().hasUnsavedChanges();
+        status({phase:'failed',failure:'conflict',reason:message,attempts:retry?0:attempts,lastSuccess:previousStatus?.lastSuccess,...(retry?{retryAt:Date.now()+3000}:{})});
         return false;
       }
       if (err instanceof ApiError && err.status === 409 && (err.data?.code === 'DRAWING_CONFLICT' || err.data?.code === 'CONFIG_CONFLICT') && Array.isArray(err.data.conflicts)) {

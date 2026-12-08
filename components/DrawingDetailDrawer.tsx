@@ -19,7 +19,7 @@ import { useStore } from '../store';
 import { Drawing, DrawingStatus, ReviewTrackerEntry } from '../types';
 import { assigneeChecked, displayedAssignees, personId, personName, toggleAssignee } from '../lib/assignee-display';
 import { safeFormatDate, toValidDate } from '../lib/date';
-import { findDuplicateCustomId } from '../lib/drawing-id';
+import { findDuplicateCustomId, resolveCustomIdCommit } from '../lib/drawing-id';
 import { useToast } from './nbins/Toast';
 import { WorkspaceDrawer } from './nbins/WorkspaceDrawer';
 
@@ -146,6 +146,20 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
   const editable = isEditMode && canWrite;
   const basicInfoEditable = editable && basicInfoUnlocked;
   const customIdConflict = findDuplicateCustomId(drawings, drawing.id, customIdDraft);
+  // 只在编辑结束（失焦 / 回车）时写入一次最终值；重复则退回原值，半截输入不会进入保存队列
+  const commitCustomId = () => {
+    const result = resolveCustomIdCommit(drawings, drawing.id, customIdDraft, drawing.customId);
+    if (result.action === 'commit') {
+      setCustomIdDraft(result.value);
+      onUpdate(drawing.id, { customId: result.value });
+    } else if (result.action === 'reject') {
+      const owner = result.conflict.drawingNo || result.conflict.title || result.conflict.id;
+      toast.error(`ID "${customIdDraft.trim()}" is already used by ${owner}. Kept the original ID.`);
+      setCustomIdDraft(drawing.customId ?? '');
+    } else {
+      setCustomIdDraft(drawing.customId ?? '');
+    }
+  };
   const deadlineDate = toValidDate(drawing.reviewDeadline);
   const deadlineDays = deadlineDate ? differenceInCalendarDays(deadlineDate, new Date()) : null;
   const isOverdue = drawing.status === 'Reviewing' && deadlineDays !== null && deadlineDays < 0;
@@ -370,11 +384,9 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                     aria-label={basicInfoUnlocked ? 'Lock basic info' : 'Unlock basic info'}
                     title={basicInfoUnlocked ? 'Lock basic info to prevent accidental edits' : 'Unlock to edit basic info'}
                     onClick={() => {
-                      setBasicInfoUnlocked(prev => {
-                        const next = !prev;
-                        if (!next) setCustomIdDraft(drawing.customId ?? '');
-                        return next;
-                      });
+                      const next = !basicInfoUnlocked;
+                      if (!next) setCustomIdDraft(drawing.customId ?? '');
+                      setBasicInfoUnlocked(next);
                     }}
                   >
                     {basicInfoUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
@@ -393,12 +405,16 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                     disabled={!basicInfoEditable}
                     aria-invalid={Boolean(customIdConflict)}
                     value={customIdDraft}
-                    onChange={e => {
-                      const nextValue = e.target.value;
-                      setCustomIdDraft(nextValue);
-                      const conflict = findDuplicateCustomId(drawings, drawing.id, nextValue);
-                      if (!conflict) {
-                        onUpdate(drawing.id, { customId: nextValue });
+                    onChange={e => setCustomIdDraft(e.target.value)}
+                    onBlur={commitCustomId}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCustomIdDraft(drawing.customId ?? '');
                       }
                     }}
                     placeholder="e.g. 001"
