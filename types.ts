@@ -90,6 +90,8 @@ export interface Project {
   passwordProtected?: boolean;
   conf: ProjectConfig;
   lastUpdated?: string;
+  /** Server counts from the project list, for the hall before this browser loads the drawings. */
+  listSummary?: { drawingCount: number; approvedCount: number };
 }
 
 

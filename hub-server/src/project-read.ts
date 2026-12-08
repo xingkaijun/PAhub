@@ -12,7 +12,14 @@ function integer(value: SQLOutputValue | undefined, fallback: number | null): nu
   const parsed = parseInt(String(value),10); return Number.isFinite(parsed) ? parsed : 0;
 }
 export function getProjectList(db: DatabaseSync) {
-  return db.prepare('SELECT p.id,p.name,p.storage_path,p.last_updated,CASE WHEN length(s.password_hash)>0 THEN 1 ELSE 0 END AS password_protected FROM projects p LEFT JOIN project_passwords s ON s.project_id=p.id ORDER BY p.name COLLATE NOCASE ASC').all().map(row => ({ id:row.id,name:row.name,storagePath:row.storage_path || undefined,lastUpdated:row.last_updated || undefined,passwordProtected:!!row.password_protected }));
+  // Drawing counts let the Project Access Hall show progress for projects this browser has not opened yet.
+  return db.prepare(`SELECT p.id,p.name,p.storage_path,p.last_updated,CASE WHEN length(s.password_hash)>0 THEN 1 ELSE 0 END AS password_protected,
+      IFNULL(c.drawing_count,0) AS drawing_count,IFNULL(c.approved_count,0) AS approved_count
+    FROM projects p LEFT JOIN project_passwords s ON s.project_id=p.id
+    LEFT JOIN (SELECT project_id,COUNT(*) AS drawing_count,SUM(CASE WHEN status='Approved' THEN 1 ELSE 0 END) AS approved_count
+      FROM drawings WHERE IFNULL(_deleted,0)!=1 GROUP BY project_id) c ON c.project_id=p.id
+    ORDER BY p.name COLLATE NOCASE ASC`).all().map(row => ({ id:row.id,name:row.name,storagePath:row.storage_path || undefined,lastUpdated:row.last_updated || undefined,passwordProtected:!!row.password_protected,
+      drawingCount:Number(row.drawing_count) || 0,approvedCount:Number(row.approved_count) || 0 }));
 }
 export function getProjectConfiguration(db: DatabaseSync, projectId: string) {
   const settings = Object.fromEntries(db.prepare('SELECT setting_key,setting_value FROM project_settings WHERE project_id=?').all(projectId).map(row => [String(row.setting_key),row.setting_value]));

@@ -37,6 +37,11 @@ const DEFAULT_DATA: AppData = {
   }
 };
 /** Made with "New project" and not confirmed on the server yet (see Project.localOnly). */
+// Project-list fields the hall shows; an older server without counts leaves listSummary unset.
+const listFields = (rp: { lastUpdated?: string; drawingCount?: number; approvedCount?: number }): Partial<Project> => ({
+  ...(rp.lastUpdated ? { lastUpdated: rp.lastUpdated } : {}),
+  ...(typeof rp.drawingCount === 'number' ? { listSummary: { drawingCount: rp.drawingCount, approvedCount: rp.approvedCount || 0 } } : {}),
+});
 const isLocalOnlyProject = (project: Project) => project.localOnly === true;
 const projectNotFoundMessage = (name: string, whileOpen: boolean) => whileOpen
   ? `Project "${name}" no longer exists on the server. It may have been deleted; changes you make here cannot be saved.`
@@ -730,7 +735,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           // 按 ID 合并，避免同名项目污染
           const existingIndex = mergedProjects.findIndex(p => p.id === rp.id);
           if (existingIndex > -1) {
-            mergedProjects[existingIndex] = { ...mergedProjects[existingIndex], name: rp.name, storagePath: rp.storagePath, passwordProtected: rp.passwordProtected, conf: { ...mergedProjects[existingIndex].conf, passwordSet: rp.passwordProtected } };
+            mergedProjects[existingIndex] = { ...mergedProjects[existingIndex], name: rp.name, storagePath: rp.storagePath, passwordProtected: rp.passwordProtected, ...listFields(rp), conf: { ...mergedProjects[existingIndex].conf, passwordSet: rp.passwordProtected } };
           }
           else {
             mergedProjects.push({
@@ -738,6 +743,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
               name: rp.name,
               storagePath: rp.storagePath,
               passwordProtected: rp.passwordProtected,
+              ...listFields(rp),
               drawings: [],
               conf: {
                 passwordSet: rp.passwordProtected,

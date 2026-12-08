@@ -1,7 +1,7 @@
 import type { AppSettings, AuditEntry, Drawing, Project, ReviewTrackerData, DeltaPayload, SaveResult } from '../../types';
 import { apiClient, ApiError, type ApiClient, type ApiRequestOptions } from './apiClient';
 
-export interface ProjectListItem { id: string; name: string; storagePath?: string; passwordProtected?: boolean }
+export interface ProjectListItem { id: string; name: string; storagePath?: string; passwordProtected?: boolean; lastUpdated?: string; drawingCount?: number; approvedCount?: number }
 export interface AuditLogPage { entries: AuditEntry[]; truncated: boolean; nextCursor?: string }
 export const projectResource = (projectId: string, resource = '') => 'projects/' + encodeURIComponent(projectId) + (resource ? '/' + resource : '');
 export interface DrawingsByIdResult { assigneeNames?: Record<string,string>; drawings: Drawing[]; missing: string[]; reviewTracker: ReviewTrackerData }

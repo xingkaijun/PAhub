@@ -83,8 +83,9 @@ const App: React.FC = () => {
     () => toLobbyCards((session?.mode==='kjx' && !startupReady ? [] : data.projects).map(p => ({
       id: p.id,
       name: p.name,
-      drawingCount: p.drawings?.length || 0,
-      approvedCount: p.drawings?.filter(d => d.status === 'Approved').length || 0,
+      // Loaded drawings are freshest; otherwise use the server's counts from the project list.
+      drawingCount: p.drawings?.length ? p.drawings.length : p.listSummary?.drawingCount || 0,
+      approvedCount: p.drawings?.length ? p.drawings.filter(d => d.status === 'Approved').length : p.listSummary?.approvedCount || 0,
       lastUpdated: p.lastUpdated,
       locked: session?.mode !== 'kjx' && !!(p.passwordProtected || p.conf?.passwordSet),
     }))),
@@ -198,6 +199,14 @@ const App: React.FC = () => {
       }
     }
   };
+
+  // Returning to the hall refreshes the server's per-project counts, so every card shows current progress.
+  const hallWasOpen = useRef(true);
+  useEffect(() => {
+    const reopened = showProjectSelector && !hallWasOpen.current;
+    hallWasOpen.current = showProjectSelector;
+    if (reopened && startupReady) void useStore.getState().fetchProjectList().catch(() => {});
+  }, [showProjectSelector, startupReady]);
 
   useEffect(() => {
     const locked = (event: Event) => {
