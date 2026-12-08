@@ -5,6 +5,9 @@ import type { AppData, Project, Drawing, AppSettings, ProjectConfig, ReviewTrack
 import type { DirtyDrawingBase, DirtyDrawingFields } from '../lib/drawing-fields';
 import type { DirtyConfBase } from '../lib/project-config';
 import type { SentDrawingExpectation, SendVerification } from '../lib/review-tracker';
+/** One field the user lost in a save conflict: their value and the one that won. */
+export interface SaveConflictValue { drawingId: string; label: string; field: string; mine: unknown; theirs: unknown }
+
 export interface AuditLogResult {
   entries: AuditEntry[];
   truncated: boolean;
@@ -58,8 +61,10 @@ export interface ProjectSlice {
   _dirtyDrawingIds: Set<string>;
   _dirtyDrawingFields: DirtyDrawingFields;
   _dirtyDrawingBase: DirtyDrawingBase;
-  saveConflict: { message: string; drawingIds: string[]; at: number } | null;
+  saveConflict: { message: string; drawingIds: string[]; at: number; projectId?: string; mine?: SaveConflictValue[] } | null;
   clearSaveConflict: () => void;
+  /** Re-applies the user's own values from the last drawing conflict on top of the latest server copy, then saves. */
+  keepMyConflictValues: () => Promise<boolean>;
   /** Shown when the server answers 404 for a project (deleted, or never saved). */
   projectNotice: { message: string; projectId: string; at: number; requiresReload?: boolean } | null;
   clearProjectNotice: () => void;

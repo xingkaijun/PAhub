@@ -214,7 +214,7 @@ test('zip-slip entries and foreign document files are rejected while valid sibli
 
 test('ZIP expanded-size cap rejects a bomb entry without rejecting sibling files', async () => {
   const f=await fixture(); try { const x=await f.record('dwg-001'),html=f.reply(x,'valid'); const zip=Buffer.from(createZip([{name:'huge.html',data:html},{name:'valid.html',data:html}]));
-    let central=-1;for(let i=0;i<zip.length-4;i++)if(zip.readUInt32LE(i)===0x02014b50){central=i;break;}assert.ok(central>=0);zip.writeUInt32LE(201*1024*1024,central+24);
+    let central=-1;for(let i=0;i<zip.length-4;i++)if(zip.readUInt32LE(i)===0x02014b50){central=i;break;}assert.ok(central>=0);zip.writeUInt32LE(1537*1024*1024,central+24);
     const form=new FormData();form.append('files',new Blob([zip]),'bomb.zip');const response=await fetch(f.origin+'/api/projects/proj-test-001/builder-replies/preview',{method:'POST',headers:f.auth,body:form});const set=await response.json() as any;
     assert.ok(set.files.some((row:any)=>row.category==='unmatched'&&/expanded size exceeds/.test(row.reason)));assert.ok(set.files.some((row:any)=>row.category==='clean'));
   } finally { await f.cleanup(); }

@@ -1,4 +1,5 @@
 import React from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { lobbyTotals, STATUS_LABEL } from './lobbyModel';
 import {
   CreateCard, EmptyState, LockMark, LogoPlaque, ManualLink, NoProjectsNote, OfflineButton,
@@ -19,6 +20,12 @@ export function LobbyBlueprint(p: LobbyViewProps) {
           </span>
         </div>
         <div className="pl-actions">
+          {p.backLabel && p.onBack ? (
+            <button type="button" className="pl-back-btn" onClick={p.onBack} disabled={p.launching} title="Return to the open project (Esc)">
+              <ArrowLeft size={14} strokeWidth={2.2} aria-hidden="true" />
+              <span>Back to {p.backLabel}</span>
+            </button>
+          ) : null}
           <ManualLink href={p.manualHref} />
           <RefreshButton onClick={p.onRefresh} spinning={p.refreshing} />
         </div>

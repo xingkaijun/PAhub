@@ -26,6 +26,9 @@ export interface ProjectLobbyProps {
   onCreate: () => void;
   onRefresh: () => void;
   onOffline: () => void;
+  /** Name of the project still open behind the hall; with onBack, the hall offers to return to it (also on Esc). */
+  backLabel?: string;
+  onBack?: () => void;
   /** Called when the opening motion starts / when the lobby has fully faded away. */
   onLaunchStart?: () => void;
   onLaunchEnd?: () => void;
@@ -90,6 +93,8 @@ export function ProjectLobby(props: ProjectLobbyProps) {
   const autoSelectedRef = useRef<string | undefined>(undefined);
   const phaseRef = useRef<Phase>('idle');
   phaseRef.current = phase;
+  const backRef = useRef({ label: props.backLabel, onBack: props.onBack });
+  backRef.current = { label: props.backLabel, onBack: props.onBack };
 
   useEffect(() => {
     if (phase === 'idle' && originCardRef.current) originCardRef.current.focus();
@@ -125,6 +130,7 @@ export function ProjectLobby(props: ProjectLobbyProps) {
   }, [answerPassword]);
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {
+      if (phaseRef.current === 'idle' && e.key === 'Escape' && openRef.current && backRef.current.label && backRef.current.onBack) { e.preventDefault(); backRef.current.onBack(); return; }
       if (phaseRef.current !== 'launching') return;
       if (e.key === 'Escape') { e.preventDefault(); cancelLaunch(); }
       // Keep keyboard focus on the sheet, not the obscured hall/workspace.
@@ -244,6 +250,8 @@ export function ProjectLobby(props: ProjectLobbyProps) {
         onCreate={props.onCreate}
         onRefresh={props.onRefresh}
         onOffline={props.onOffline}
+        backLabel={props.backLabel}
+        onBack={props.onBack}
       />
       </div>
       <div ref={layerRef} className="pl-launch" data-active="false" aria-hidden={!launching}>

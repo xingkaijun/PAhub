@@ -136,6 +136,10 @@ export const Settings: React.FC = () => {
     const success = await saveActiveProject('');
     if (success) {
       toast.success('Project successfully synced to Cloud.');
+    } else {
+      const state = useStore.getState();
+      const status = state.activeProjectId ? state.saveStatuses[state.activeProjectId] : undefined;
+      toast.error('Save to Cloud failed: ' + (status?.reason || state.error || 'unknown error') + '. Your changes are still on this computer.');
     }
   };
 

@@ -25,6 +25,9 @@ export function readConfig() {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid PORT');
   const bodyLimit = Number(process.env.MAX_BODY_BYTES || 51 * 1024 * 1024);
   if (!Number.isSafeInteger(bodyLimit) || bodyLimit < 1) throw new Error('Invalid MAX_BODY_BYTES');
+  // Builder reply uploads may carry a whole Send All batch (up to 500 drawings), so they get their own larger limit.
+  const replyUploadLimit = Number(process.env.MAX_BUILDER_REPLY_BYTES || 400 * 1024 * 1024);
+  if (!Number.isSafeInteger(replyUploadLimit) || replyUploadLimit < 1) throw new Error('Invalid MAX_BUILDER_REPLY_BYTES');
   const dataDir = path.resolve(ROOT_DIR, process.env.PAHUB_DATA_DIR || 'data');
   // Optional gate for public exposure (e.g. frp tcp proxy). Unset means no authentication.
   const basicAuth = process.env.PAHUB_BASIC_AUTH || '';
@@ -41,6 +44,7 @@ export function readConfig() {
     dataDir,
     distDir: path.resolve(ROOT_DIR, process.env.PAPC_DIST_DIR || 'dist'),
     bodyLimit,
+    replyUploadLimit,
     env: {
       API_TOKEN: process.env.API_TOKEN,
       ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,

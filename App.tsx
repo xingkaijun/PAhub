@@ -1,7 +1,7 @@
 import { observeNavCompact } from './lib/nav-compact';
 import { apiClient } from './services/api/apiClient';
 import { isProjectNotFound, projectsApi } from './services/api/projectsApi';
-import { startAutosave } from './lib/auto-save';
+import { debounceEditSave, startAutosave } from './lib/auto-save';
 
 
 import React, { Suspense, lazy, useMemo, useState, useEffect, useLayoutEffect, useRef } from 'react';
@@ -30,6 +30,8 @@ import {
 } from 'lucide-react';
 import { ProjectLobby, type RequestProjectPassword } from './components/lobby/ProjectLobby';
 import { toLobbyCards } from './components/lobby/lobbyModel';
+import { SaveConflictNotice } from './components/SaveConflictNotice';
+import { isOwnChange } from './lib/own-saves';
 
 const Settings = lazy(() => import('./components/Settings').then(module => ({ default: module.Settings })));
 const DailyLogReport = lazy(() => import('./components/DailyLogReport').then(module => ({ default: module.DailyLogReport })));
@@ -79,6 +81,8 @@ const App: React.FC = () => {
   const [lobbyLaunching, setLobbyLaunching] = useState(false);
   const [resumeProjectId, setResumeProjectId] = useState<string>();
   const [startupReady, setStartupReady] = useState(false);
+  // Set when the hall is opened over a project that is already open, so the hall can offer the way back.
+  const [hallReturnName, setHallReturnName] = useState<string | null>(null);
   const lobbyCards = useMemo(
     () => toLobbyCards((session?.mode==='kjx' && !startupReady ? [] : data.projects).map(p => ({
       id: p.id,
@@ -230,30 +234,36 @@ const App: React.FC = () => {
 
   // ... (handleProjectSwitch remains same)
 
-  // Fixed cadence, unaffected by keystrokes, server refreshes or manual saves.
+  // Edits save a few seconds after the last change; the fixed cadence stays as a backstop.
+  // Keeps running while the Project Access Hall is open over the project.
   useEffect(() => {
-    if (!activeProjectId || showProjectSelector) return;
+    if (!activeProjectId) return;
     const projectId = activeProjectId;
     const save = () => {
       const state = useStore.getState();
       if (state.activeProjectId === projectId && state.isEditMode && state.hasUnsavedChanges() && !state.isLoading) void state.saveProject(projectId);
     };
     const stop = startAutosave(save, at => useStore.setState({nextAutosaveAt: at}));
+    const edits = debounceEditSave(save);
+    const unsubscribe = useStore.subscribe((state, prev) => {
+      if ((state.data !== prev.data || state.reviewTracker !== prev.reviewTracker) && state.activeProjectId === projectId && state.hasUnsavedChanges()) edits.touch();
+    });
     const hidden = () => { if (document.hidden) save(); };
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', save);
-    return () => { stop(); document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pagehide', save); };
-  }, [activeProjectId, showProjectSelector]);
+    return () => { stop(); edits.stop(); unsubscribe(); document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pagehide', save); };
+  }, [activeProjectId]);
 
   useEffect(() => {
     // One stream per open project, kept across tab switches (switching tabs used to drop and reopen it, refetching everything).
-    if (import.meta.env.MODE !== 'hub' || !activeProjectId || showProjectSelector) return;
+    setRemoteUpdateCount(0);
+    if (import.meta.env.MODE !== 'hub' || !activeProjectId) return;
     const projectId = activeProjectId;
     const url = projectsApi.eventsUrl(projectId);
     let closed = false, retryDelay = 1000, retryTimer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined, mergeTimer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined, source: EventSource | undefined;
-    const changedIds = new Set<string>();
+    const changedIds = new Set<string>(), foreignIds = new Set<string>();
     const refreshPresence = () => { if (!document.hidden) void useStore.getState().refreshPcfPresence(projectId); };
     const enablePoll = () => {
       if (pollTimer || closed) return;
@@ -275,15 +285,18 @@ const App: React.FC = () => {
       } else if (name === 'drawing-changed' && typeof data?.drawingId === 'string') {
         window.dispatchEvent(new CustomEvent('pahub:project-changed', {detail:{projectId}}));
         changedIds.add(data.drawingId);
+        if (!isOwnChange(projectId, data.drawingId, Array.isArray(data.fields) ? data.fields : [])) foreignIds.add(data.drawingId);
         if (!mergeTimer) mergeTimer = setTimeout(async () => {
           mergeTimer = undefined;
           const ids = [...changedIds]; changedIds.clear();
+          const foreign = foreignIds.size; foreignIds.clear();
           const store = useStore.getState();
           // Only the drawings that changed; fall back to a full (conditional) read if that fails or the batch is huge.
           const merged = ids.length > MAX_BY_ID
             ? await store.refreshProjectPreservingDirty(projectId).catch(() => 0)
             : await store.refreshDrawingsPreservingDirty(projectId, ids).catch(() => store.refreshProjectPreservingDirty(projectId).catch(() => 0));
-          if (!closed && ids.length > 0 && merged >= 0) setRemoteUpdateCount(ids.length);
+          // Count only other people's edits that actually changed something on screen.
+          if (!closed && foreign > 0 && merged > 0) setRemoteUpdateCount(count => count + Math.min(foreign, merged));
         }, 100);
       }
     };
@@ -335,7 +348,7 @@ const App: React.FC = () => {
       if (retryTimer) clearTimeout(retryTimer); if (mergeTimer) clearTimeout(mergeTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [activeProjectId, showProjectSelector]);
+  }, [activeProjectId]);
 
 
   const handleGlobalRefresh = async () => {
@@ -405,7 +418,9 @@ const App: React.FC = () => {
           onCreate={handleAddProject}
           onRefresh={handleGlobalRefresh}
           onOffline={handleOfflineMode}
-          onLaunchStart={() => setLobbyLaunching(true)}
+          backLabel={hallReturnName && activeProjectId ? hallReturnName : undefined}
+          onBack={() => { setHallReturnName(null); setShowProjectSelector(false); }}
+          onLaunchStart={() => { setHallReturnName(null); setLobbyLaunching(true); }}
           onLaunchEnd={() => setLobbyLaunching(false)}
         />
       )}
@@ -583,7 +598,7 @@ const App: React.FC = () => {
           </a>
           <button
             type="button"
-            onClick={() => setShowProjectSelector(true)}
+            onClick={() => { setHallReturnName(currentProject?.name || null); setShowProjectSelector(true); }}
             className="paVesselBtn"
             title={currentProject?.name || 'Select Ship'}
           >
@@ -609,12 +624,7 @@ const App: React.FC = () => {
               <button type="button" className="paNoticeClose" onClick={() => setRemoteUpdateCount(0)} aria-label="Dismiss update notice">×</button>
             </div>
           )}
-          {saveConflict && (
-            <div role="alert" data-testid="save-conflict" className="paNoticeBar paNoticeBar--warn">
-              <span>{saveConflict.message}</span>
-              <button type="button" className="paNoticeClose" onClick={clearSaveConflict} aria-label="Dismiss save conflict">×</button>
-            </div>
-          )}
+          <SaveConflictNotice variant="nb" />
           <div className="workspace">
             {activeTab === 'drawings' && <DrawingList />}
             {activeTab === 'comments' && (
@@ -644,12 +654,7 @@ const App: React.FC = () => {
       ) : (
         <main className="flex-1 flex flex-col overflow-auto px-6 py-4">
           <div className={'max-w-[1800px] mx-auto w-full flex-1 flex flex-col gap-4' + (activeTab === 'manual' ? ' min-h-0' : '')}>
-            {saveConflict && (
-              <div role="alert" data-testid="save-conflict" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">
-                <span>{saveConflict.message}</span>
-                <button className="shrink-0 rounded px-2 py-1 text-amber-800 hover:bg-white/70" onClick={clearSaveConflict} aria-label="Dismiss save conflict">×</button>
-              </div>
-            )}
+            <SaveConflictNotice variant="legacy" />
             <div className="flex-1 rounded-[2rem] border border-white/70 shadow-[0_24px_80px_-28px_rgba(15,118,110,0.28)] overflow-hidden flex flex-col bg-white/92 backdrop-blur-xl">
               {activeTab === 'activity' && (
                 <Suspense fallback={<LazyTabFallback />}>

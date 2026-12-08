@@ -266,7 +266,7 @@ npm run hub:upgrade-pcf -- --project X --drawing Y
 
 Ready to apply 表示可按导出基线自动合并；Conflict 需要人工选择；No changes 表示没有新回复；Unable to match、Duplicate import、Failed 和 Skipped 不会自动写入；Owner changed 表示只读 Owner 字段被改动，该字段会忽略，Builder 回复仍按基线合并。只有实际应用新回复且 PAPC 状态为 **Waiting Reply** 时，状态才自动更新为 **Reviewing**；其它状态保持原值，也不会自动 Approved。
 
-PAPC Review Tracker 的 **Import Builder Replies** 支持一次选择或拖入一个 ZIP / 多个 `.html`。上传总量默认限 50 MiB（`MAX_BODY_BYTES` 可调）；单批文件数默认 50（`MAX_BUILDER_REPLY_FILES`），ZIP 展开总量默认 200 MiB（`MAX_BUILDER_REPLY_UNPACKED_BYTES`）。原始上传附件及各 HTML 副本保存在 `data/pcf/<project>/imports/<importSetId>/`，不进入 SQLite；项目/文件 ID 使用安全标识和随机 UUID。ZIP 子目录会展平处理，`__MACOSX` 与非 HTML 条目忽略；绝对路径、反斜杠、盘符和 `..` 路径拒绝。
+PAPC Review Tracker 的 **Import Builder Replies** 支持一次选择或拖入一个 ZIP / 多个 `.html`。上传总量默认限 400 MiB（`MAX_BUILDER_REPLY_BYTES`，只对已登录的导入请求生效，其他接口仍按 `MAX_BODY_BYTES`）；单批文件数默认 500（`MAX_BUILDER_REPLY_FILES`，与 Send All 上限一致），ZIP 展开总量默认 1.5 GiB（`MAX_BUILDER_REPLY_UNPACKED_BYTES`）。原始上传附件及各 HTML 副本保存在 `data/pcf/<project>/imports/<importSetId>/`，不进入 SQLite；项目/文件 ID 使用安全标识和随机 UUID。ZIP 子目录会展平处理，`__MACOSX` 与非 HTML 条目忽略；绝对路径、反斜杠、盘符和 `..` 路径拒绝。
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |

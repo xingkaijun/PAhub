@@ -38,6 +38,22 @@ const REVIEW_TRACKER_LAYOUT_STORAGE_KEY = 'review-tracker-layout-single-column';
 
 type FocusFilter = 'all' | 'ready' | 'pending' | 'approved';
 
+type SendBatch = { projectId: string; drawingIds: string[]; batchId: string; needsSave?: boolean; expected?: SentDrawingExpectation[] };
+const sendBatchKey = (projectId: string) => 'pahub.lastSendBatch.' + projectId;
+function readSendBatch(projectId: string | null | undefined): SendBatch | null {
+  if (!projectId) return null;
+  try {
+    const batch = JSON.parse(localStorage.getItem(sendBatchKey(projectId)) || 'null');
+    return batch && batch.projectId === projectId && batch.batchId && Array.isArray(batch.drawingIds) ? batch : null;
+  } catch { return null; }
+}
+function writeSendBatch(batch: SendBatch) {
+  try {
+    if (batch.batchId) localStorage.setItem(sendBatchKey(batch.projectId), JSON.stringify(batch));
+    else localStorage.removeItem(sendBatchKey(batch.projectId));
+  } catch { /* storage full or blocked: the batch still lives for this page */ }
+}
+
 // 单个关键词对图纸各字段做子串匹配
 const matchTerm = (drawing: Drawing, term: string): boolean => {
   const t = term.trim().toLowerCase();
@@ -101,7 +117,13 @@ export const ReviewTracker: React.FC = () => {
   const [showUrgeOnly, setShowUrgeOnly] = useState(false);
   const [focusFilter, setFocusFilter] = useState<FocusFilter>('all');
   const [sendPhase, setSendPhase] = useState<'saving' | 'verifying' | 'packing' | null>(null);
-  const [lastSendBatch, setLastSendBatch] = useState<{ projectId: string; drawingIds: string[]; batchId: string } | null>(null);
+  // Kept per project in localStorage, so a batch whose save failed can still be finished after a tab switch or reload.
+  const [lastSendBatch, setLastSendBatchState] = useState<SendBatch | null>(() => readSendBatch(activeProjectId));
+  const setLastSendBatch = (batch: SendBatch | null) => {
+    setLastSendBatchState(batch);
+    if (batch) writeSendBatch(batch); else if (activeProjectId) writeSendBatch({ projectId: activeProjectId, drawingIds: [], batchId: '' });
+  };
+  useEffect(() => { setLastSendBatchState(readSendBatch(activeProjectId)); }, [activeProjectId]);
   const sendBusy = useRef(false);
   const [packError, setPackError] = useState<string | null>(null);
   const isSending = sendPhase !== null;
@@ -275,8 +297,12 @@ export const ReviewTracker: React.FC = () => {
     if (!lastSendBatch || lastSendBatch.projectId !== activeProjectId || sendBusy.current) return;
     sendBusy.current = true;
     setPackError(null);
-    setSendPhase('packing');
     try {
+      if (lastSendBatch.needsSave) {
+        if (!await saveAndVerifySend(lastSendBatch.projectId, lastSendBatch.expected || [])) return;
+        setLastSendBatch({ projectId: lastSendBatch.projectId, drawingIds: lastSendBatch.drawingIds, batchId: lastSendBatch.batchId });
+      }
+      setSendPhase('packing');
       await downloadBatch(lastSendBatch.projectId, lastSendBatch.drawingIds, lastSendBatch.batchId);
     } catch (error: any) {
       setPackError('Statuses were sent, but the archive download failed: ' + (error?.message || 'unknown error'));
@@ -336,27 +362,10 @@ export const ReviewTracker: React.FC = () => {
       // 清空所有 assignee 的 done 状态与 approved 标记（本地，随下面的保存一起推送）
       clearTrackerForDrawings(expected.map(e => e.id));
 
-      const saved = await saveProject(activeProjectId);
-      if (!saved) {
-        alert('Statuses were updated locally, but saving to the server failed. Click Save Now to retry.');
-        return;
-      }
-
-      // 回读校验：确认服务器上状态已更新、check 已清空
-      setSendPhase('verifying');
-      const result = await verifySentDrawings(activeProjectId, expected);
-      if (!result.ok) {
-        const parts = [
-          result.error ? `Could not read back to verify: ${result.error}` : '',
-          result.mismatchedDrawings.length > 0 ? `Status not updated: ${result.mismatchedDrawings.join(', ')}` : '',
-          result.mismatchedTracker.length > 0 ? `Checks not cleared: ${result.mismatchedTracker.join(', ')}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-        alert(`Saved, but the server write check failed:\n${parts}\n\nClick Refresh to check the statuses, and click Save Now if needed.`);
-        return;
-      }
-
+      // Remember the batch before saving, so a failed save still leaves a way to finish it.
+      setLastSendBatch({ ...batch, expected, needsSave: true });
+      const ok = await saveAndVerifySend(activeProjectId, expected);
+      if (!ok) return;
       setLastSendBatch(batch);
       setSendPhase('packing');
       try {
@@ -368,6 +377,34 @@ export const ReviewTracker: React.FC = () => {
       setSendPhase(null);
       sendBusy.current = false;
     }
+  };
+
+  // Saves the Send All statuses and reads them back. A save already running for other edits is joined first,
+  // then saved again so the new statuses are always in a request of their own.
+  const saveAndVerifySend = async (projectId: string, expected: SentDrawingExpectation[]): Promise<boolean> => {
+    setSendPhase('saving');
+    await saveProject(projectId, { manual: true });
+    const saved = await saveProject(projectId, { manual: true });
+    if (!saved) {
+      setPackError('Saving the Send All statuses failed. Nothing was sent to the shipyard yet. Click Finish Send to try again.');
+      return false;
+    }
+    {
+      setSendPhase('verifying');
+      const result = await verifySentDrawings(projectId, expected);
+      if (!result.ok) {
+        const parts = [
+          result.error ? `Could not read back to verify: ${result.error}` : '',
+          result.mismatchedDrawings.length > 0 ? `Status not updated: ${result.mismatchedDrawings.join(', ')}` : '',
+          result.mismatchedTracker.length > 0 ? `Checks not cleared: ${result.mismatchedTracker.join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        setPackError(`Saved, but the server write check failed: ${parts.replace(/\n/g, '; ')}. Click Finish Send to save and check again.`);
+        return false;
+      }
+    }
+    return true;
   };
 
   const toggleApproved = (drawingId: string) => {
@@ -557,16 +594,16 @@ export const ReviewTracker: React.FC = () => {
               buttonClassName="nbButton"
             />
           )}
-          {lastSendBatch?.projectId === activeProjectId && (
+          {lastSendBatch?.projectId === activeProjectId && lastSendBatch.batchId && (
             <button
               type="button"
               onClick={retryBatchDownload}
               disabled={isSending}
               className="nbButton paTrackerBtnWarn"
-              title={packError || 'Regenerate and download this Send All PCF archive'}
+              title={packError || (lastSendBatch.needsSave ? 'Save the Send All statuses, check them, then download the archive' : 'Regenerate and download this Send All PCF archive')}
             >
               <Download size={14} aria-hidden="true" />
-              {sendPhase === 'packing' ? 'Packing...' : 'Download Again'}
+              {sendPhase === 'packing' ? 'Packing...' : sendPhase ? 'Saving...' : lastSendBatch.needsSave ? 'Finish Send' : 'Download Again'}
             </button>
           )}
           <button

@@ -10,9 +10,11 @@ import { parseHTML } from './pcf-storage.ts';
 import { transitionDrawingStatus } from './drawing-status.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
 
-const MAX_FILES = Number(process.env.MAX_BUILDER_REPLY_FILES || 50);
-const MAX_BYTES = Number(process.env.MAX_BUILDER_REPLY_BYTES || 50 * 1024 * 1024);
-const MAX_UNPACKED = Number(process.env.MAX_BUILDER_REPLY_UNPACKED_BYTES || 200 * 1024 * 1024);
+// Matches Send All, which exports up to 500 drawings in one batch.
+const MAX_FILES = Number(process.env.MAX_BUILDER_REPLY_FILES || 500);
+const MAX_BYTES = Number(process.env.MAX_BUILDER_REPLY_BYTES || 400 * 1024 * 1024);
+const MAX_UNPACKED = Number(process.env.MAX_BUILDER_REPLY_UNPACKED_BYTES || 1536 * 1024 * 1024);
+const MIB = 1024 * 1024;
 const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 type Input = { name: string; bytes: Buffer; lastModified: number };
 const replyReason = {
@@ -120,7 +122,7 @@ export class PcfBuilderReplies {
       const time = typeof rawTime === 'string' && /^\d+$/.test(rawTime) ? Number(rawTime) : 0;
       const lastModified = Number.isSafeInteger(time) ? time : 0;
       const bytes = Buffer.from(await item.arrayBuffer()); uploadBytes += bytes.length;
-      if (uploadBytes > MAX_BYTES) throw Object.assign(Error('Upload exceeds configured 50 MB limit'), { status: 413 });
+      if (uploadBytes > MAX_BYTES) throw Object.assign(Error(`Upload exceeds the ${Math.round(MAX_BYTES / MIB)} MB limit. Split the files into smaller imports.`), { status: 413 });
       evidence.push({ name: item.name, bytes, lastModified });
       if (item.name.toLowerCase().endsWith('.zip')) {
         try { for (const entry of zipEntries(bytes)) entry.error ? failures.push({ fileName: entry.name, category: 'unmatched', reason: entry.error }) : entry.bytes && files.push({ name: entry.name, bytes: entry.bytes, lastModified: entry.lastModified ?? lastModified }); }
@@ -128,7 +130,7 @@ export class PcfBuilderReplies {
       } else if (item.name.toLowerCase().endsWith('.html')) files.push({ name: item.name, bytes, lastModified });
     }
     authorize();
-    if (files.length + failures.length > MAX_FILES) throw Object.assign(Error('Upload exceeds configured 50 file limit'), { status: 413 });
+    if (files.length + failures.length > MAX_FILES) throw Object.assign(Error(`Upload has ${files.length + failures.length} files; the limit is ${MAX_FILES} per import. Split the files into smaller imports.`), { status: 413 });
     const setId = randomUUID(), root = this.dir(projectId, setId); mkdirSync(root, { recursive: true });
     const evidenceDir = path.join(root, 'evidence'); mkdirSync(evidenceDir, { recursive: true });
     for (const source of evidence) {

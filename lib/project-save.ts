@@ -24,5 +24,5 @@ const CONFLICT_FIELD_LABELS: Record<string, string> = {
 export const describeDrawingConflicts = (conflicts: DrawingConflict[]): string => {
   const parts = conflicts.slice(0, 5).map(c => `${c.customId || c.id} (${c.fields.map(f => CONFLICT_FIELD_LABELS[f] || f).join(', ')})`);
   const suffix = conflicts.length > parts.length ? ` and others (${conflicts.length} drawings)` : '';
-  return `Save conflict: ${parts.join('; ')}${suffix} changed by someone else first. Nothing was saved this time. The conflicting fields now show the latest server values and your edits to them were not saved; your other edits are kept and will be saved again.`;
+  return `Save conflict: ${parts.join('; ')}${suffix} changed by someone else first. Nothing was saved this time. The conflicting fields now show the latest server values; click Keep mine to put yours back. Your other edits are kept and will be saved again.`;
 };

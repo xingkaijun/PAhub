@@ -6,11 +6,12 @@ import { calculateDeadline, projectDateKey } from '../lib/deadline';
 import { buildDrawingPatch, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
 import { describeDrawingConflicts } from '../lib/project-save';
 import { revertDuplicateCustomIds } from '../lib/drawing-id';
+import { noteOwnSave } from '../lib/own-saves';
 import { ApiError } from '../services/api/apiClient';
 import { ensureDrawingHasId, normalizeProjectDrawingIds, stripProjectPayload, recalculateReviewDeadline, withoutProjectSecrets } from '../lib/project';
 import { editableDrawingUpdates, applyDrawingUpdates } from '../lib/drawing-edit';
 import { describeVerification } from '../lib/project-save';
-import type { AuditLogResult, ProjectSlice, SliceCreator } from './types';
+import type { AuditLogResult, ProjectSlice, SaveConflictValue, SliceCreator } from './types';
 import {SaveLock,withSaveTimeout,saveFailure,retryable,retryDelay,failureText} from '../lib/save-control';
 const editSnapshots = new WeakMap<Function, Map<string, Project>>();
 function rememberProject(get: Function, state: any, id: string | null) {
@@ -78,6 +79,18 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
   _dirtyConfBase: {},
   saveConflict: null,
   clearSaveConflict: () => set({ saveConflict: null }),
+  keepMyConflictValues: async () => {
+    const conflict = get().saveConflict;
+    if (!conflict?.mine?.length || !conflict.projectId || get().activeProjectId !== conflict.projectId) return false;
+    const projectId = conflict.projectId;
+    // Edit on top of the latest server copy so the next save carries its revision and does not conflict again.
+    await get().refreshProjectPreservingDirty(projectId).catch(() => 0);
+    const byDrawing = new Map<string, Record<string, unknown>>();
+    for (const value of conflict.mine) byDrawing.set(value.drawingId, { ...(byDrawing.get(value.drawingId) || {}), [value.field]: value.mine });
+    for (const [id, updates] of byDrawing) get().updateDrawing(id, updates as Partial<Drawing>);
+    set({ saveConflict: null });
+    return get().saveProject(projectId, { manual: true });
+  },
   projectNotice: null,
   clearProjectNotice: () => set({ projectNotice: null }),
   refreshProjectPreservingDirty: async (projectId: string) => {
@@ -407,7 +420,8 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     const { activeProjectId } = get();
     if (!activeProjectId)
       return false;
-    return get().saveProject(activeProjectId);
+    // Only called from a button the user pressed, so it never waits out an automatic retry delay.
+    return get().saveProject(activeProjectId, { manual: true });
   },
   saveProjectAttempt: async (projectId: string) => {
     let state = get();
@@ -478,6 +492,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       }
       const request=pending?.payload || payload;
       if(!pending && state.session?.mode==='kjx')set(current=>({pendingSaves:{...current.pendingSaves,[projectId]:{actorId:state.session?.user?.id,payload:request,project:structuredClone(project),tracker:structuredClone(reviewTracker),source:{_dirtyDrawingIds:[...dirtyDrawingSnapshot],_dirtyDrawingFields:Object.fromEntries(Object.entries(fieldSnapshot).map(([id,fields])=>[id,[...fields]])),_dirtyDrawingBase,_deletedDrawingIds:[...deletedDrawingSnapshot],_dirtyConf:dirtyConfSnapshot,_dirtyConfKeys:[...confKeySnapshot],_dirtyConfBase,_dirtyTracker:dirtyTrackerSnapshotFlag,_dirtyTrackerDrawingIds:[...dirtyTrackerSnapshot]}}}}));
+      noteOwnSave(projectId, [...(request.updatedDrawings || []).map((d: { id?: unknown }) => String(d.id)), ...(request.deletedDrawingIds || []), ...Object.keys(request.reviewTracker || {})], !!request.conf);
       const saveResult = state.session?.mode==='kjx' ? await withSaveTimeout(signal=>projectsApi.saveDelta(projectId,request,signal)) : await projectsApi.saveDelta(projectId,request);
       // 服务端回读校验：没落库的图纸不清脏标记，交给下次保存重试
       const verification = saveResult?.verification;
@@ -639,6 +654,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           : conflicts.length ? describeDrawingConflicts(conflicts)
           : 'Save conflict: ' + describeConfigConflicts(confConflicts) + ' changed by someone else first and now show the latest values. Your other edits will be sent with the next auto-save.';
         console.warn(`[Save] ${message}`);
+        const mine: SaveConflictValue[] = [];
         set(state => {
           const byId = new Map(conflicts.map(c => [c.id, c]));
           const nextDirtyDrawingIds = new Set(state._dirtyDrawingIds);
@@ -654,6 +670,8 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             }
             const merged = { ...d } as Drawing;
             const discard = new Set(conflict.fields as (keyof Drawing)[]);
+            for (const field of discard) if (!sameValue((d as any)[field], (conflict.current as any)[field]))
+              mine.push({ drawingId: d.id, label: d.customId || d.drawingNo || d.id, field, mine: (d as any)[field], theirs: (conflict.current as any)[field] });
             for (const field of discard) (merged as any)[field] = (conflict.current as any)[field];
             const remaining = new Set([...(nextFields[d.id] || [])].filter(f => !discard.has(f)));
             if (remaining.size) {
@@ -668,7 +686,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           const conf = confConflicts.length && currentConf ? applyConfigConflicts(currentConf, confConflicts, state._dirtyConfKeys, state._dirtyConfBase) : null;
           return {
             error: message,
-            saveConflict: { message, drawingIds: conflicts.map(c => c.id), at: Date.now() },
+            saveConflict: { message, drawingIds: conflicts.map(c => c.id), at: Date.now(), projectId, mine },
             _dirtyDrawingIds: nextDirtyDrawingIds,
             _dirtyDrawingFields: nextFields,
             _dirtyDrawingBase: nextBase,

@@ -32,7 +32,8 @@ function formatUpdated(value: LobbyProjectInput['lastUpdated']): string {
   if (value === null || value === undefined || value === '') return '';
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return '';
-  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  // Day/month alone hides how old a register is; include the year.
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export function splitProjectName(name: string): { code: string; hull: string } {

@@ -25,7 +25,15 @@ export async function listenHub(router: Router, config: ReturnType<typeof readCo
     const headers=new Headers();
     for(const [key,value]of Object.entries(req.headers))if(value!==undefined)headers.set(key,Array.isArray(value)?value.join(', '):value);
     headers.set('X-Hub-Remote-Address',req.socket.remoteAddress || '');
-    const body=await readBody(req,config.bodyLimit),abort=new AbortController();res.once('close',()=>abort.abort());
+    // Only an authenticated Builder reply upload may use the larger limit.
+    let limit=config.bodyLimit;
+    if(req.method==='POST' && /^\/api\/projects\/[^/]+\/builder-replies\/preview$/.test(url.pathname)){
+     const probe=new Request(url,{method:req.method,headers});
+     const denied=await router.authenticate(probe) || router.originDenied(probe);
+     if(denied){await sendFetch(denied,req,res);return;}
+     limit=Math.max(config.bodyLimit,config.replyUploadLimit);
+    }
+    const body=await readBody(req,limit),abort=new AbortController();res.once('close',()=>abort.abort());
     await sendFetch(await router.handle(new Request(url,{method:req.method,headers,body,signal:abort.signal})),req,res);
    }else if(options.middleware){
     await new Promise<void>((resolve,reject)=>{

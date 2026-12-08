@@ -17,6 +17,8 @@ export interface LobbyViewProps {
   onCreate: () => void;
   onRefresh: () => void;
   onOffline: () => void;
+  backLabel?: string;
+  onBack?: () => void;
 }
 
 export const LOGO_ALT = 'PG SHIPMANAGEMENT PTE. LTD. Logo';

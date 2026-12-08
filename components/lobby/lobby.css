@@ -83,6 +83,10 @@
 .pl-root .pl-actions { display: flex; gap: 8px; }
 .pl-root .pl-icon-btn { width: 40px; height: 40px; border-radius: 10px; background: #fff; border: 1px solid rgba(16,48,45,.2); color: var(--pl-ink); }
 .pl-root .pl-icon-btn:hover { background: var(--pl-ink); color: #fff; border-color: var(--pl-ink); }
+.pl-root .pl-back-btn { display: inline-flex; align-items: center; gap: 6px; height: 40px; max-width: 280px; padding: 0 14px; border-radius: 10px; background: var(--pl-ink); color: #fff; border: 1px solid var(--pl-ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: opacity .2s; }
+.pl-root .pl-back-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-root .pl-back-btn:hover { opacity: .88; }
+.pl-root .pl-back-btn:disabled { opacity: .5; cursor: default; }
 .pl-root .pl-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 28px; padding-top: 60px; padding-bottom: 30px; margin-bottom: 30px; position: relative; }
 .pl-root .pl-hero::after { content: ""; position: absolute; left: 40px; right: 40px; bottom: 0; height: 1px; background: var(--pl-line); }
 .pl-root .pl-kicker { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: #0f766e; }
@@ -115,7 +119,7 @@
 .pl-root .pl-name + .pl-scale { margin-top: auto; }
 .pl-root .pl-card-in > .pl-name { margin-bottom: 20px; }
 .pl-root .pl-scale span { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; transform-origin: 0 50%; transform: scaleX(var(--pl-pct, 0)); background: #0f766e; transition: transform .6s cubic-bezier(.2,.8,.2,1); }
-.pl-root .pl-block { display: grid; grid-template-columns: 1fr 1fr 1fr 1.35fr; margin: 16px -24px 0; border-top: 1px solid rgba(16,48,45,.22); }
+.pl-root .pl-block { display: grid; grid-template-columns: .9fr .8fr 1.45fr 1.35fr; margin: 16px -24px 0; border-top: 1px solid rgba(16,48,45,.22); }
 .pl-root .pl-block > span { display: block; padding: 9px 12px 10px; overflow: hidden; }
 .pl-root .pl-block > span + span { border-left: 1px solid rgba(16,48,45,.16); }
 .pl-root .pl-block i { display: block; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 8.5px; letter-spacing: .14em; text-transform: uppercase; color: rgba(16,48,45,.45); }
