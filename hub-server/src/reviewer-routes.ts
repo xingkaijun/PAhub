@@ -6,15 +6,35 @@ import {safeId} from './pcf-model.ts';
 import {requestUser} from './identity.ts';
 import {requireProjectAccess,projectRoster} from './project-membership.ts';
 import {writeAudit} from './audit.ts';
+import { getProjectConfiguration } from './project-read.ts';
+import { saveConfiguration } from './project-write.ts';
 
 export function registerReviewerRoutes(router: Router, writer: ProjectWriter) {
-  if(!router.kjx)return;
-  router.add({pattern:/^\/api\/projects\/([^/]+)\/reviewers\/([^/]+)$/,methods:['DELETE'],policies:[{method:'DELETE',capability:'team.setup'}],handle:async ctx=>{
+  router.add({pattern:/^\/api\/projects\/([^/]+)\/reviewers\/([^/]+)$/,methods:['DELETE'],admin:true,policies:[{method:'DELETE',capability:'team.setup'}],handle:async ctx=>{
     const p=safeId(ctx.params[0]),id=ctx.params[1];
     if(!id || id.length>256)return errorResponse('Invalid reviewer',400);
     const db=writer.storage.db;
     const drawings=db.prepare('SELECT id FROM drawings WHERE project_id=?').all(p).map(row=>String(row.id));
     const result=await writer.storage.serialMany(p,drawings,()=>transaction(db,'delete_project_reviewer',()=>{
+      if (!router.kjx) {
+        if (!db.prepare('SELECT 1 FROM projects WHERE id=?').get(p)) return null;
+        const conf = getProjectConfiguration(db,p);
+        const member = conf.reviewers.find(person => person.id === id);
+        if (!member) return { ok:true,reviewers:conf.reviewers };
+        const name = String(member.name || '');
+        const keys = [id];
+        if (name && name !== id && !conf.reviewers.some(person => person.id !== id && (person.id === name || person.name === name))) keys.push(name);
+        const reviewers = conf.reviewers.filter(person => person.id !== id);
+        saveConfiguration(db,p,{reviewers},false);
+        const cleared: Record<string,number> = {};
+        for (const key of keys) {
+          for (const table of ['discipline_defaults','discipline_default_assignees','review_tracker'])
+            cleared[table]=(cleared[table] || 0)+Number(db.prepare('DELETE FROM '+table+' WHERE project_id=? AND reviewer_id=?').run(p,key).changes);
+          cleared.drawing_assignees=(cleared.drawing_assignees || 0)+Number(db.prepare('DELETE FROM drawing_assignees WHERE reviewer_id=? AND drawing_id IN (SELECT id FROM drawings WHERE project_id=?)').run(key,p).changes);
+        }
+        writeAudit(db,{table:'reviewers',rowId:id,projectId:p,action:'REVIEWER_DELETE',detail:{name,cleared}});
+        return { ok:true,reviewers };
+      }
       requireProjectAccess(db,p,requestUser(ctx.request));
       const person=db.prepare('SELECT display_name FROM reviewers WHERE id=?').get(id);
       const name=String(person?.display_name || '');
@@ -35,8 +55,9 @@ export function registerReviewerRoutes(router: Router, writer: ProjectWriter) {
       writeAudit(db,{table:'reviewers',projectId:p,rowId:id,action:'REVIEWER_DELETE',detail:{name,cleared}});
       return{ok:true,reviewers:projectRoster(db,p)};
     }));
+    if (!result) return errorResponse('Project not found',404);
     writer.realtime.recheckProject(p);
-    for(const drawing of drawings)writer.realtime.projectChanged(p,drawing,['project-data']);
+    writer.realtime.projectConfigChanged(p);
     return Response.json(result);
   }});
 }

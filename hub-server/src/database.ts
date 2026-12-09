@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ROOT_DIR, SQL_DIR } from './config.ts';
@@ -122,26 +122,39 @@ export function applyPcfJsonMigration(db: DatabaseSync): void {
 }
 
 // Legacy project snapshots are retired. Back up before deleting, outside a transaction.
-function removeLegacySnapshots(db: DatabaseSync): void {
+function removeLegacySnapshots(db: DatabaseSync, snapshotBackupDir?: string): void {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get()) return;
   const databaseFile = String(db.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file || '');
-  const backupDir = databaseFile ? path.join(path.dirname(databaseFile), 'backups') : path.join(process.env.TEMP || '.', 'pahub-backups');
-  mkdirSync(backupDir, { recursive: true });
+  const backupDir = snapshotBackupDir ?? (databaseFile ? path.join(path.dirname(databaseFile), 'backups') : path.join(process.env.TEMP || '.', 'pahub-backups'));
+  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   const backup = path.join(backupDir, 'before-snapshot-removal-' + Date.now() + '-' + randomUUID() + '.db');
-  db.exec("VACUUM INTO '" + backup.replaceAll("'", "''") + "'");
+  closeSync(openSync(backup, 'wx', 0o600));
+  try { db.exec("VACUUM INTO '" + backup.replaceAll("'", "''") + "'"); }
+  catch (error) { unlinkSync(backup); throw error; }
   db.exec('DROP TABLE snapshots'); // SQLite also removes indexes belonging to this table.
   console.log('Removed legacy project snapshots; database backup: ' + backup);
 }
 
-export function initializeSchema(db: DatabaseSync): void {
+export function initializeSchema(db: DatabaseSync, { snapshotBackupDir }: { snapshotBackupDir?: string } = {}): void {
   // Check first: snapshot backup/removal and column renames must not touch a
   // database this Hub cannot safely read.
   assertSupportedVersion(db);
-  removeLegacySnapshots(db);
+  removeLegacySnapshots(db, snapshotBackupDir);
   migrateLegacyProjectPath(db);
   migrate(db);
   initializeIdentitySchema(db);
   db.exec('CREATE TABLE IF NOT EXISTS project_passwords (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,version TEXT NOT NULL)');
+  // Complete offline copies and shipyard dispatches share the baseline table.
+  // Keep their kind in an additive side table: older Hub builds can still
+  // append their 12-column export rows during rollback, and the exact legacy
+  // generated complete-file suffix backfills those rows on the next startup.
+  db.exec(`CREATE TABLE IF NOT EXISTS pcf_complete_exports (
+    export_id TEXT PRIMARY KEY REFERENCES pcf_exports(export_id) ON DELETE CASCADE
+  );
+  INSERT OR IGNORE INTO pcf_complete_exports(export_id) SELECT export_id FROM pcf_exports
+    WHERE substr(filename,-14)='_complete.html'
+      AND substr(filename,-25,11) GLOB '_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]';
+  CREATE INDEX IF NOT EXISTS pcf_exports_waiting ON pcf_exports(project_id, drawing_id, status, round, exported_at);`);
   // The reply ledger is independent of the PCF HTML-to-JSON storage migration.
   db.exec(`CREATE TABLE IF NOT EXISTS pcf_builder_reply_versions (
     export_id TEXT NOT NULL REFERENCES pcf_exports(export_id) ON DELETE CASCADE,

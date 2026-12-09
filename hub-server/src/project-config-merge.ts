@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getProjectConfiguration } from './project-read.ts';
+import { projectRoster } from './project-membership.ts';
 
 export type RecordValue = Record<string, any>;
 // One configuration key (or one entry of a map key) that someone else changed meanwhile.
@@ -26,6 +27,7 @@ export function normalizeConfigValue(key: string, value: unknown): unknown {
   if (key === 'holidays') return Array.isArray(value) ? value : [];
   if (key === 'displayName' || key === 'password') return value === undefined || value === null || value === '' ? null : String(value);
   if (key === 'projectSummary') return value || null;
+  if (key === 'reviewers' && Array.isArray(value)) return [...value].sort((a,b)=>String(a?.id).localeCompare(String(b?.id)));
   if (key === 'disciplineDefaults') return Object.fromEntries(Object.entries(value && typeof value === 'object' ? value : {}).filter(([, reviewer]) => reviewer).map(([d, reviewer]) => [d, String(reviewer)]));
   if (key === 'defaultAssignees') return Object.fromEntries(Object.entries(value && typeof value === 'object' ? value : {}).filter(([, list]) => Array.isArray(list) && list.length).map(([d, list]) => [d, (list as unknown[]).map(String).sort()])); // stored rows have no order
   return value ?? null;
@@ -39,10 +41,17 @@ const same = (key: string, a: unknown, b: unknown) => stable(normalizeConfigValu
 // A key is accepted when the stored value still equals the base, or already equals the new value.
 // Map keys are checked per discipline and merged onto the stored map.
 // Returns the configuration to write, or the conflicts (nothing is written then).
-export function mergeConfiguration(db: DatabaseSync, projectId: string, conf: RecordValue, base: RecordValue | undefined): { conf: RecordValue; conflicts: ConfigConflict[] } {
+export function mergeConfiguration(db: DatabaseSync, projectId: string, conf: RecordValue, base: RecordValue | undefined, projectScopedRoster = false): { conf: RecordValue; conflicts: ConfigConflict[] } {
   if (!base || typeof base !== 'object') return { conf, conflicts: [] };
   const current = getProjectConfiguration(db, projectId) as RecordValue;
   const conflicts: ConfigConflict[] = [];
+  // Roster updates sent by Team Setup are full snapshots, not per-person
+  // intents. Never let an old full snapshot replace a newer team's edits.
+  if ('reviewers' in conf && 'reviewers' in base) {
+    const roster = projectScopedRoster ? projectRoster(db,projectId) : current.reviewers;
+    if (!same('reviewers',roster,base.reviewers) && !same('reviewers',roster,conf.reviewers))
+      conflicts.push({ key:'reviewers', current:roster });
+  }
   const result: RecordValue = { ...conf };
   // Never compare or disclose stored password material. Concurrent password edits compare
   // a public random version instead, and conflicts return only that non-secret version.

@@ -13,16 +13,16 @@ Object.assign(process.env, {
   PAPC_DIST_DIR: path.join(process.cwd(), 'dist'), API_TOKEN: '',
 });
 
-async function withAdminPassword<T>(password: string | undefined, run: (base: string) => Promise<T>): Promise<T> {
+async function withAdminPassword<T>(password: string | undefined, run: (base: string, db: Awaited<ReturnType<typeof createHub>>['db']) => Promise<T>): Promise<T> {
   if (password === undefined) delete process.env.ADMIN_PASSWORD; else process.env.ADMIN_PASSWORD = password;
   const hub = await createHub();
-  try { return await run('http://127.0.0.1:' + hub.port); } finally { await hub.close(); }
+  try { return await run('http://127.0.0.1:' + hub.port, hub.db); } finally { await hub.close(); }
 }
 
 async function login(base: string, password: string): Promise<string> {
-  const response = await fetch(base + '/api/admin/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+  const response = await fetch(base + '/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
   assert.equal(response.status, 200);
-  return (await response.json() as { token: string }).token;
+  return response.headers.get('set-cookie')!.split(';')[0];
 }
 
 test('without ADMIN_PASSWORD the admin console is disabled with no default password', async () => {
@@ -40,15 +40,21 @@ test('without ADMIN_PASSWORD the admin console is disabled with no default passw
 });
 
 test('with ADMIN_PASSWORD the admin console works and the old default is rejected', async () => {
-  await withAdminPassword('phase0-admin', async base => {
+  await withAdminPassword('phase0-admin', async (base, db) => {
     assert.equal((await fetch(base + '/api/admin')).status, 200);
-    assert.equal((await fetch(base + '/api/admin/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'papc-admin-2026' }) })).status, 401);
+    assert.equal((await fetch(base + '/api/admin/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'papc-admin-2026' }) })).status, 410);
     const token = await login(base, 'phase0-admin');
-    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
+    const headers = { 'Content-Type': 'application/json', Cookie: token };
     const sql = async (query: string) => {
       const response = await fetch(base + '/api/admin/api/sql', { method: 'POST', headers, body: JSON.stringify({ query }) });
       return { status: response.status, body: await response.json() as { results?: unknown[]; error?: string } };
     };
+    db.prepare('INSERT INTO projects(id,name) VALUES (?,?)').run('admin-snapshot-fixture','Admin snapshot');
+    db.prepare('INSERT INTO pcf_export_batches(project_id,batch_id,request_hash,filename,manifest_json) VALUES(?,?,?,?,?)').run('admin-snapshot-fixture','batch1','test-hash','fixture.zip','[]');
+    db.prepare('INSERT INTO project_settings(project_id,setting_key,setting_value) VALUES(?,?,?)').run('admin-snapshot-fixture','roundACycle','10');
+    db.prepare('INSERT INTO project_settings(project_id,setting_key,setting_value) VALUES(?,?,?)').run('admin-snapshot-fixture','otherRoundsCycle','5');
+    assert.equal((await fetch(base + '/api/admin/api/tables/project_settings/admin-snapshot-fixture', { method:'DELETE', headers })).status,405);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM project_settings WHERE project_id=?').get('admin-snapshot-fixture')?.n,2);
     const read = await sql('SELECT COUNT(*) AS n FROM projects');
     assert.equal(read.status, 200);
     assert.ok(Array.isArray(read.body.results));
@@ -74,6 +80,8 @@ test('with ADMIN_PASSWORD the admin console works and the old default is rejecte
     assert.equal(stillThere.status, 200);
     const objects = await sql("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'pahub_should_not_exist'");
     assert.deepEqual(objects.body.results, [{ n: 0 }]);
+    assert.equal((await fetch(base + '/api/session', { method:'DELETE', headers })).status,200);
+    assert.equal((await fetch(base + '/api/admin/api/tables', { headers })).status,401);
   });
 });
 

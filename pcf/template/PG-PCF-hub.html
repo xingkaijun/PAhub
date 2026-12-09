@@ -1520,7 +1520,13 @@ async function hubExport(markWaitingReply){
 }
 async function hubExportMark(){if(!await askConfirm('Export to Builder and set this drawing to Waiting Reply?\n\nOnly a drawing that is currently Reviewing changes; its reviewer checks are cleared, as Send All does.',{ok:'Export'}))return;return hubExport(true);}
 async function hubExchangePanel(){
-  try{const records=await hubExchangeRequest('exports');openModal('Shipyard correspondence','<p>Each export keeps its own baseline. Voiding prevents new imports but keeps the downloadable file.'+(hubIsAdmin()?'':' Voiding requires administrator sign-in.')+'</p><table style="width:100%"><thead><tr><th>Exported</th><th>Round</th><th>Base rev</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+records.map(x=>'<tr><td>'+esc(x.exported_at)+'</td><td>'+num(x.round)+'</td><td>'+x.base_rev+'</td><td>'+({exported:'Awaiting reply',imported:'Imported',void:'Voided'}[x.status])+'</td><td><button class="exchange-download" data-export-id="'+x.export_id+'">Download</button> <button class="exchange-void" data-export-id="'+x.export_id+'" '+(x.status==='void'||!hubIsAdmin()?'disabled':'')+(hubIsAdmin()?'':' title="Administrator permission required"')+'>Void</button></td></tr>').join('')+'</tbody></table>'+(records.length?'':'<p>No exports yet.</p>'));$$('.exchange-download').forEach(b=>b.onclick=()=>{const x=records.find(x=>x.export_id===b.dataset.exportId);hubExportDownload({exportId:x.export_id,filename:x.filename}).catch(e=>toast(e.message));});$$('.exchange-void').forEach(b=>b.onclick=async()=>{if(!hubRequireAdmin())return;if(!await askConfirm('Void this export? Further imports will be rejected.',{ok:'Void export',danger:true}))return;try{await hubExchangeRequest('exports/'+b.dataset.exportId+'/void',{});await hubExchangePanel();}catch(e){toast(e.message);}});}catch(e){toast(e.message);}
+  try{
+    const records=await hubExchangeRequest('exports'),builder=records.filter(x=>x.export_mode!=='complete'),internal=records.filter(x=>x.export_mode==='complete');
+    const table=(rows,labels,download)=>'<table style="width:100%"><thead><tr><th>Exported</th><th>Round</th><th>Base rev</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+rows.map(x=>'<tr><td>'+esc(x.exported_at)+'</td><td>'+num(x.round)+'</td><td>'+x.base_rev+'</td><td>'+labels[x.status]+'</td><td><button class="exchange-download" data-export-id="'+x.export_id+'">'+download+'</button> <button class="exchange-void" data-export-id="'+x.export_id+'" '+(x.status==='void'||!hubIsAdmin()?'disabled':'')+(hubIsAdmin()?'':' title="Administrator permission required"')+'>Void</button></td></tr>').join('')+'</tbody></table>';
+    openModal('Shipyard correspondence','<p>Each Builder export keeps its own baseline. Voiding prevents new imports but keeps the downloadable file.'+(hubIsAdmin()?'':' Voiding requires administrator sign-in.')+'</p>'+(builder.length?table(builder,{exported:'Awaiting reply',imported:'Imported',void:'Voided'},'Download Builder file'):'<p>No Builder exports yet.</p>')+(internal.length?'<details><summary>Complete offline copies (internal only)</summary><p>These copies may contain internal review and circulation history. Do not send them to the shipyard.</p>'+table(internal,{exported:'Copy available',imported:'Merged',void:'Voided'},'Download internal copy')+'</details>':''));
+    $$('.exchange-download').forEach(b=>b.onclick=()=>{const x=records.find(x=>x.export_id===b.dataset.exportId);hubExportDownload({exportId:x.export_id,filename:x.filename}).catch(e=>toast(e.message));});
+    $$('.exchange-void').forEach(b=>b.onclick=async()=>{if(!hubRequireAdmin())return;if(!await askConfirm('Void this export? Further imports will be rejected.',{ok:'Void export',danger:true}))return;try{await hubExchangeRequest('exports/'+b.dataset.exportId+'/void',{});await hubExchangePanel();}catch(e){toast(e.message);}});
+  }catch(e){toast(e.message);}
 }
 let hubImportPending=null;
 function hubUnansweredHTML(preview){const list=preview.unanswered||[];return '<h3>No reply yet ('+list.length+')</h3>'+(list.length?'<p>These open comments still have no Builder reply:</p><ul>'+list.map(x=>'<li>'+ref({number:x.commentNumber})+' - round '+num(x.round)+'</li>').join('')+'</ul>':'<p>Every open comment in this export has a Builder reply.</p>');}
@@ -1737,21 +1743,63 @@ function hubDB(){
   return hubDBPromise;
 }
 function hubStoredCount(record){return Math.max(record?.queue?.reduce((n,x)=>n+x.body.ops.length,0)||0,record?.ops?.length||0);}
+let hubDraftId='';
+// Keep one durable draft per page, not one per drawing or sessionStorage tab.
+// Browsers can clone sessionStorage when a user duplicates a tab.
+function hubDraftKey(){return state.documentId+'|'+(hubDraftId||=uid());}
+function hubDraftMatch(key,id){return typeof key==='string'&&(key===id||key.startsWith(id+'|'));}
+async function hubDeleteDrafts(documentIds){
+  const db=await hubDB();
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('documents','readwrite'),store=tx.objectStore('documents'),cursor=store.openKeyCursor();
+    cursor.onsuccess=()=>{const row=cursor.result;if(!row)return;if(documentIds.some(id=>hubDraftMatch(row.primaryKey,id)))store.delete(row.primaryKey);row.continue();};
+    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });
+}
+async function hubDraftList(){
+  const db=await hubDB(),id=state.documentId;
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('documents'),range=window.IDBKeyRange?.bound(id,id+'|\uffff'),rows=[];
+    const cursor=tx.objectStore('documents').openCursor(range);
+    cursor.onsuccess=()=>{const row=cursor.result;if(!row)return;const data=row.value;if(hubDraftMatch(row.primaryKey,id)&&(hubStoredCount(data)||data?.blocked))rows.push({key:row.primaryKey,...data});row.continue();};
+    tx.oncomplete=()=>resolve(rows.sort((a,b)=>(b.savedAt||0)-(a.savedAt||0)));tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });
+}
+async function hubDraftTake(key,keep){
+  const db=await hubDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('documents','readwrite'),store=tx.objectStore('documents'),request=store.get(key);let record;
+    request.onsuccess=()=>{record=request.result;if(!record)return;const own=hubDraftKey();if(keep)store.put(record,own);if(!keep||key!==own)store.delete(key);};
+    tx.oncomplete=()=>resolve(record);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });
+}
 function hubPersist(){
   if(!hubMode||!hubBase||!window.indexedDB)return Promise.resolve();
-  const record={documentId:state.documentId,base:structuredClone(hubBase),local:structuredClone(state),rev:hubRev,dirty:[...hubDirty],queue:structuredClone(hubQueue),ops:hubOps(hubBase,state),conflicts:structuredClone(hubConflictItems),blocked:hubBlocked};
-  hubPersistChain=hubPersistChain.catch(()=>{}).then(async()=>{const db=await hubDB();await new Promise((resolve,reject)=>{const tx=db.transaction('documents','readwrite'),store=tx.objectStore('documents');if(hubStoredCount(record)||record.blocked)store.put(record,record.documentId);else store.delete(record.documentId);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}).catch(e=>{if(!hubStorageWarned){hubStorageWarned=true;toast('Local offline storage unavailable: '+e.message+'; download a copy for safekeeping.');}});
+  const key=hubDraftKey(),record={documentId:state.documentId,savedAt:Date.now(),base:structuredClone(hubBase),local:structuredClone(state),rev:hubRev,dirty:[...hubDirty],queue:structuredClone(hubQueue),ops:hubOps(hubBase,state),conflicts:structuredClone(hubConflictItems),blocked:hubBlocked};
+  hubPersistChain=hubPersistChain.catch(()=>{}).then(async()=>{const db=await hubDB();await new Promise((resolve,reject)=>{const tx=db.transaction('documents','readwrite'),store=tx.objectStore('documents');if(hubStoredCount(record)||record.blocked)store.put(record,key);else store.delete(key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}).catch(e=>{if(!hubStorageWarned){hubStorageWarned=true;toast('Local offline storage unavailable: '+e.message+'; download a copy for safekeeping.');}});
   return hubPersistChain;
 }
 async function hubRestore(){
   if(!window.indexedDB)return;
-  try{const db=await hubDB(),record=await new Promise((resolve,reject)=>{const request=db.transaction('documents').objectStore('documents').get(state.documentId);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
-    if(!record||!hubStoredCount(record))return;
+  try{
+    const rows=await hubDraftList();if(!rows.length)return;
     hubBlocked=true;
     await new Promise(resolve=>{
-      openModal('You have '+hubStoredCount(record)+' unsynced changes','<p>Changes are stored in this browser. Resubmission uses the original entity clocks and opens comparison if needed.</p>','<button id="hub-offline-discard">Discard local changes</button><button class="primary" id="hub-offline-retry">Recover and resubmit</button>');
-      $('#hub-offline-retry').onclick=async()=>{Object.assign(state,record.local);hubBase=record.base;hubRev=record.rev;hubQueue=record.queue;hubDirty.clear();record.dirty.forEach(x=>hubDirty.add(x));hubDirty.add('*');editRevision++;hubBlocked=false;closeModal();hubRenderLive();resolve();if(record.blocked&&record.conflicts?.length)hubConflicts(record.conflicts);else await hubSave();};
-      $('#hub-offline-discard').onclick=async()=>{hubQueue=[];hubConflictItems=[];hubBlocked=false;hubDirty.clear();savedRevision=editRevision;closeModal();await hubPersist();resolve();};
+      const options=rows.length>1?'<label>Draft <select id="hub-offline-draft">'+rows.map((record,i)=>'<option value="'+i+'">Draft '+(i+1)+' · '+hubStoredCount(record)+' changes'+(record.savedAt?' · '+esc(new Date(record.savedAt).toLocaleString()):'')+'</option>').join('')+'</select></label>':'';
+      const title=rows.length===1?'You have '+hubStoredCount(rows[0])+' unsynced changes':'You have '+rows.length+' unsynced drafts';
+      openModal(title,'<p>Drafts are stored separately for each editor tab. Recovering resubmits with the original entity clocks and opens comparison if needed.</p>'+options,'<button id="hub-offline-later">Continue without recovering</button><button id="hub-offline-discard">Discard local changes</button><button class="primary" id="hub-offline-retry">Recover and resubmit</button>');
+      const selected=()=>rows[Number($('#hub-offline-draft')?.value||0)];
+      const finish=()=>{hubBlocked=false;closeModal();resolve();};
+      const choose=async keep=>{
+        const record=await hubDraftTake(selected().key,keep);
+        if(!keep||!record){finish();return;}
+        Object.assign(state,record.local);hubBase=record.base;hubRev=record.rev;hubQueue=record.queue;hubDirty.clear();record.dirty.forEach(x=>hubDirty.add(x));hubDirty.add('*');editRevision++;finish();hubRenderLive();
+        if(record.blocked&&record.conflicts?.length)hubConflicts(record.conflicts);else await hubSave();
+      };
+      const choice=keep=>{for(const button of $$('#modal-footer button'))button.disabled=true;void choose(keep).catch(e=>{toast('Could not recover local edits: '+e.message);for(const button of $$('#modal-footer button'))button.disabled=false;});};
+      $('#hub-offline-retry').onclick=()=>choice(true);
+      $('#hub-offline-discard').onclick=()=>choice(false);
+      $('#hub-offline-later').onclick=finish;
     });
   }catch(e){toast('Could not recover local edits: '+e.message);}
 }

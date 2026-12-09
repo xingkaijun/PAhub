@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { atomicWrite } from './atomic-write.ts';
-import { PcfImageStore, eachImageList, isInlineImage, mayHaveInlineImages } from './pcf-images.ts';
+import { PcfImageStore, decodeDataURL, eachImageList, inlineRecord, isImageRef, isInlineImage, mayHaveInlineImages } from './pcf-images.ts';
 
 const id = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -28,11 +28,30 @@ function pcfJsonFiles(base: string) {
   return files.sort();
 }
 
-const normalizeInline = (data: any) => {
-  const copy = structuredClone(data);
-  eachImageList(copy, images => { for (const im of images) if (isInlineImage(im)) im.data = im.data.replace(/[\r\n]/g, ''); });
-  return copy;
-};
+// Validate only images being changed against their original inline values. Existing
+// references are already in storage format, and must not become inline on just one side.
+function verifyImages(store: PcfImageStore, project: string, data: any, relative: string, planned: Map<string, string>) {
+  const key = (hash: string) => project + '/' + hash;
+  const unresolved: string[] = [];
+  let count = 0;
+  eachImageList(data, images => {
+    for (const im of images) {
+      if (isInlineImage(im)) {
+        const { bytes, ext, hash } = decodeDataURL(im.data);
+        const existing = store.read(project, hash), predicted = planned.get(key(hash));
+        const url = 'data:image/' + (existing?.ext ?? predicted ?? ext) + ';base64,' + (existing?.bytes ?? bytes).toString('base64');
+        if (!isDeepStrictEqual(inlineRecord(im, url), { ...im, data: im.data.replace(/[\r\n]/g, '') })) {
+          throw Error('Image migration round-trip check failed: ' + relative);
+        }
+        planned.set(key(hash), ext); count++;
+      } else if (isImageRef(im) && !store.has(project, im.hash)) {
+        unresolved.push(im.hash);
+      }
+    }
+  });
+  if (count && unresolved.some(hash => !planned.has(key(hash)))) throw Error('Image migration references a missing image: ' + relative);
+  return count;
+}
 
 /**
  * One-off, idempotent conversion of inline (base64) PCF images to content-addressed files.
@@ -46,25 +65,28 @@ export function migratePcfImages(options: { dataDir: string; dryRun?: boolean; n
   const stamp = (options.now || new Date()).toISOString().replace(/[:.]/g, '-');
   const backupDir = path.join(options.dataDir, 'pcf-image-migration-backup', stamp);
   const report = { dataDir: options.dataDir, dryRun: !!options.dryRun, scanned: 0, converted: 0, documents: 0, snapshots: 0, images: 0, uniqueImages: 0, bytesBefore: 0, bytesAfter: 0, backupDir: null as string | null, files: [] as string[] };
-  const hashes = new Set<string>();
+  const hashes = new Set<string>(), planned = new Map<string, string>();
   for (const relative of pcfJsonFiles(base)) {
     report.scanned++;
     const file = path.join(base, relative), text = readFileSync(file, 'utf8');
     if (!mayHaveInlineImages(text)) continue;
-    const original = JSON.parse(text), data = structuredClone(original);
+    const data = JSON.parse(text);
     const project = relative.split('/')[0];
-    const count = store.externalize(project, data, { write: !options.dryRun });
+    const count = verifyImages(store, project, data, relative, planned);
     if (!count) continue;
+    // Back up before the live conversion; dry-run executes the same validation without writes.
+    if (!options.dryRun) {
+      const backup = path.join(backupDir, relative);
+      mkdirSync(path.dirname(backup), { recursive: true });
+      copyFileSync(file, backup);
+    }
+    store.externalize(project, data, { write: !options.dryRun });
     eachImageList(data, images => { for (const im of images) if (im?.hash) hashes.add(project + '/' + im.hash); });
     const next = JSON.stringify(data);
     report.converted++; report.images += count; report.files.push(relative);
     report.bytesBefore += Buffer.byteLength(text); report.bytesAfter += Buffer.byteLength(next);
     if (relative.includes('/.history/')) report.snapshots++; else report.documents++;
     if (options.dryRun) continue;
-    if (!isDeepStrictEqual(store.hydrate(project, data), normalizeInline(original))) throw Error('Image migration round-trip check failed: ' + relative);
-    const backup = path.join(backupDir, relative);
-    mkdirSync(path.dirname(backup), { recursive: true });
-    copyFileSync(file, backup);
     const { atime, mtime } = statSync(file);
     atomicWrite(file, next);
     utimesSync(file, atime, mtime);

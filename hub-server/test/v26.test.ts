@@ -59,7 +59,10 @@ test('v5 without PAHUB matches v2.6 connect, auto-save, JSON apply/export and lo
       (b.w as any).showOpenFilePicker=async()=>{opens++;return [handle];};(b.w as any).showSaveFilePicker=async()=>handle;
       b.w.eval('addComment()');await b.w.eval('saveNew()');assert.equal(writes,1);
       b.w.eval('fileHandle=null;rememberedHandle=null;autoPaused=true');await b.w.eval('connectExisting()');await b.w.eval('modalAction()');assert.equal(writes,1);assert.equal(opens,1);
-      let auto:any;(b.w as any).setInterval=(f:any)=>{auto=f;return 123;};b.w.eval('state.comments[0].page="auto";touch(state.comments[0]);restartAutoSave()');await auto();await new Promise(r=>setTimeout(r,50));assert.equal(writes,2);
+      let auto:any;(b.w as any).setInterval=(f:any)=>{auto=f;return 123;};b.w.eval('state.comments[0].page="auto";touch(state.comments[0]);restartAutoSave()');await auto();
+      const deadline=Date.now()+2500;
+      while (b.w.eval('writeBusy') && Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
+      assert.equal(b.w.eval('writeBusy'),false,'autosave completed before JSON export');assert.equal(writes,2);
       const data=plain(b.w.eval('state'));delete data.hub;(b.w as any).incoming=data;
       b.w.eval('validateJSON(incoming);cleanupLegacyImport(incoming);applyJSON(incoming,"copy.json")');assert.equal(b.w.eval('autoPaused'),true);assert.equal(b.w.eval('fileHandle'),null);
       b.w.eval('download=(blob,name)=>{window.jsonBlob=blob;window.jsonName=name};exportJSON()');

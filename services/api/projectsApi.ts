@@ -1,4 +1,4 @@
-import type { AppSettings, AuditEntry, Drawing, Project, ReviewTrackerData, DeltaPayload, SaveResult } from '../../types';
+import type { DrawingStatus, AppSettings, AuditEntry, Drawing, Project, ReviewTrackerData, DeltaPayload, SaveResult } from '../../types';
 import { apiClient, ApiError, type ApiClient, type ApiRequestOptions } from './apiClient';
 
 export interface ProjectListItem { id: string; name: string; storagePath?: string; passwordProtected?: boolean; lastUpdated?: string; drawingCount?: number; approvedCount?: number }
@@ -68,6 +68,10 @@ export function createProjectsApi(client: ApiClient) {
       projectResource(projectId, 'drawings') + '?' + new URLSearchParams({ ids: ids.join(',') }),
       { cache: 'no-store', signal }),
     deleteReviewer: (projectId: string, id: string) => client.json<{ok:boolean}>(projectResource(projectId, 'reviewers/' + encodeURIComponent(id)), {method:'DELETE'}),
+    applyBulkStatus: (projectId: string, batchId: string, status: DrawingStatus, rows: { id: string; rev: string }[]) =>
+      client.json<{ drawings: Drawing[] }>(projectResource(projectId, 'bulk-status'), { method: 'POST', json: { batchId, status, rows } }),
+    undoBulkStatus: (projectId: string, batchId: string) =>
+      client.json<{ drawings: Drawing[] }>(projectResource(projectId, 'bulk-status/undo'), { method: 'POST', json: { batchId } }),
     saveDelta: (projectId: string, payload: DeltaPayload, signal?: AbortSignal) => client.json<SaveResult>(projectResource(projectId), { method: 'PATCH', json: payload, signal, deferAuthRedirect: Boolean(payload.saveRequestId) }),
     loadReviewTracker: async (projectId: string, signal?: AbortSignal): Promise<ReviewTrackerData> => JSON.parse((await trackerRead(projectId, true, signal)).text),
     async loadReviewTrackerIfChanged(projectId: string): Promise<IfChanged<ReviewTrackerData>> {

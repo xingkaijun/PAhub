@@ -5,9 +5,11 @@ import { getProjectDetail, getProjectDrawings, getProjectList, MAX_DRAWING_IDS }
 import { conditionalJson } from './etag.ts';
 import type { ProjectWriter } from './project-write.ts';
 import { requestUser } from './identity.ts';
+import { registerBulkStatusRoutes } from './bulk-status.ts';
 import {canAccessProject,projectRoster,projectAssigneeNames} from './project-membership.ts';
 
 export function registerProjectRoutes(router: Router, writer: ProjectWriter) {
+  registerBulkStatusRoutes(router, writer);
   router.add({pattern:/^\/api\/projects\/([^/]+)\/unlock$/,methods:['POST'],policies:[{method:'POST',capability:'view'}],handle:ctx => router.options.projectSession ? router.options.projectSession.unlock(ctx.request,safeId(ctx.params[0])) : errorResponse('Project sessions unavailable',503)});
   router.add({pattern:/^\/api\/projects$/,methods:['GET'],policies:[{method:'GET',capability:'view'}],handle:ctx => Response.json(getProjectList(writer.storage.db).filter(project=>!router.kjx || canAccessProject(writer.storage.db,String(project.id),requestUser(ctx.request))).map(project=>router.kjx ? {...project,passwordProtected:false} : project))});
   // POST reads the project; PATCH saves field deltas with revision checks. The old whole-project PUT had no

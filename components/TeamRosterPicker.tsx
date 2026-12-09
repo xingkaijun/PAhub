@@ -26,7 +26,7 @@ export function TeamRosterPicker({ projectId, selected, directory, disabled, onA
     if (!directory || disabled) return;
     const controller = new AbortController();
     setResult(undefined);
-    teamDirectory('', controller.signal, projectId).then(value => {
+    teamDirectory('', controller.signal, projectId, 'membership').then(value => {
       if (!controller.signal.aborted) setResult(value);
     }).catch(() => {
       if (!controller.signal.aborted) setResult({ ok: false, fallback: true });

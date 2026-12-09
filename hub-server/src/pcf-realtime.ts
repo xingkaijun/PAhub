@@ -1,7 +1,7 @@
 import type { Actor } from './pcf-model.ts';
 
 export type Presence = { clientId: string; clientName: string; entity: string | null; at: number };
-export type HubEvent = { type: 'hello' | 'changed' | 'presence' | 'ping' | 'drawing-changed'; data: any; id?: number };
+export type HubEvent = { type: 'hello' | 'changed' | 'presence' | 'ping' | 'drawing-changed' | 'project-config-changed'; data: any; id?: number };
 // Replace the bus AND presence store with shared adapters before running multiple processes.
 export interface DrawingBroadcast {
   subscribe(key: string, listener: (event: HubEvent) => void): () => void;
@@ -47,6 +47,9 @@ export class PcfRealtime {
   }
   projectChanged(projectId: string, drawingId: string, fields: string[]) {
     this.publishProject(projectId, { type: 'drawing-changed', data: { drawingId, fields: [...new Set(fields)] } });
+  }
+  projectConfigChanged(projectId: string) {
+    this.publishProject(projectId, { type:'project-config-changed', data:{ projectId } });
   }
   private scheduleProjectPresence(projectId: string) {
     if (this.presenceTimers.has(projectId)) return;

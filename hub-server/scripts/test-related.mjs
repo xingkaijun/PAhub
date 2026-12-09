@@ -9,4 +9,4 @@ await copySchema();
 await build({ ...bundleOptions, packages: 'external', define: { 'import.meta.env': JSON.stringify({ MODE: 'hub', VITE_DATA_API_BASE_URL: '/api', VITE_DATA_API_TOKEN: '' }) }, entryPoints: files.map(f => path.join(root, f)), outdir, outExtension: { '.js': '.mjs' } });
 const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...files.map(f => path.join(outdir, path.basename(f).replace(/\.ts$/, '.mjs')))], { cwd: root, stdio: 'inherit' });
 child.on('error', error => { throw error; });
-child.on('exit', code => { process.exitCode = code || 0; });
+child.on('exit', code => { process.exitCode = code ?? 1; });

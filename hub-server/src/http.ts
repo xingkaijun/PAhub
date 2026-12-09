@@ -16,11 +16,13 @@ const MIME: Record<string, string> = {
 };
 export async function readBody(req: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   if (req.method === 'GET' || req.method === 'HEAD') return;
+  const bodyTooLarge = () => Object.assign(new Error('Request body too large'), { status: 413 });
+  if (Number(req.headers['content-length']) > limit) throw bodyTooLarge();
   let length = 0; const chunks: Buffer[] = [];
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > limit) throw Object.assign(new Error('Request body too large'), { status: 413 });
-    chunks.push(Buffer.from(chunk));
+    if (length > limit) throw bodyTooLarge();
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks);
 }

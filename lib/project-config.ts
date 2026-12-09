@@ -53,7 +53,7 @@ export function applyConfigConflicts(conf: ProjectConfig, conflicts: ConfigConfl
 }
 
 const CONFIG_LABELS: Record<string, string> = {
-  displayName: 'Display Name', password: 'Project Password', holidays: 'Holidays', roundACycle: 'Round A Cycle', otherRoundsCycle: 'Other Rounds Cycle',
+  reviewers: 'Team Members', displayName: 'Display Name', password: 'Project Password', holidays: 'Holidays', roundACycle: 'Round A Cycle', otherRoundsCycle: 'Other Rounds Cycle',
   autoSyncInterval: 'Auto-Sync Interval', projectSummary: 'Project Summary', disciplineDefaults: 'Discipline Default Reviewers', defaultAssignees: 'Default Discipline Assignees',
 };
 

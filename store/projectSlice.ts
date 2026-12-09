@@ -11,7 +11,7 @@ import { ApiError } from '../services/api/apiClient';
 import { ensureDrawingHasId, normalizeProjectDrawingIds, stripProjectPayload, recalculateReviewDeadline, withoutProjectSecrets } from '../lib/project';
 import { editableDrawingUpdates, applyDrawingUpdates } from '../lib/drawing-edit';
 import { describeVerification } from '../lib/project-save';
-import type { AuditLogResult, ProjectSlice, SaveConflictValue, SliceCreator } from './types';
+import type { AuditLogResult, BulkDrawingEdit, ProjectSlice, SaveConflictValue, SliceCreator } from './types';
 import {SaveLock,withSaveTimeout,saveFailure,retryable,retryDelay,failureText} from '../lib/save-control';
 const editSnapshots = new WeakMap<Function, Map<string, Project>>();
 function rememberProject(get: Function, state: any, id: string | null) {
@@ -50,6 +50,32 @@ const projectNotFoundMessage = (name: string, whileOpen: boolean) => whileOpen
 
 export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
  const lock=new SaveLock();
+ // Serialize full and incremental reads so a late full response cannot overwrite
+ // a newer targeted response for the same workspace.
+ const reads = new Map<string, Promise<unknown>>();
+ const serialRead = <T,>(projectId: string, run: () => Promise<T>): Promise<T> => {
+   const next = (reads.get(projectId) || Promise.resolve()).catch(() => {}).then(run);
+   reads.set(projectId, next);
+   const settle = () => { if (reads.get(projectId) === next) reads.delete(projectId); };
+   void next.then(settle, settle);
+   return next;
+ };
+ const captureFields = (drawings: Drawing[], edits: BulkDrawingEdit[]): BulkDrawingEdit[] => edits.map(({ id, changes }) => {
+   const row = drawings.find(d => d.id === id);
+   return { id, changes: Object.fromEntries(Object.keys(changes).map(key => [key, structuredClone(row?.[key as keyof Drawing])])) as Partial<Drawing> };
+ });
+ const currentRows = (projectId: string) => get().data.projects.find(p => p.id === projectId)?.drawings || [];
+ const statusFields = ['status', 'currentRound', 'reviewDeadline', 'statusHistory'] as const;
+ const mergeBulkResponse = (projectId: string, received: Drawing[]) => set(state => {
+   if (state.activeProjectId !== projectId) return state;
+   const project = state.data.projects.find(p => p.id === projectId);
+   if (!project) return state;
+   const rows = new Map(normalizeProjectDrawingIds({ ...project, drawings: received }, generateId).drawings.map(d => [d.id,d]));
+   const remote = { ...project, drawings: project.drawings.map(d => rows.get(d.id) || d) };
+   const result = mergeProjectPreservingDirty(project, remote, state._dirtyDrawingIds, state._deletedDrawingIds,
+     state._dirtyConf, state.reviewTracker, state.reviewTracker, state._dirtyTrackerDrawingIds, state._dirtyTracker, state._dirtyDrawingFields);
+   return { data: { ...state.data, projects: state.data.projects.map(p => p.id === projectId ? result.project : p) } };
+ });
  return ({
   saveStatuses:{},pendingSaves:{},
   saveProject:(id,options={})=>lock.run(id,async()=>{
@@ -74,48 +100,137 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
   _dirtyDrawingFields: {},
   _dirtyDrawingBase: {},
   _deletedDrawingIds: new Set<string>(),
+  _deletedDrawingRevisions: {},
   _dirtyConf: false,
   _dirtyConfKeys: new Set<keyof ProjectConfig>(),
   _dirtyConfBase: {},
   saveConflict: null,
   clearSaveConflict: () => set({ saveConflict: null }),
   bulkUndo: null,
-  clearBulkUndo: () => set({ bulkUndo: null }),
-  applyBulkChange: (label, updates) => {
-    const state = get();
-    const projectId = state.activeProjectId;
-    const drawings = state.data.projects.find(p => p.id === projectId)?.drawings || [];
-    if (!projectId || !updates.length) return;
-    const before = updates.map(u => {
-      const d = drawings.find(x => x.id === u.id);
-      return { id: u.id, changes: Object.fromEntries(Object.keys(u.changes).map(k => [k, structuredClone((d as any)?.[k])])) as Partial<Drawing> };
+  bulkBusy: false,
+  clearBulkUndo: () => { if (!get().bulkBusy) set({ bulkUndo: null }); },
+  applyBulkChange: async (label, proposed) => {
+    const state = get(), projectId = state.activeProjectId;
+    if (!projectId || !proposed.length) return 0;
+    if (!state.isEditMode || !allowedEdit(state, 'drawing.update')) throw new Error('Drawing edit permission is required.');
+    if (state.bulkBusy) throw new Error('A bulk change is already in progress.');
+    const drawings = currentRows(projectId);
+    const updates = proposed.flatMap(edit => {
+      const drawing = drawings.find(d => d.id === edit.id);
+      if (!drawing) throw new Error('A selected drawing is no longer available.');
+      const changed = Object.fromEntries(Object.entries(edit.changes).filter(([key, value]) => !sameValue(drawing[key as keyof Drawing], value))) as Partial<Drawing>;
+      return Object.keys(changed).length ? [{ ...edit, changes: changed }] : [];
     });
-    get().batchUpdateDrawings(updates);
-    set({ bulkUndo: { projectId, label, before, at: Date.now() } });
+    if (!updates.length) return 0;
+    const status = updates[0].changes.status;
+    if (!updates.some(x => x.changes.status !== undefined)) {
+      const before = captureFields(drawings, updates);
+      get().batchUpdateDrawings(updates);
+      set({ bulkUndo: { projectId, label, before, after: captureFields(currentRows(projectId), updates) } });
+      return updates.length;
+    }
+    if (!status || updates.some(x => x.changes.status !== status || Object.keys(x.changes).length !== 1)) throw new Error('Apply a single status at a time.');
+    const affected = updates.map(({ id }) => {
+      const row = drawings.find(d => d.id === id)!;
+      if (!row.rev || state._dirtyDrawingIds.has(id) || state._deletedDrawingIds.has(id))
+        throw new Error('Save changes to the selected drawings before applying a bulk status.');
+      return { id, rev: row.rev };
+    });
+    const batchId = crypto.randomUUID();
+    const statusEdits = updates.map(({ id }) => ({ id, changes: Object.fromEntries(statusFields.map(key => [key, undefined])) }));
+    const before = captureFields(drawings, statusEdits);
+    set({ bulkBusy: true });
+    try {
+      return await serialRead(projectId, async () => {
+        const send = () => projectsApi.applyBulkStatus(projectId, batchId, status, affected);
+        const { drawings: saved } = await send().catch(error => {
+          if (error instanceof ApiError && error.status < 500) throw error;
+          return send(); // same receipt, so a lost acknowledgement does not repeat the status transition
+        });
+        noteOwnSave(projectId, affected.map(({ id }) => id), false);
+        mergeBulkResponse(projectId, saved);
+        if (get().activeProjectId === projectId) {
+          const normalized = saved.map(d => ({ ...d, statusHistory: [...(d.statusHistory || [])].sort((a,b) => String(a.createdAt).localeCompare(String(b.createdAt))) }));
+          set({ bulkUndo: { projectId, label, before, after: captureFields(normalized, statusEdits), batchId } });
+        }
+        return saved.length;
+      });
+    } finally {
+      set({ bulkBusy: false });
+    }
   },
-  undoBulkChange: () => {
-    const undo = get().bulkUndo;
-    if (!undo || undo.projectId !== get().activeProjectId) return 0;
-    get().batchUpdateDrawings(undo.before);
-    set({ bulkUndo: null });
-    return undo.before.length;
+  undoBulkChange: async () => {
+    const state = get(), undo = state.bulkUndo;
+    if (!undo || undo.projectId !== state.activeProjectId) return 0;
+    if (!state.isEditMode || !allowedEdit(state, 'drawing.update')) throw new Error('Drawing edit permission is required.');
+    if (state.bulkBusy) throw new Error('A bulk change is already in progress.');
+    const requireUnchanged = () => {
+      const byId = new Map(currentRows(undo.projectId).map(row => [row.id, row]));
+      for (const { id, changes } of undo.after) {
+        const row = byId.get(id);
+        if (!row || Object.entries(changes).some(([key, value]) => !sameValue(row[key as keyof Drawing], value)))
+          throw new Error('One or more drawings were edited after the bulk change. Those later edits were kept.');
+      }
+    };
+    requireUnchanged();
+    if (!undo.batchId) {
+      get().batchUpdateDrawings(undo.before);
+      set({ bulkUndo: null });
+      return undo.before.length;
+    }
+    const batchId = undo.batchId;
+    set({ bulkBusy: true });
+    try {
+      return await serialRead(undo.projectId, async () => {
+        requireUnchanged();
+        const send = () => projectsApi.undoBulkStatus(undo.projectId, batchId);
+        const { drawings } = await send().catch(error => {
+          if (error instanceof ApiError && error.status < 500) throw error;
+          return send();
+        });
+        noteOwnSave(undo.projectId, undo.before.map(({ id }) => id), false);
+        mergeBulkResponse(undo.projectId, drawings);
+        set({ bulkUndo: null });
+        return drawings.length;
+      });
+    } finally {
+      set({ bulkBusy: false });
+    }
   },
   discardUnsavedChanges: async (projectId: string) => {
-    editSnapshots.get(get)?.delete(projectId);
-    set(state => {
-      const pendingSaves = { ...state.pendingSaves }; delete pendingSaves[projectId];
-      const saveStatuses = { ...state.saveStatuses }; delete saveStatuses[projectId];
-      return {
-        pendingSaves, saveStatuses, saveConflict: null,
-        trackerWrites: Object.fromEntries(Object.entries(state.trackerWrites).filter(([, intent]) => intent.projectId !== projectId)),
+    const initial = get();
+    const local = initial.data.projects.find(p => p.id === projectId);
+    if (initial.activeProjectId !== projectId || !local) throw new Error('The active workspace changed.');
+    if (initial.bulkBusy || initial.saveStatuses[projectId]?.phase === 'saving') throw new Error('A save is in progress. Try again after it finishes.');
+    set({ isLoading: true });
+    try {
+      const controller = new AbortController();
+      const [rawProject, tracker] = await Promise.all([
+        projectsApi.loadProject(local, undefined, controller.signal),
+        projectsApi.loadReviewTracker(projectId, controller.signal),
+      ]).finally(() => controller.abort());
+      const current = get();
+      if (current.activeProjectId !== projectId || current._dirtyDrawingIds !== initial._dirtyDrawingIds ||
+          current._deletedDrawingIds !== initial._deletedDrawingIds || current._dirtyConfKeys !== initial._dirtyConfKeys ||
+          current._dirtyTrackerDrawingIds !== initial._dirtyTrackerDrawingIds || current.trackerWrites !== initial.trackerWrites ||
+          current.saveStatuses[projectId] !== initial.saveStatuses[projectId]) throw new Error('Workspace or save state changed. Your local edits were kept.');
+      const project = normalizeProjectDrawingIds(rawProject, generateId);
+      const pendingSaves = { ...current.pendingSaves }; delete pendingSaves[projectId];
+      const saveStatuses = { ...current.saveStatuses }; delete saveStatuses[projectId];
+      editSnapshots.get(get)?.delete(projectId);
+      set({
+        pendingSaves, saveStatuses, saveConflict: null, bulkUndo: null,
+        data: { ...current.data, projects: current.data.projects.map(p => p.id === projectId ? { ...project, id: projectId } : p) },
+        reviewTracker: tracker,
+        trackerWrites: Object.fromEntries(Object.entries(current.trackerWrites).filter(([, intent]) => intent.projectId !== projectId)),
         _dirtyDrawingIds: new Set<string>(), _dirtyDrawingFields: {}, _dirtyDrawingBase: {}, _deletedDrawingIds: new Set<string>(),
+        _deletedDrawingRevisions: {},
         _dirtyConf: false, _dirtyConfKeys: new Set<keyof ProjectConfig>(), _dirtyConfBase: {},
         _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set<string>(),
-      };
-    });
-    await get().loadProject(projectId);
-    const tracker = await projectsApi.loadReviewTracker(projectId).catch(() => null);
-    if (tracker && get().activeProjectId === projectId) set({ reviewTracker: tracker });
+      });
+    } finally {
+      set({ isLoading: false });
+    }
   },
   keepMyConflictValues: async () => {
     const conflict = get().saveConflict;
@@ -131,8 +246,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
   },
   projectNotice: null,
   clearProjectNotice: () => set({ projectNotice: null }),
-  refreshProjectPreservingDirty: async (projectId: string) => {
+  refreshProjectPreservingDirty: (projectId: string) => serialRead(projectId, async () => {
     const initial = get();
+    if (initial.activeProjectId !== projectId) return 0;
     const stub = initial.data.projects.find(p => p.id === projectId);
     if (!stub)
       return 0;
@@ -168,8 +284,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       };
     });
     return changed;
-  },
-  refreshDrawingsPreservingDirty: async (projectId: string, drawingIds: string[]) => {
+  }),
+  refreshDrawingsPreservingDirty: (projectId: string, drawingIds: string[]) => serialRead(projectId, async () => {
+    if (get().activeProjectId !== projectId) return 0;
     const stub = get().data.projects.find(p => p.id === projectId);
     if (!stub || !drawingIds.length)
       return 0;
@@ -205,7 +322,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       };
     });
     return changed;
-  },
+  }),
   hasUnsavedChanges: () => {
     const state = get();
     return Object.values(state.trackerWrites).some(intent=>intent.projectId===state.activeProjectId) || state._dirtyDrawingIds.size > 0 ||
@@ -331,12 +448,17 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     const { activeProjectId } = state;
     if (!activeProjectId)
       return state;
+    const drawing = state.data.projects.find(p => p.id === activeProjectId)?.drawings.find(d => d.id === id);
+    if (!drawing) return state;
     const newDeleted = new Set(state._deletedDrawingIds);
     newDeleted.add(id);
+    const newDeleteRevisions = { ...state._deletedDrawingRevisions };
+    if (drawing.rev) newDeleteRevisions[id] = drawing.rev;
     const newDirty = new Set(state._dirtyDrawingIds);
     newDirty.delete(id);
     return {
       _deletedDrawingIds: newDeleted,
+      _deletedDrawingRevisions: newDeleteRevisions,
       _dirtyDrawingIds: newDirty,
       data: {
         ...state.data,
@@ -469,14 +591,15 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     if (state.session?.mode === 'kjx' && state.projectNotice?.projectId === projectId && state.projectNotice.requiresReload) return false;
     // A new workspace must persist its own configuration even when the active
     // workspace is clean; never borrow another project's global dirty flags.
-    const source = state.activeProjectId === projectId || !state.data.projects.find(project => project.id === projectId)?.localOnly ? state : { ...state, _dirtyDrawingIds: new Set<string>(), _dirtyDrawingFields: {}, _dirtyDrawingBase: {}, _deletedDrawingIds: new Set<string>(), _dirtyConf: false, _dirtyConfKeys: new Set<keyof ProjectConfig>(), _dirtyConfBase: {}, _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set<string>() };
-    const { data, reviewTracker, _dirtyDrawingIds, _dirtyDrawingFields, _dirtyDrawingBase, _deletedDrawingIds, _dirtyConf, _dirtyConfKeys, _dirtyConfBase, _dirtyTracker, _dirtyTrackerDrawingIds } = source;
+    const source = state.activeProjectId === projectId || !state.data.projects.find(project => project.id === projectId)?.localOnly ? state : { ...state, _dirtyDrawingIds: new Set<string>(), _dirtyDrawingFields: {}, _dirtyDrawingBase: {}, _deletedDrawingIds: new Set<string>(), _deletedDrawingRevisions: {}, _dirtyConf: false, _dirtyConfKeys: new Set<keyof ProjectConfig>(), _dirtyConfBase: {}, _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set<string>() };
+    const { data, reviewTracker, _dirtyDrawingIds, _dirtyDrawingFields, _dirtyDrawingBase, _deletedDrawingIds, _deletedDrawingRevisions, _dirtyConf, _dirtyConfKeys, _dirtyConfBase, _dirtyTracker, _dirtyTrackerDrawingIds } = source;
     const project = data.projects.find(p => p.id === projectId);
     if (!project)
       return false;
     const dirtyDrawingSnapshot = new Set(_dirtyDrawingIds);
     const fieldSnapshot = Object.fromEntries(Object.entries(_dirtyDrawingFields).map(([id, fields]) => [id, new Set(fields)])) as DirtyDrawingFields;
     const deletedDrawingSnapshot = new Set(_deletedDrawingIds);
+    const deletedRevisionSnapshot = { ..._deletedDrawingRevisions };
     const dirtyTrackerSnapshot = new Set(_dirtyTrackerDrawingIds);
     const dirtyConfSnapshot = _dirtyConf;
     const confKeySnapshot = new Set(_dirtyConfKeys);
@@ -501,8 +624,10 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         return buildDrawingPatch(d,actual,base);
       }).filter(patch => state.session?.mode !== 'kjx' || Object.keys(patch.changes).length || Object.values(patch.remarkOps || {}).some(items => items.length));
       const payload: DeltaPayload = { projectName: project.name, ...(state.session?.mode==='kjx'?{saveRequestId:crypto.randomUUID()}:{}) };
-      if (deletedDrawingSnapshot.size)
+      if (deletedDrawingSnapshot.size) {
         payload.deletedDrawingIds = [...deletedDrawingSnapshot];
+        payload.deletedDrawingRevisions = Object.fromEntries(Object.entries(deletedRevisionSnapshot).filter(([id]) => deletedDrawingSnapshot.has(id)));
+      }
       if (updatedDrawings.length > 0)
         payload.updatedDrawings = updatedDrawings;
       if (project.localOnly) payload.conf = project.conf;
@@ -529,7 +654,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         }
       }
       const request=pending?.payload || payload;
-      if(!pending && state.session?.mode==='kjx')set(current=>({pendingSaves:{...current.pendingSaves,[projectId]:{actorId:state.session?.user?.id,payload:request,project:structuredClone(project),tracker:structuredClone(reviewTracker),source:{_dirtyDrawingIds:[...dirtyDrawingSnapshot],_dirtyDrawingFields:Object.fromEntries(Object.entries(fieldSnapshot).map(([id,fields])=>[id,[...fields]])),_dirtyDrawingBase,_deletedDrawingIds:[...deletedDrawingSnapshot],_dirtyConf:dirtyConfSnapshot,_dirtyConfKeys:[...confKeySnapshot],_dirtyConfBase,_dirtyTracker:dirtyTrackerSnapshotFlag,_dirtyTrackerDrawingIds:[...dirtyTrackerSnapshot]}}}}));
+      if(!pending && state.session?.mode==='kjx')set(current=>({pendingSaves:{...current.pendingSaves,[projectId]:{actorId:state.session?.user?.id,payload:request,project:structuredClone(project),tracker:structuredClone(reviewTracker),source:{_dirtyDrawingIds:[...dirtyDrawingSnapshot],_dirtyDrawingFields:Object.fromEntries(Object.entries(fieldSnapshot).map(([id,fields])=>[id,[...fields]])),_dirtyDrawingBase,_deletedDrawingIds:[...deletedDrawingSnapshot],_deletedDrawingRevisions:deletedRevisionSnapshot,_dirtyConf:dirtyConfSnapshot,_dirtyConfKeys:[...confKeySnapshot],_dirtyConfBase,_dirtyTracker:dirtyTrackerSnapshotFlag,_dirtyTrackerDrawingIds:[...dirtyTrackerSnapshot]}}}}));
       noteOwnSave(projectId, [...(request.updatedDrawings || []).map((d: { id?: unknown }) => String(d.id)), ...(request.deletedDrawingIds || []), ...Object.keys(request.reviewTracker || {})], !!request.conf);
       const saveResult = state.session?.mode==='kjx' ? await withSaveTimeout(signal=>projectsApi.saveDelta(projectId,request,signal)) : await projectsApi.saveDelta(projectId,request);
       // 服务端回读校验：没落库的图纸不清脏标记，交给下次保存重试
@@ -596,7 +721,11 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           }
         });
         const nextDeletedDrawingIds = new Set(state._deletedDrawingIds);
-        deletedDrawingSnapshot.forEach(id => nextDeletedDrawingIds.delete(id));
+        const nextDeletedDrawingRevisions = { ...state._deletedDrawingRevisions };
+        deletedDrawingSnapshot.forEach(id => {
+          if (nextDeletedDrawingRevisions[id] !== deletedRevisionSnapshot[id]) return;
+          nextDeletedDrawingIds.delete(id); delete nextDeletedDrawingRevisions[id];
+        });
         const nextDirtyTrackerDrawingIds = new Set(state._dirtyTrackerDrawingIds);
         dirtyTrackerSnapshot.forEach(id => {
           if (unverifiedIds.has(id))
@@ -630,6 +759,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           _dirtyDrawingBase: nextBase,
           data: mergedDrawings || nextConf !== currentProject?.conf ? { ...state.data, projects: state.data.projects.map(p => p.id === projectId ? { ...p, drawings: mergedDrawings || p.drawings, conf: nextConf || p.conf } : p) } : state.data,
           _deletedDrawingIds: nextDeletedDrawingIds,
+          _deletedDrawingRevisions: nextDeletedDrawingRevisions,
           _dirtyConf: nextDirtyConf,
           _dirtyConfKeys: nextConfKeys,
           _dirtyConfBase: nextConfBase,
@@ -662,10 +792,12 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         console.warn(`[Save] ${message}`);
         // 整批没有写入。重复的 ID 退回编辑前的值，其余修改保留并重新排队保存
         const duplicateIds = [...new Set(duplicates.map(d => d.id).filter(Boolean))];
+        const sentIds = new Map(project.drawings.filter(d => duplicateIds.includes(d.id)).map(d => [d.id, d.customId]));
         let unresolved: string[] = [];
         set(state => {
           const project = state.data.projects.find(p => p.id === projectId);
-          const result = revertDuplicateCustomIds(project?.drawings || [], state._dirtyDrawingIds, state._dirtyDrawingFields, state._dirtyDrawingBase, duplicateIds);
+          const stillRejected = new Set((project?.drawings || []).filter(d => sentIds.has(d.id) && d.customId === sentIds.get(d.id)).map(d => d.id));
+          const result = revertDuplicateCustomIds(project?.drawings || [], state._dirtyDrawingIds, state._dirtyDrawingFields, state._dirtyDrawingBase, duplicateIds.filter(id => stillRejected.has(id)));
           unresolved = result.unresolved;
           return {
             error: message,
@@ -680,6 +812,25 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         void get().refreshProjectPreservingDirty(projectId).catch(e => console.warn('[Save] Refresh after duplicate ID failed', e));
         // 还有无法退回的重复 ID 时不自动重试，否则会一直 409
         const retry = !unresolved.length && get().hasUnsavedChanges();
+        status({phase:'failed',failure:'conflict',reason:message,attempts:retry?0:attempts,lastSuccess:previousStatus?.lastSuccess,...(retry?{retryAt:Date.now()+3000}:{})});
+        return false;
+      }
+      if (err instanceof ApiError && err.status === 409 && err.data?.code === 'DELETE_CONFLICT' && Array.isArray(err.data.conflicts)) {
+        const conflicts = err.data.conflicts as DrawingConflict[];
+        const message = 'Deletion not saved: ' + conflicts.map(c => c.customId || c.current?.drawingNo || c.id).join(', ')
+          + '. Review the latest drawing before confirming the deletion again. Other edits were kept.';
+        set(state => {
+          const changed = new Map(conflicts.filter(c => c.current).map(c => [c.id, {...c.current!, logs:c.current!.logs || []}]));
+          const nextDeleted = new Set(state._deletedDrawingIds), nextRevisions = {...state._deletedDrawingRevisions};
+          if (state.activeProjectId === projectId) for (const id of changed.keys()) { nextDeleted.delete(id); delete nextRevisions[id]; }
+          return {
+            error:message, saveConflict:{ message, drawingIds:conflicts.map(c=>c.id), at:Date.now(), projectId },
+            _deletedDrawingIds:nextDeleted, _deletedDrawingRevisions:nextRevisions,
+            data:{...state.data,projects:state.data.projects.map(p=>p.id===projectId
+              ? {...p,drawings:[...p.drawings,...[...changed.values()].filter(d=>!p.drawings.some(row=>row.id===d.id))]} : p)},
+          };
+        });
+        const retry = get().activeProjectId === projectId && get().hasUnsavedChanges();
         status({phase:'failed',failure:'conflict',reason:message,attempts:retry?0:attempts,lastSuccess:previousStatus?.lastSuccess,...(retry?{retryAt:Date.now()+3000}:{})});
         return false;
       }
@@ -750,7 +901,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         }
         const rollback=restored;
         set(current=>({data:{...current.data,projects:current.data.projects.map(p=>p.id===projectId?rollback:p)},
-          ...(current.activeProjectId===projectId ? {reviewTracker:tracker,_dirtyDrawingIds:new Set<string>(),_dirtyDrawingFields:{},_dirtyDrawingBase:{},_deletedDrawingIds:new Set<string>(),_dirtyConf:false,_dirtyConfKeys:new Set<keyof ProjectConfig>(),_dirtyConfBase:{},_dirtyTracker:false,_dirtyTrackerDrawingIds:new Set<string>()} : {}),
+          ...(current.activeProjectId===projectId ? {reviewTracker:tracker,_dirtyDrawingIds:new Set<string>(),_dirtyDrawingFields:{},_dirtyDrawingBase:{},_deletedDrawingIds:new Set<string>(),_deletedDrawingRevisions:{},_dirtyConf:false,_dirtyConfKeys:new Set<keyof ProjectConfig>(),_dirtyConfBase:{},_dirtyTracker:false,_dirtyTrackerDrawingIds:new Set<string>()} : {}),
           error:message,projectNotice:{message,projectId,at:Date.now()}}));
         editSnapshots.get(get)?.delete(projectId);
         return false;
@@ -887,6 +1038,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         _dirtyDrawingFields: {},
         _dirtyDrawingBase: {},
         _deletedDrawingIds: new Set<string>(),
+        _deletedDrawingRevisions: {},
         _dirtyConf: false,
         _dirtyConfKeys: new Set<keyof ProjectConfig>(),
         _dirtyConfBase: {},
@@ -943,32 +1095,34 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       }
     };
   }),
-  restoreProject: (project) => set((state) => {
-    if(state.session?.mode==='kjx')return state;
-    const restoredProject = withoutProjectSecrets(project);
-    // 恢复后标记所有 drawing 为脏，确保用户手动保存时同步到云端
-    const newDirty = new Set(state._dirtyDrawingIds);
-    const newDirtyTrackerIds = new Set(state._dirtyTrackerDrawingIds);
-    (restoredProject.drawings || []).forEach(d => {
-      if (d.id) {
-        newDirty.add(d.id);
-        newDirtyTrackerIds.add(d.id);
-      }
-    });
-    return {
-      _dirtyDrawingIds: newDirty,
-      _dirtyConf: true,
-      // 从备份恢复：所有设置项都发，不带旧值，按备份内容直接写入
-      _dirtyConfKeys: new Set(Object.keys(restoredProject.conf || {}).filter(k => k !== 'lastUpdated') as (keyof ProjectConfig)[]),
+  restoreProject: (backup, tracker) => {
+    const state = get();
+    const current = state.data.projects.find(p => p.id === state.activeProjectId);
+    if (state.session?.mode === 'kjx' || !current || current.id !== backup.id ||
+        state.hasUnsavedChanges() || state.saveStatuses[current.id]?.phase === 'saving') return false;
+    const restored = normalizeProjectDrawingIds(backup, generateId);
+    const restoredIds = new Set(restored.drawings.map(drawing => drawing.id));
+    const currentIds = new Set(current.drawings.map(drawing => drawing.id));
+    const statusOf = new Map(current.drawings.map(d => [d.id, d]));
+    // Backup recovery is a scoped upsert. Keep rows added since the backup, and do not try
+    // to update PCF-managed properties from the legacy backup format.
+    const drawings = [...current.drawings.filter(d => !restoredIds.has(d.id)), ...restored.drawings.map(d => ({
+      ...d, hasPcf: statusOf.get(d.id)?.hasPcf, rev: undefined,
+    }))];
+    const restoredTracker = Object.fromEntries(Object.entries(tracker || {}).filter(([id]) => restoredIds.has(id) || currentIds.has(id)));
+    const trackerIds = Object.keys(restoredTracker);
+    set({
+      data: { ...state.data, projects: state.data.projects.map(p => p.id === current.id ? { ...current, drawings, conf: restored.conf || current.conf } : p) },
+      _dirtyDrawingIds: restoredIds, _dirtyDrawingFields: {}, _dirtyDrawingBase: {},
+      _dirtyConf: Boolean(restored.conf),
+      _dirtyConfKeys: new Set(Object.keys(restored.conf || {}).filter(k => !['lastUpdated', 'passwordSet', 'passwordVersion'].includes(k)) as (keyof ProjectConfig)[]),
       _dirtyConfBase: {},
-      _dirtyTracker: true,
-      _dirtyTrackerDrawingIds: newDirtyTrackerIds,
-      data: {
-        ...state.data,
-        projects: [...state.data.projects.filter(p => p.name !== project.name), restoredProject]
-      }
-    };
-  }),
+      reviewTracker: { ...state.reviewTracker, ...restoredTracker },
+      _dirtyTracker: trackerIds.length > 0, _dirtyTrackerDrawingIds: new Set(trackerIds),
+      bulkUndo: null, saveConflict: null,
+    });
+    return true;
+  },
   toggleRemarkStatus: (drawingId, remarkId) => set((state) => {
     if(!allowedEdit(state,'drawing.update'))return state;
     rememberProject(get,state,state.activeProjectId);

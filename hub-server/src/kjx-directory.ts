@@ -1,7 +1,7 @@
 import { createKjxServiceTokenClient } from './kjx-auth-client.ts';
 import { kjxDiscipline } from './discipline-map.ts';
 
-export type DirectoryPerson = { id: string; username: string; name: string; title: string | null; disciplines: string[]; role: 'admin' | 'manager' | 'reviewer' };
+export type DirectoryPerson = { id: string; username: string; name: string; title: string | null; disciplines: string[]; role: 'admin' | 'manager' | 'reviewer' | 'viewer' };
 export type DirectoryResult = { ok: true; users: DirectoryPerson[] } | { ok: false; fallback: true };
 export type DirectoryOptions = { internalUrl?: string; clientId?: string; clientSecret?: string; fetch?: typeof fetch; now?: () => number; timeoutMs?: number; warn?: () => void };
 export class KjxDirectory {
@@ -47,7 +47,7 @@ export class KjxDirectory {
       const users: DirectoryPerson[] = [];
       const seen = new Set<string>();
       for (const person of data) {
-        if (!person || person.active !== true || !['admin', 'manager', 'reviewer'].includes(person.role)) continue;
+        if (!person || person.active !== true || !['admin', 'manager', 'reviewer', 'viewer'].includes(person.role)) continue;
         if (typeof person.id !== 'string' || !person.id || typeof person.name !== 'string' || !person.name || typeof person.username !== 'string' || !Array.isArray(person.disciplines) || person.disciplines.some((x: unknown) => typeof x !== 'string') || seen.has(person.id)) throw new Error('Invalid directory person');
         seen.add(person.id);
         users.push({ id: person.id, username: person.username, name: person.name, title: typeof person.title === 'string' ? person.title : null, disciplines: [...person.disciplines], role: person.role });
@@ -61,7 +61,7 @@ export class KjxDirectory {
       return { ok: false, fallback: true };
     }
   }
-  async list(discipline = ''): Promise<DirectoryResult> {
+  async list(discipline = '', audience: 'reviewers' | 'members' = 'reviewers'): Promise<DirectoryResult> {
     if (!this.tokens) return { ok: false, fallback: true };
     let result: DirectoryResult;
     if (this.cached && this.cached.until > this.now()) result = { ok: true, users: this.cached.users };
@@ -72,6 +72,6 @@ export class KjxDirectory {
     }
     if (!result.ok) return result;
     const mapped = kjxDiscipline(discipline);
-    return { ok: true, users: structuredClone(result.users.filter(person => !mapped || person.disciplines.includes(mapped))) };
+    return { ok: true, users: structuredClone(result.users.filter(person => (audience === 'members' || person.role !== 'viewer') && (!mapped || person.disciplines.includes(mapped)))) };
   }
 }

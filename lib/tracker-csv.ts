@@ -1,4 +1,4 @@
-import { differenceInCalendarDays, format } from 'date-fns';
+import { reviewDeadlineDateKey, reviewDeadlineDays } from './deadline';
 import type { Drawing, ReviewTrackerData } from '../types';
 
 // CSV 字段转义：含逗号/引号/换行时用双引号包裹，内部引号翻倍
@@ -22,11 +22,11 @@ export function buildReviewTrackerCsv(rows: Drawing[], reviewTracker: ReviewTrac
         const assignees = d.assignees || [];
         const doneCount = assignees.filter(a => trackerEntry[a]?.done).length;
         const allDone = assignees.length > 0 && doneCount === assignees.length;
-        const days = d.reviewDeadline ? differenceInCalendarDays(new Date(d.reviewDeadline), now) : null;
+        const days = reviewDeadlineDays(d.reviewDeadline, now);
 
         const statusText = allDone ? 'Ready' : `Reviewing ${doneCount}/${assignees.length}`;
         const overdueText = days === null ? '-' : (days < 0 ? `Overdue ${-days}d` : `${days}d left`);
-        const deadline = d.reviewDeadline ? format(new Date(d.reviewDeadline), 'yyyy-MM-dd') : '-';
+        const deadline = reviewDeadlineDateKey(d.reviewDeadline) ?? '-';
 
         // 每个负责人固定一列：归他负责则填状态(Done/Pending)，否则留空
         const assigneeCells = assigneeNames.map(name =>

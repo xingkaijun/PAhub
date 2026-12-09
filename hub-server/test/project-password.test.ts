@@ -104,7 +104,7 @@ test('per-source per-project rate limiting, signed cookie expiry/tampering and p
 test('API token bypasses project locks, and all export/admin/SQL surfaces exclude password material',async()=>{
   const f=await fixture('fictional-machine-token');try{
     const machine={Authorization:'Bearer fictional-machine-token'};assert.equal((await f.request(BASE,json({},machine))).status,200);
-    const adminAuth=await f.request('/api/admin/auth',json({password:'fictional-admin-test-password'}));const token=(await adminAuth.json() as any).token,headers={Authorization:'Bearer '+token};
+    const adminAuth=await f.request('/api/session',json({password:'fictional-admin-test-password'}));assert.equal(adminAuth.status,200);const headers={Cookie:adminAuth.headers.get('set-cookie')!.split(';')[0]};
     f.hub.db.prepare("INSERT INTO audit_log(table_name,action,detail) VALUES('project_settings','INSERT',?)").run(JSON.stringify({setting_key:'password',setting_value:'fictional-legacy-audit-secret'}));
     for(const route of ['/api/projects','/api/admin/api/export','/api/admin/api/tables/project_settings','/api/admin/api/tables/audit_log','/api/admin/api/tables']){
       const response=await f.request(route,{headers:route==='/api/projects'?machine:headers});assert.equal(response.status,200,route);assert.doesNotMatch(await response.text(),/fictional-project-test-password|fictional-legacy-audit-secret|scrypt\$|password_hash|project_passwords/);
@@ -112,6 +112,6 @@ test('API token bypasses project locks, and all export/admin/SQL surfaces exclud
     const sql=await f.request('/api/admin/api/sql',json({query:'SELECT setting_value AS harmless_alias FROM project_settings UNION ALL SELECT detail FROM audit_log'},headers));assert.equal(sql.status,200);assert.doesNotMatch(await sql.text(),/fictional-project-test-password|fictional-legacy-audit-secret|scrypt\$/);
     const blocked=await f.request('/api/admin/api/sql',json({query:'SELECT hex(password_hash) AS alias FROM project_passwords'},headers));assert.equal(blocked.status,400);
     assert.equal((await f.request('/api/admin/api/tables/project_passwords',{headers})).status,403);
-    assert.equal((await f.request('/api/admin/api/tables/project_settings',json({project_id:P,setting_key:'password',setting_value:'fictional-plaintext'},headers))).status,400);
+    assert.equal((await f.request('/api/admin/api/tables/project_settings',json({project_id:P,setting_key:'password',setting_value:'fictional-plaintext'},headers))).status,405);
   } finally{await f.close();}
 });

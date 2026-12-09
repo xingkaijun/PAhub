@@ -11,17 +11,25 @@ function toDate(value: DateInput): Date {
   return date;
 }
 
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function zonedParts(date: Date, timeZone: string) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  let formatter = zoneFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    if (zoneFormatters.size >= 8) zoneFormatters.clear();
+    zoneFormatters.set(timeZone, formatter);
+  }
+  const parts = formatter.formatToParts(date);
   const values: Record<string, number> = {};
   for (const part of parts) {
     if (part.type !== 'literal') values[part.type] = Number(part.value);
@@ -60,6 +68,23 @@ export function projectDateKey(value: DateInput, timeZone = PROJECT_TIME_ZONE): 
   const month = String(parts.month).padStart(2, '0');
   const day = String(parts.day).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/** Convert displayed deadlines to the same project day used to calculate them. */
+export function reviewDeadlineDateKey(value?: string | null): string | null {
+  if (!value) return null;
+  // A calendar-only legacy value denotes that date, not UTC midnight.
+  const wallClock = /^\d{4}-\d{2}-\d{2}(?:$|T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/.test(value);
+  const date = new Date(wallClock && value.includes('T') ? value + 'Z' : value);
+  if (!Number.isFinite(date.getTime())) return null;
+  if (wallClock) return dayKeyFromUtcDate(date) === value.slice(0, 10) ? value.slice(0, 10) : null;
+  return projectDateKey(date);
+}
+
+export function reviewDeadlineDays(value?: string | null, now = new Date()): number | null {
+  const deadline = reviewDeadlineDateKey(value);
+  if (!deadline || !Number.isFinite(now.getTime())) return null;
+  return (Date.parse(deadline) - Date.parse(projectDateKey(now))) / 86_400_000;
 }
 
 /** Project-zone midnight of a YYYY-MM-DD calendar day, independent of the host time zone. */

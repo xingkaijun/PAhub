@@ -97,18 +97,38 @@ test('SSE ping every 25 seconds and shutdown cancels streams', async t => {
   } finally { live.close(); }
 });
 
+async function waitUntil(description: string, predicate: () => boolean) {
+  const deadline = Date.now() + 4000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'Timed out waiting for ' + description);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+const draftList = (b: ReturnType<typeof browser>) => b.w.eval('hubDraftList()') as Promise<any[]>;
+async function chooseRecovery(b: ReturnType<typeof browser>, choice: 'retry' | 'discard') {
+  const id = '#hub-offline-' + choice;
+  await waitUntil('the offline recovery prompt', () => Boolean(b.w.document.querySelector(id)));
+  b.w.document.querySelector<HTMLButtonElement>(id)!.click();
+  await b.w.eval('hubRecovery');
+}
+
 test('restored dirty-only edits conflict normally; discard is document-scoped', async () => {
   const b=await setup();let reopened:ReturnType<typeof browser>|undefined;
   try {
     await b.w.eval('hubRecovery');type(b,'owner','dirty only before refresh');await b.w.eval('hubPersistChain');
     const ownDocument=b.remote.documentId;b.mutate('owner','server changed while closed');b.dom.window.close();
-    reopened=browser(b.html,structuredClone(b.remote),b.database,b.fetchMock);await new Promise(resolve=>setTimeout(resolve,50));
-    reopened.w.document.querySelector<HTMLButtonElement>('#hub-offline-retry')!.click();await reopened.w.eval('hubRecovery');await new Promise(resolve=>setTimeout(resolve,50));
+    reopened=browser(b.html,structuredClone(b.remote),b.database,b.fetchMock);
+    await chooseRecovery(reopened,'retry');
+    const restored = reopened;
+    await waitUntil('the recovered edit conflict', () => Boolean(restored.w.document.querySelector('#hub-resolve')));
     assert.equal(reopened.w.eval('hubBlocked'),true);assert.ok(reopened.w.document.querySelector('#hub-resolve'));assert.match(reopened.w.document.querySelector('.hub-conflict')!.textContent!,/server changed while closed/);
     await reopened.w.eval('hubReload()');await reopened.w.eval('hubPersistChain');
-    type(reopened,'owner','discard me');await reopened.w.eval('hubPersistChain');reopened.dom.window.close();
-    reopened=browser(b.html,structuredClone(b.remote),b.database,b.fetchMock);await new Promise(resolve=>setTimeout(resolve,50));reopened.w.document.querySelector<HTMLButtonElement>('#hub-offline-discard')!.click();await reopened.w.eval('hubRecovery');await reopened.w.eval('hubPersistChain');
-    const record=await reopened.w.eval('hubDB().then(db=>new Promise(resolve=>{const r=db.transaction("documents").objectStore("documents").get(state.documentId);r.onsuccess=()=>resolve(r.result)}))');assert.equal(record,undefined);
+    type(reopened,'owner','discard me');await reopened.w.eval('hubPersistChain');
+    assert.equal((await draftList(reopened)).length,1);
+    reopened.dom.window.close();
+    reopened=browser(b.html,structuredClone(b.remote),b.database,b.fetchMock);
+    await chooseRecovery(reopened,'discard');
+    assert.equal((await draftList(reopened)).length,0);
     assert.equal(reopened.w.eval('state.documentId'),ownDocument);assert.equal(reopened.w.eval('hubBlocked'),false);assert.deepEqual(reopened.errors,[]);
     console.log('IndexedDB dirty-only refresh -> latest server conflict; explicit discard removes document record');
   } finally { b.dom.window.close();reopened?.dom.window.close(); }
@@ -140,18 +160,19 @@ function browser(html: string, initial: PcfData, database: IDBFactory, fetchMock
 async function setup(database = new IDBFactory(), supplied?: PcfData) {
   const html = await readFile(path.join(ROOT_DIR, 'pcf/template/PG-PCF-hub.html'), 'utf8');
   let remote = supplied || initData(parseHTML(html)); if (!supplied) { remote.comments = []; remote.hub = { rev: 1, entities: {} }; applyOps(remote, [{ type: 'comment.add', id: 'c1', roundIdNew: 'r1' }], actor('seed'), 1); }
-  let fail = false; const batches = new Map<string, any>();
+  let fail = false; const batches = new Map<string, any>(); const attempts: any[] = [];
   const fetchMock = async (url: string, options?: any) => {
     if (String(url).includes('/presence')) return { ok: true, json: async () => ({ online: [] }) };
     if (String(url).endsWith('/data')) return { ok: true, json: async () => ({ rev: remote.hub.rev, data: structuredClone(remote) }) };
+    const body = JSON.parse(options.body); attempts.push(body);
     if (fail) throw Error('offline');
-    const body = JSON.parse(options.body); if (batches.has(body.batchId)) return { ok: true, json: async () => structuredClone(batches.get(body.batchId)) };
+    if (batches.has(body.batchId)) return { ok: true, json: async () => structuredClone(batches.get(body.batchId)) };
     const result = applyOps(remote, body.ops, actor(body.clientId), remote.hub.rev + 1); if (result.applied.length) remote.hub.rev++;
     const response = { rev: remote.hub.rev, ...result, data: structuredClone(remote) }; batches.set(body.batchId, response); return { ok: true, json: async () => structuredClone(response) };
   };
   const b = browser(html, structuredClone(remote), database, fetchMock);
   const mutate = (side: string, text: string) => { const result = applyOps(remote, [contentOp(remote, side, text)], actor('B'), remote.hub.rev + 1); assert.equal(result.conflicts.length, 0); remote.hub.rev++; };
-  return { ...b, html, database, get remote() { return remote; }, fetchMock, mutate, offline: (value: boolean) => fail = value };
+  return { ...b, html, database, attempts, batches, get remote() { return remote; }, fetchMock, mutate, offline: (value: boolean) => fail = value };
 }
 function type(b: any, side: string, text: string) { const ed = b.w.document.querySelector('.editor[data-side="' + side + '"]')! as HTMLElement; ed.innerHTML = '<b>' + text + '</b>'; ed.dispatchEvent(new b.w.Event('input', { bubbles: true })); return ed; }
 
@@ -189,13 +210,30 @@ test('IndexedDB dirty entities + unconfirmed UUID batch survive refresh and rest
   const b = await setup(); let reopened: ReturnType<typeof browser> | undefined;
   try {
     await b.w.eval('hubRecovery'); b.offline(true); type(b,'owner','offline retained'); await b.w.eval('hubSave()'); await b.w.eval('hubPersistChain');
-    const record: any = await b.w.eval('hubDB().then(db=>new Promise(resolve=>{const r=db.transaction("documents").objectStore("documents").get(state.documentId);r.onsuccess=()=>resolve(r.result)}))'); assert.equal(record.queue.length,1); assert.ok(record.queue[0].body.batchId); assert.equal(record.local.comments[0].rounds[0].owner.text,'offline retained');
+    const drafts = await draftList(b);
+    assert.equal(drafts.length,1);
+    const [record] = drafts;
+    assert.equal(record.key,b.w.eval('hubDraftKey()'));
+    assert.equal(record.queue.length,1);
+    const batch = record.queue[0].body;
+    assert.match(batch.batchId,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+    assert.deepEqual(batch,b.attempts[0]);
+    assert.equal(batch.ops[0].baseRev,b.remote.hub.entities['round:r1:owner']?.rev || 0);
+    assert.equal(record.local.comments[0].rounds[0].owner.text,'offline retained');
     const closing=new b.w.Event('beforeunload',{cancelable:true}); b.w.dispatchEvent(closing); assert.equal(closing.defaultPrevented,true);
     b.dom.window.close(); b.offline(false); reopened=browser(b.html,structuredClone(b.remote),b.database,b.fetchMock);
-    // Wait for IndexedDB open+read, not hubRecovery (it waits for a human decision).
-    await new Promise(resolve=>setTimeout(resolve,50)); assert.match(reopened.w.document.querySelector('#modal-body')!.textContent!,/Resubmission/); assert.ok(reopened.w.document.querySelector('#hub-offline-retry'));
-    reopened.w.document.querySelector<HTMLButtonElement>('#hub-offline-retry')!.click(); await reopened.w.eval('hubRecovery'); await new Promise(resolve=>setTimeout(resolve,50)); await reopened.w.eval('hubPersistChain');
-    assert.equal(b.remote.comments[0].rounds[0].owner.text,'offline retained'); assert.equal(reopened.w.eval('hubQueue.length'),0); assert.deepEqual(reopened.errors,[]);
+    const restored = reopened;
+    await waitUntil('the offline recovery modal', () => Boolean(restored.w.document.querySelector('#hub-offline-retry')));
+    assert.match(reopened.w.document.querySelector('#modal-body')!.textContent!,/resubmits with the original entity clocks/i);
+    await chooseRecovery(reopened,'retry');
+    await waitUntil('server acknowledgement of the stored UUID', () => b.batches.has(batch.batchId) && Boolean(restored.w.eval('!writeBusy && hubQueue.length===0')));
+    await reopened.w.eval('hubPersistChain');
+    assert.deepEqual(b.attempts,[batch,batch], 'the exact failed request is resubmitted once');
+    assert.equal(b.batches.size,1);
+    assert.equal(b.remote.comments[0].rounds[0].owner.text,'offline retained');
+    assert.equal(reopened.w.eval('hubQueue.length'),0);
+    assert.equal((await draftList(reopened)).length,0);
+    assert.deepEqual(reopened.errors,[]);
     console.log('IndexedDB: unconfirmed UUID batch + base clocks + dirty local persisted; refreshed page recovery prompt; original batch replay saved once; beforeunload prevented');
   } finally { b.dom.window.close(); reopened?.dom.window.close(); }
 });

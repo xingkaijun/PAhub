@@ -613,7 +613,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <tr><td><code>API_TOKEN</code></td><td>无</td><td>给程序调用的共享令牌，带它的请求视为管理员</td></tr>
 <tr><td><code>PAHUB_BASIC_AUTH</code></td><td>无</td><td>格式 <code>用户名:密码</code>，设了以后所有请求都要先过 Basic Auth；经 frp tcp 暴露公网时用。用它时 API_TOKEN 必须留空</td></tr>
 <tr><td><code>ALLOW_CORS_ORIGIN</code></td><td>无</td><td>允许跨域访问的来源</td></tr>
-<tr><td><code>VITE_DATA_API_TOKEN</code></td><td>无</td><td>构建前端时读取的令牌</td></tr>
+<tr><td>浏览器凭据</td><td>不使用机器令牌</td><td>使用 KJX 身份或 Legacy 管理员会话；已打包的旧令牌须轮换</td></tr>
 </tbody></table></div>
 <h3>数据目录和备份</h3>
 <ul>

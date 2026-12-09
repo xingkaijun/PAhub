@@ -3,33 +3,15 @@
 // (npx playwright install chromium once; PAHUB_BROWSER_CHANNEL=chrome to use an installed Google Chrome).
 // PAHUB_E2E_SKIP_BUILD=1 reuses the current dist/ and hub-server/dist/. Optional args pick tests by name.
 import { spawn } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { root } from './build.mjs';
 
-const TESTS = [
-  'browser-smoke.mjs',
-  'exchange-browser-smoke.mjs',
-  'phase8-browser-smoke.mjs',
-  'phase9-browser-smoke.mjs',
-  'v26-browser-smoke.mjs',
-  'save-conflict-browser-smoke.mjs',
-  'load-browser-smoke.mjs',
-  'images-browser-smoke.mjs',
-  'round5-browser-smoke.mjs',
-  'known-issues-browser-smoke.mjs',
-  'manual-browser-smoke.mjs',
-  'lobby-browser-smoke.mjs',
-  'builder-handoff-browser-smoke.mjs',
-  'builder-drafts-browser-smoke.mjs',
-  'kjx-features-browser-smoke.mjs',
-  'kjx-acceptance-fixes-browser-smoke.mjs',
-  'kjx-membership-browser-smoke.mjs',
-  'kjx-reviewer-view-browser-smoke.mjs',
-  'autosave-p0-browser-smoke.mjs',
-  'autosave-p1-browser-smoke.mjs',
-  'nav-compact-browser-smoke.mjs',
-  'kjx-manual-browser-smoke.mjs',
-];
+const testDir = path.join(root, 'hub-server', 'test');
+const TESTS = (await readdir(testDir, { withFileTypes: true }))
+  .filter(file => file.isFile() && /(?:^|-)browser-smoke\.mjs$/.test(file.name))
+  .map(file => file.name).sort();
+if (!TESTS.length) throw new Error('No browser smoke tests found');
 
 const run = (args, label) => new Promise(resolve => {
   const started = Date.now();

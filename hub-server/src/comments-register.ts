@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { PcfStorage } from './pcf-storage.ts';
+import { parseHTML, PcfStorage } from './pcf-storage.ts';
 import { fail, safeId, roundNumber, type PcfData } from './pcf-model.ts';
 import { commentsPageSizes, commentsSortKeys, type CommentRound, type CommentsPageQuery, type CommentsPageResponse, type CommentsPageRow, type CommentsSortKey } from '../../types/comments.ts';
 
@@ -59,8 +59,9 @@ function pageRow({ drawingId, drawingNo, drawingTitle, discipline, drawingStatus
   return { drawingId, drawingNo, drawingTitle, discipline, drawingStatus, commentId, number, status, tags, updatedAt, hasImages, firstRound, roundCount };
 }
 
-function readDocument(json: string): PcfData {
-  const data = JSON.parse(json);
+function readDocument(file: string): PcfData {
+  const source = readFileSync(file, 'utf8');
+  const data = file.endsWith('.html') ? parseHTML(source) : JSON.parse(source);
   if (data.schemaVersion !== '1.0' || !data.project || !Array.isArray(data.comments) || !Number.isSafeInteger(data.hub?.rev) || data.hub.rev < 1) fail('Invalid stored PCF document');
   return data;
 }
@@ -135,14 +136,14 @@ export class ProjectComments {
     const signatures: string[] = [];
     const live = new Set<string>();
     for (const drawing of drawings) {
-      const d = safeId(drawing.id), file = this.storage.file(p, d); live.add(file);
+      const d = safeId(drawing.id), file = this.storage.storedFile(p, d); live.add(file);
       let entry: Entry;
       try {
         const stat = statSync(file, { bigint: true });
         const signature = [stat.mtimeNs, stat.ctimeNs, stat.size, drawing.rev ?? ''].join(':');
         const prior = this.cache.get(file);
         if (prior?.signature === signature) entry = prior;
-        else { parsedFiles++; entry = { signature, comments: this.derive(readFileSync(file, 'utf8')) }; }
+        else { parsedFiles++; entry = { signature, comments: this.derive(readDocument(file)) }; }
         this.cache.delete(file); this.cache.set(file, entry);
         signatures.push(JSON.stringify([d, drawing.drawing_no, drawing.title, drawing.discipline, drawing.status, signature]));
       } catch (error: any) {
@@ -243,7 +244,7 @@ export class ProjectComments {
     if (!this.storage.db.prepare('SELECT 1 FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(p, d)) fail('Drawing not found', 404);
     let data: PcfData;
     try {
-      data = readDocument(readFileSync(this.storage.file(p, d), 'utf8'));
+      data = readDocument(this.storage.storedFile(p, d));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail('PCF not found', 404);
       fail('PCF could not be read or parsed', 422);
@@ -254,8 +255,7 @@ export class ProjectComments {
     return liveRounds(comment, tombstones).reverse().map(round => roundDetails(data, comment, round));
   }
 
-  private derive(json: string): DerivedComment[] {
-    const data = readDocument(json);
+  private derive(data: PcfData): DerivedComment[] {
     const tombstones = new Set<string>((data.hub.tombstones || []).map((t: PcfData) => t.id));
     const ids = new Set<string>();
     return data.comments.filter((c: PcfData) => !tombstones.has(c.id)).map((c: PcfData) => {

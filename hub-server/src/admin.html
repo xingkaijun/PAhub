@@ -312,24 +312,37 @@
   </div>
 
   <script>
-    let token = window.PAHUB_ADMIN_KJX ? '' : localStorage.getItem('d1_admin_token') || '';
     let currentTable = '';
     let currentSchema = [];
     let currentPage = 1;
-
-    if (token || window.PAHUB_ADMIN_KJX) {
+    let adminSession;
+    const keyColumn = () => {
+      const keys = currentSchema.filter(column => column.pk > 0);
+      return keys.length === 1 ? keys[0].name : null;
+    };
+    const showLogin = () => {
+      document.getElementById('login-overlay').style.display = 'flex';
+      document.getElementById('content').textContent = '';
+    };
+    const enter = () => {
       document.getElementById('login-overlay').style.display = 'none';
-      init();
-    }
+      void init();
+    };
+    // Clear credentials left by older versions; never issue or use them again.
+    try { localStorage.removeItem('d1_admin_token'); } catch { /* optional browser storage */ }
+    fetch('/api/session').then(async res => {
+      if (!res.ok) throw new Error('Could not check administrator session');
+      adminSession = await res.json();
+      if (adminSession.admin) enter();
+      else showLogin();
+    }).catch(() => { if (window.PAHUB_ADMIN_KJX) location.assign('/'); else showLogin(); });
 
     async function apiCall(path, options = {}) {
-      if (!window.PAHUB_ADMIN_KJX) options.headers = { ...options.headers, 'Authorization': `Bearer ${token}` };
       const res = await fetch(`/api/admin/api${path}`, options);
       if (res.status === 401) {
         if (window.PAHUB_ADMIN_KJX) { location.assign('/'); throw new Error('Sign-in required'); }
-        localStorage.removeItem('d1_admin_token');
-        document.getElementById('login-overlay').style.display = 'flex';
-        throw new Error('Unauthorized');
+        showLogin();
+        throw new Error('Sign-in required');
       }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'API Error');
@@ -337,30 +350,33 @@
     }
 
     async function login() {
-      const pwd = document.getElementById('login-pwd').value;
+      const input = document.getElementById('login-pwd');
+      const pwd = input.value;
+      input.value = '';
       try {
-        const res = await fetch('/api/admin/auth', {
+        const res = await fetch('/api/session', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: pwd })
         });
         const data = await res.json();
-        if (res.ok && data.token) {
-          token = data.token;
-          localStorage.setItem('d1_admin_token', token);
-          document.getElementById('login-overlay').style.display = 'none';
-          init();
-        } else {
-          alert('Incorrect password');
-        }
+        if (!res.ok || !data.admin || !data.requiresPassword) throw new Error(data.error || 'Incorrect password');
+        enter();
       } catch (e) {
         alert('Sign-in failed: ' + e.message);
       }
     }
 
-    function logout() {
-      localStorage.removeItem('d1_admin_token');
-      location.reload();
+    async function logout() {
+      if (window.PAHUB_ADMIN_KJX) {
+        location.assign(adminSession?.auth?.logoutUrl || '/');
+        return;
+      }
+      try {
+        const res = await fetch('/api/session', { method: 'DELETE' });
+        if (!res.ok) throw new Error('Sign-out failed');
+        location.reload();
+      } catch (e) { alert(e.message); }
     }
 
     async function init() {
@@ -376,7 +392,7 @@
           select.innerHTML = '<option value="">-- All projects (no filter) --</option>';
           if (projData && projData.rows) {
             projData.rows.forEach(p => {
-              select.innerHTML += `<option value="${p.id}">${p.name}</option>`;
+              select.add(new Option(p.name, p.id));
             });
           }
         } catch (err) { console.warn('Failed to load projects filter', err); }
@@ -434,12 +450,16 @@
       document.getElementById('toolbar').innerHTML = `
     <input type="text" id="searchInput" placeholder="Search... (e.g. id:C101)" onkeydown="if(event.key==='Enter') renderTableData()" style="width:200px">
     <button onclick="renderTableData()">Refresh</button>
-    <button onclick="openAddModal()">Add Row</button>
+    <button id="addRow" onclick="openAddModal()" hidden>Add Row</button>
+    <span id="readOnlyTable" hidden>Read-only here. Use the project workflow to change these records.</span>
   `;
 
       try {
         const schemaData = await apiCall(`/tables/${name}/schema`);
+        if (currentTable !== name) return;
         currentSchema = schemaData.schema;
+        document.getElementById('addRow').hidden = !keyColumn();
+        document.getElementById('readOnlyTable').hidden = Boolean(keyColumn());
         await renderTableData();
       } catch (e) {
         document.getElementById('content').innerText = 'Failed to load: ' + e.message;
@@ -451,8 +471,12 @@
       const proj = document.getElementById('projectFilter')?.value || '';
 
       // Custom API endpoint for full tables, append search and projectId
-      const url = `/tables/${currentTable}?page=${currentPage}&search=${encodeURIComponent(search)}&projectId=${encodeURIComponent(proj)}`;
+      const tableName = currentTable;
+      const url = `/tables/${tableName}?page=${currentPage}&search=${encodeURIComponent(search)}&projectId=${encodeURIComponent(proj)}`;
       const data = await apiCall(url);
+      if (currentTable !== tableName) return;
+      const pk = keyColumn();
+      const isSoftDelete = currentSchema.some(column => column.name === '_deleted');
 
       if (data.rows.length === 0) {
         document.getElementById('content').innerHTML = '<p>No data</p>';
@@ -473,23 +497,20 @@
       });
 
       cols.forEach(c => html += `<th>${escapeHtml(c)}</th>`);
-      html += `<th>Actions</th></tr></thead><tbody>`;
+      html += (pk ? `<th>Actions</th>` : '') + `</tr></thead><tbody>`;
 
-      data.rows.forEach(row => {
+      data.rows.forEach((row, index) => {
         html += `<tr>`;
         cols.forEach(c => {
           let valStr = formatCellValue(row[c]);
           if (c === '_custom_id' || c === 'custom_id') valStr = `<strong style="color:var(--primary)">${valStr}</strong>`;
           html += `<td>${valStr}</td>`;
         });
-        const idVal = row.id ?? row.project_id; // Best effort for composite but we prefer 'id'
-        const escapedId = escapeHtml(idVal ?? '');
-        html += `<td>
-      <div class="actions">
-        <button class="btn-sm" onclick='openEditModal(${JSON.stringify(row).replace(/'/g, "&#39;")})'>Edit</button>
-        <button class="btn-sm danger" onclick="deleteRow('${escapedId}')">Delete (soft)</button>
-      </div>
-    </td></tr>`;
+        if (pk) html += `<td><div class="actions">
+          <button class="btn-sm" data-edit-row="${index}">Edit</button>
+          <button class="btn-sm danger" data-delete-row="${index}">${isSoftDelete ? 'Delete (soft)' : 'Delete'}</button>
+        </div></td>`;
+        html += '</tr>';
       });
       html += `</tbody></table>`;
 
@@ -499,10 +520,14 @@
     <button onclick="currentPage++; renderTableData()" ${currentPage * 50 >= data.total ? 'disabled' : ''}>Next</button>
   </div>`;
 
-      document.getElementById('content').innerHTML = html;
+      const content = document.getElementById('content');
+      content.innerHTML = html;
+      for (const button of content.querySelectorAll('[data-edit-row]')) button.onclick = () => openEditModal(data.rows[Number(button.dataset.editRow)]);
+      for (const button of content.querySelectorAll('[data-delete-row]')) button.onclick = () => deleteRow(data.rows[Number(button.dataset.deleteRow)][pk], isSoftDelete);
     }
 
     function openAddModal() {
+      if (!keyColumn()) return;
       document.getElementById('modal-title').innerText = `Add to ${currentTable}`;
       renderForm({});
       document.getElementById('edit-modal').dataset.mode = 'add';
@@ -510,10 +535,12 @@
     }
 
     function openEditModal(row) {
-      document.getElementById('modal-title').innerText = `Edit Row (ID: ${row.id ?? row.project_id ?? 'N/A'})`;
+      const pk = keyColumn();
+      if (!pk) return;
+      document.getElementById('modal-title').innerText = `Edit Row (ID: ${row[pk] ?? 'N/A'})`;
       renderForm(row);
       document.getElementById('edit-modal').dataset.mode = 'edit';
-      document.getElementById('edit-modal').dataset.id = row.id ?? row.project_id;
+      document.getElementById('edit-modal').dataset.id = row[pk];
       document.getElementById('edit-modal').classList.add('show');
     }
 
@@ -543,6 +570,7 @@
     }
 
     async function saveRow() {
+      if (!keyColumn()) return;
       const payload = {};
       currentSchema.forEach(col => {
         // Skip auto-increment IDs on add
@@ -556,7 +584,7 @@
           await apiCall(`/tables/${currentTable}`, { method: 'POST', body: JSON.stringify(payload) });
         } else {
           const rowId = document.getElementById('edit-modal').dataset.id;
-          await apiCall(`/tables/${currentTable}/${rowId}`, { method: 'PUT', body: JSON.stringify(payload) });
+          await apiCall(`/tables/${currentTable}/${encodeURIComponent(rowId)}`, { method: 'PUT', body: JSON.stringify(payload) });
         }
         closeModal();
         renderTableData();
@@ -565,11 +593,11 @@
       }
     }
 
-    async function deleteRow(id) {
-      if (!id) return alert('Rows without a primary key cannot be deleted here. Use SQL instead.');
-      if (!confirm(`Delete record ID ${id}? (marks _deleted=1)`)) return;
+    async function deleteRow(id, soft) {
+      if (id == null || !keyColumn()) return;
+      if (!confirm(`${soft ? 'Mark deleted' : 'Permanently delete'} record ${id}?`)) return;
       try {
-        await apiCall(`/tables/${currentTable}/${id}`, { method: 'DELETE' });
+        await apiCall(`/tables/${currentTable}/${encodeURIComponent(id)}`, { method: 'DELETE' });
         renderTableData();
       } catch (e) {
         alert(e.message);
@@ -600,7 +628,7 @@
         if (data.results && data.results.length > 0) {
           let html = `<table><thead><tr>`;
           const cols = Object.keys(data.results[0]);
-          cols.forEach(c => html += `<th>${c}</th>`);
+          cols.forEach(c => html += `<th>${escapeHtml(c)}</th>`);
           html += `</tr></thead><tbody>`;
           data.results.forEach(row => {
             html += `<tr>`;
@@ -613,7 +641,7 @@
           document.getElementById('sql-result').innerHTML = `<p>Done. 0 rows affected or returned.</p>`;
         }
       } catch (e) {
-        document.getElementById('sql-result').innerHTML = `<p style="color:var(--danger)">Error: ${e.message}</p>`;
+        document.getElementById('sql-result').textContent = 'Error: ' + e.message;
       }
     }
 

@@ -12,7 +12,9 @@ $env:PAHUB_DATA_DIR = '<数据目录>'
 npm run hub:start
 ~~~
 
-默认 http://localhost:8080。服务端读取进程环境，不自动加载 .env。若启用 API_TOKEN，在前端 .env.local 配置相同的 VITE_DATA_API_TOKEN，再重新构建。共享 token 的浏览器可见性与局域网 HTTP 风险应按部署环境评估。管理员密码只经 `POST /api/session` 校验，页面不保存密码；未设置 ADMIN_PASSWORD 时所有人视为管理员，对外部署必须设置（见 MANUAL.md 权限表）。
+默认 http://localhost:8080。服务端读取进程环境，不自动加载 .env。浏览器使用个人 KJX 身份，或使用受保护的 Legacy 入口并通过管理员会话登录。不要给浏览器配置机器凭据。Legacy 的 API_TOKEN 仅用于机器专用部署；交互式 Legacy 部署应留空。未设置 ADMIN_PASSWORD 时 Legacy 视所有访客为管理员，只适合隔离的本地开发。
+
+旧部署迁移：删除构建环境中的 VITE_DATA_API_TOKEN，轮换任何曾打包到网页的令牌，清理旧网页缓存与产物，重新构建并部署。旧后台登录端点已停用；后台复用主界面的限时管理员会话，注销后立即失效。对外部署优先启用 KJX；如仍用 Legacy，应启用 ADMIN_PASSWORD、HTTPS 和受保护的反代入口。
 
 ## 经 frp 暴露到公网
 
@@ -33,7 +35,7 @@ npm run hub:start
   旧版 ini 配置中这两个字段名为 `http_user` / `http_pwd`。
 - **frp tcp 类型代理**：frp 没有这个选项，改为设置服务端环境变量 `PAHUB_BASIC_AUTH=<用户名>:<密码>`（例如 `pahub:<强密码>`）。设置后，静态资源、API 和 SSE 所有请求都要先通过 Basic Auth，未通过返回 401 和 `WWW-Authenticate`；留空或未设置时完全不启用，行为与原来一致。
 
-使用 Basic Auth 时，`API_TOKEN` 与构建前的 `VITE_DATA_API_TOKEN` 都必须留空：前端配置 token 后会发送 `Authorization: Bearer …`，该请求头会顶掉浏览器自动附加的 Basic 凭据，导致请求被拒。Basic Auth 的密码是明文传输，公网使用时应再在 frps 前面加一层 HTTPS（Caddy 或 nginx）。
+使用 Basic Auth 的交互式部署请将 `API_TOKEN` 留空；浏览器构建不接受机器令牌。Basic Auth 的密码是明文传输，公网使用时应再在 frps 前面加一层 HTTPS（Caddy 或 nginx）。
 
 ## 主要功能
 

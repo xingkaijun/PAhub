@@ -1,5 +1,6 @@
 import { writeAudit } from './audit.ts';
-import { readFileSync, readdirSync, statSync, unlinkSync, existsSync } from 'node:fs';
+import { afterCommit, type CommitHooks } from './commit-hooks.ts';
+import { readFileSync, readdirSync, statSync, unlinkSync, existsSync, linkSync, renameSync } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -25,7 +26,7 @@ export class PcfStorage {
   readonly images: PcfImageStore;
   constructor(readonly db: DatabaseSync, readonly dataDir: string, private readonly now: () => number = Date.now) { this.images = new PcfImageStore(dataDir); }
   file(p: string, d: string) { return path.join(this.dataDir, 'pcf', p, d + '.json'); }
-  private storedFile(p: string, d: string) {
+  storedFile(p: string, d: string) {
     const json = this.file(p, d), html = json.replace(/\.json$/, '.html');
     return !existsSync(json) && existsSync(html) ? html : json;
   }
@@ -120,7 +121,7 @@ export class PcfStorage {
     const inserted = this.db.prepare('INSERT OR IGNORE INTO pcf_changes(project_id,drawing_id,rev,client_id,client_name,ip,ops_json,created_at) VALUES(?,?,?,?,?,?,?,?)').run(p, d, data.hub.rev, change.clientId, change.clientName, change.ip, JSON.stringify(change.ops), data.updatedAt);
     if (inserted.changes) writeAudit(this.db,{table:'drawings',rowId:d,projectId:p,action:'COMMENTS',detail:{ customId: before.custom_id, drawingNo: before.drawing_no, from: { total: before.manual_comments_count, open: before.manual_open_comments_count }, to: { total, open }, source: 'PCF', rev: data.hub.rev, round: { from: before.current_round, to: roundLabel(n) }, version: row?.revision || before.version },createdAt:data.updatedAt,opTypes:change.ops.map((op:any)=>op.type)});
   }
-  private save(p: string, d: string, data: PcfData, actor: Actor, ops: unknown[], commit?: () => void) {
+  private save(p: string, d: string, data: PcfData, actor: Actor, ops: unknown[], commit?: () => void, hooks?: CommitHooks) {
     // During migration fallback preserve the authoritative HTML, including its
     // template. Use the same revisions/transaction/history as normal JSON saves.
     const file = this.storedFile(p, d), old = existsSync(file) ? readFileSync(file, 'utf8') : null;
@@ -135,20 +136,48 @@ export class PcfStorage {
     const history = old ? prepareHistory(this.historyDir(p, d), oldRev, snapshot!, actor.clientId, at, atomicWrite) : undefined;
     // Synchronous section: Worker cannot interleave in an open SQLite transaction.
     let renamed = false;
-    try { this.transaction(() => { this.indexWrite(p, d, data); commit?.(); atomicWrite(file, next); renamed = true; }); }
-    catch (e) { if (renamed) { if (old) atomicWrite(file, old); else unlinkSync(file); } history?.rollback(); throw e; }
-    // Retention is maintenance after a successful write; never reject an already committed save.
-    try { history?.commit(data.hub.rev); } catch (error) { console.warn('PCF history retention deferred', error); }
-    const relative = path.relative(this.dataDir, file).split(path.sep).join('/');
-    this.indexVerified.set(p + '/' + d, { sig: fileSignature(file), rev: data.hub.rev, filePath: relative });
+    let preimage: string | undefined;
+    const restore = () => {
+      this.indexVerified.delete(p + '/' + d);
+      try {
+        if (preimage) {
+          if (renamed) renameSync(preimage, file);
+          else unlinkSync(preimage);
+        } else if (renamed) {
+          if (old !== null) atomicWrite(file, old); else unlinkSync(file);
+        }
+      } finally { history?.rollback(); }
+    };
+    try {
+      // Reserve the preimage before touching the live file. If a later write
+      // fails for lack of space, rollback is a rename, not another data write.
+      if (hooks && old !== null) {
+        const backup = file + '.rollback-' + randomUUID();
+        try { linkSync(file, backup); } catch { atomicWrite(backup, old); }
+        preimage = backup;
+      }
+      this.transaction(() => { this.indexWrite(p, d, data); commit?.(); atomicWrite(file, next); renamed = true; });
+    } catch (e) { restore(); throw e; }
+    hooks?.onRollback(restore);
+    // Finalization must wait for the outer transaction; otherwise retaining a
+    // failed revision or pruning recoverable snapshots would escape rollback.
+    afterCommit(hooks, () => {
+      if (preimage) try { unlinkSync(preimage); } catch (error) { console.warn('PCF rollback file cleanup deferred', error); }
+      try { history?.commit(data.hub.rev); } catch (error) { console.warn('PCF history retention deferred', error); }
+      const relative = path.relative(this.dataDir, file).split(path.sep).join('/');
+      this.indexVerified.set(p + '/' + d, { sig: fileSignature(file), rev: data.hub.rev, filePath: relative });
+    });
     return data.hub.rev;
   }
   // Status transitions use the same document transaction, clocks and history as PCF edits.
-  transitionRound(p: string, d: string, round: number, actor: Actor, commit: () => void) {
+  transitionRound(p: string, d: string, round: number, actor: Actor, commit: () => void, hooks?: CommitHooks, removeRegisterId?: string) {
     const { data, rev } = this.load(p, d);
     const result = applyOps(data, [{ type: 'project.set', field: 'currentRound', value: round, baseRev: data.hub.entities['project:currentRound']?.rev || 0 }], actor, rev + 1);
     if (result.conflicts.length) fail('PCF round transition conflict', 409);
-    const nextRev = this.save(p, d, data, actor, result.applied, commit);
+    // Only undo of a server-recorded bulk step can remove the register entry that
+    // step created, and only after its caller verifies the PCF revision is unchanged.
+    if (removeRegisterId) data.roundRegister = data.roundRegister.filter((register: any) => register.id !== removeRegisterId);
+    const nextRev = this.save(p, d, data, actor, result.applied, commit, hooks);
     return { rev: nextRev, ...result, data: this.publicData(data) };
   }
   syncProjectFields(
@@ -157,6 +186,7 @@ export class PcfStorage {
     fields: { planNo?: string; planTitle?: string },
     actor: Actor,
     commit?: () => void,
+    hooks?: CommitHooks,
   ) {
     if (!existsSync(this.storedFile(p, d))) return null;
     const { data, rev } = this.load(p, d);
@@ -170,7 +200,7 @@ export class PcfStorage {
     if (!ops.length) return null;
     const result = applyOps(data, ops, actor, rev + 1);
     if (result.conflicts.length) fail('PCF metadata sync conflict', 409);
-    const nextRev = this.save(p, d, data, actor, result.applied, commit);
+    const nextRev = this.save(p, d, data, actor, result.applied, commit, hooks);
     return { rev: nextRev, ...result, data: this.publicData(data) };
   }
   publicData(data: PcfData) { const copy = structuredClone(data); delete copy.hub.receipts; return copy; }
@@ -227,7 +257,10 @@ export class PcfStorage {
     for (const field of Object.keys(data.settings)) keys.add('settings:' + field);
     for (const row of data.roundRegister) keys.add('register:' + row.round);
     keys.add('history:circulation'); keys.add('history:approvalHistory');
-    data.hub.tombstones ??= [];
+    // An explicit replacement/restore makes these IDs live again. Keeping their
+    // deletion markers would make a later complete-copy merge remove them.
+    const activeIds = new Set(data.comments.flatMap((c: any) => [c.id, ...c.rounds.map((r: any) => r.id)]));
+    data.hub.tombstones = (data.hub.tombstones || []).filter((t: any) => !activeIds.has(t.id));
     for (const c of latest.data.comments) {
       const live = data.comments.find((x: any) => x.id === c.id);
       for (const record of [c, ...c.rounds]) if (record === c ? !live : !live?.rounds.some((r: any) => r.id === record.id)) data.hub.tombstones.push({ id: record.id, type: record === c ? 'comment' : 'round', parentId: record === c ? null : c.id, clock: latest.rev + 1, at: new Date().toISOString() });

@@ -12,7 +12,7 @@ import { Check,
   Trash2,
   X,
 } from 'lucide-react';
-import { differenceInCalendarDays, differenceInDays } from 'date-fns';
+import { differenceInDays } from 'date-fns';
 import { useStore } from '../store';
 import { Drawing, DrawingStatus } from '../types';
 import { DrawingRow } from './DrawingRow';
@@ -25,6 +25,7 @@ import { parseBulkLoadText } from '../lib/bulk-load';
 import { findBulkDuplicateCustomIds } from '../lib/drawing-id';
 import { displayedAssignees } from '../lib/assignee-display';
 import { safeFormatDate, toValidDate } from '../lib/date';
+import { reviewDeadlineDateKey, reviewDeadlineDays } from '../lib/deadline';
 import { projectsApi } from '../services/api/projectsApi';
 import { WorkbenchCard, WorkbenchCardGrid } from './nbins/WorkbenchCard';
 import { WorkspaceDialog } from './nbins/WorkspaceDialog';
@@ -35,11 +36,7 @@ import { useToast } from './nbins/Toast';
 
 const ADMIN_REQUIRED = 'Administrator permission required';
 
-const getReviewDeadlineDays = (drawing: Drawing): number | null => {
-  const deadline = toValidDate(drawing.reviewDeadline);
-  if (!deadline) return null;
-  return differenceInCalendarDays(deadline, new Date());
-};
+const getReviewDeadlineDays = (drawing: Drawing): number | null => reviewDeadlineDays(drawing.reviewDeadline);
 
 const getLastStatusDate = (drawing: Drawing): Date | null => {
   const changes = (drawing.statusHistory || []).filter(h => h.content.includes('Status:'));
@@ -69,6 +66,7 @@ export const DrawingList: React.FC = () => {
     undoBulkChange,
     clearBulkUndo,
     bulkUndo,
+    bulkBusy,
     loadReviewTracker,
     toggleAssigneeDone,
     pcfPresence,
@@ -374,7 +372,7 @@ export const DrawingList: React.FC = () => {
     });
   }, []);
 
-  const applyBatchSelectionStatus = (status: DrawingStatus) => {
+  const applyBatchSelectionStatus = async (status: DrawingStatus) => {
     if (!isEditMode || !canWrite) {
       toast.error(ADMIN_REQUIRED);
       return;
@@ -391,11 +389,14 @@ export const DrawingList: React.FC = () => {
     const warning = status === 'Waiting Reply'
       ? '\n\nThis does not create the builder PCF archive. To send drawings to the shipyard, use Send All in Review Tracker.'
       : '';
-    if (!window.confirm(`Move ${targets.length} drawing(s) to ${status}?` + (hidden ? `\n${hidden} selected drawing(s) hidden by filters will be left as they are.` : '') + warning)) return;
-    applyBulkChange(`Moved ${targets.length} drawing(s) to ${status}`, targets.map(id => ({ id, changes: { status } })));
-    flashDrawings(targets);
-    setSelectedIds(new Set());
-    toast.success(`Moved ${targets.length} drawing(s) to ${status}. Use Undo in the selection bar to reverse it.`);
+    if (!window.confirm(`Move ${targets.length} drawing(s) to ${status}? This saves the status to the server immediately.` + (hidden ? `\n${hidden} selected drawing(s) hidden by filters will be left as they are.` : '') + warning)) return;
+    try {
+      const changed = await applyBulkChange(`Moved ${targets.length} drawing(s) to ${status}`, targets.map(id => ({ id, changes: { status } })));
+      if (!changed) return;
+      flashDrawings(targets);
+      setSelectedIds(new Set());
+      toast.success(`Moved ${changed} drawing(s) to ${status}. Use Undo in the selection bar to reverse it.`);
+    } catch (error) { toast.error(error, 'Bulk status change failed.'); }
   };
 
   const parsedBulk = useMemo(() => parseBulkLoadText(importText), [importText]);
@@ -674,7 +675,7 @@ export const DrawingList: React.FC = () => {
                   placeholder="Search ID, drawing no., title, reviewer..."
                   value={filterQuery}
                   onChange={e => setFilterQuery(e.target.value)}
-                  onKeyDown={e => {
+                  onKeyDown={async e => {
                     if (e.key !== 'Enter') return;
                     const query = filterQuery.trim();
                     // Any non-space name, so Chinese names work too.
@@ -707,7 +708,9 @@ export const DrawingList: React.FC = () => {
                     }
                     const misses = describeMisses(missing, ambiguous);
                     if (updates.length > 0) {
-                      applyBulkChange(`${action === 'add' ? 'Added' : 'Removed'} ${label} on ${updates.length} drawing(s)`, updates);
+                      try {
+                        await applyBulkChange(`${action === 'add' ? 'Added' : 'Removed'} ${label} on ${updates.length} drawing(s)`, updates);
+                      } catch (error) { toast.error(error, 'Reviewer assignment failed.'); return; }
                       flashDrawings(updates.map(u => u.id));
                       setFilterQuery('');
                       if (misses) toast.error(`Updated ${label} on ${updates.length} drawing(s); ${misses}.`);
@@ -787,11 +790,12 @@ export const DrawingList: React.FC = () => {
                 <button
                   type="button"
                   className="nbButton"
-                  disabled={!isEditMode || !canWrite}
-                  onClick={() => {
-                    const ids = bulkUndo.before.map(b => b.id);
-                    const n = undoBulkChange();
-                    if (n) { flashDrawings(ids); toast.success(`Undid the change on ${n} drawing(s).`); }
+                  disabled={!isEditMode || !canWrite || bulkBusy}
+                  onClick={async () => {
+                    try {
+                      const n = await undoBulkChange();
+                      if (n) { flashDrawings(bulkUndo.before.map(b => b.id)); toast.success(`Undid the change on ${n} drawing(s).`); }
+                    } catch (error) { toast.error(error, 'Bulk undo failed.'); }
                   }}
                 >
                   Undo
@@ -814,7 +818,7 @@ export const DrawingList: React.FC = () => {
                 <button
                   type="button"
                   className="nbButton"
-                  disabled={!isEditMode || !canWrite}
+                  disabled={!isEditMode || !canWrite || bulkBusy}
                   onClick={() => applyBatchSelectionStatus('Reviewing')}
                 >
                   Set Reviewing
@@ -822,7 +826,7 @@ export const DrawingList: React.FC = () => {
                 <button
                   type="button"
                   className="nbButton"
-                  disabled={!isEditMode || !canWrite}
+                  disabled={!isEditMode || !canWrite || bulkBusy}
                   onClick={() => applyBatchSelectionStatus('Waiting Reply')}
                 >
                   Set Waiting
@@ -830,7 +834,7 @@ export const DrawingList: React.FC = () => {
                 <button
                   type="button"
                   className="nbButton nbButton--primary"
-                  disabled={!isEditMode || !canWrite}
+                  disabled={!isEditMode || !canWrite || bulkBusy}
                   onClick={() => applyBatchSelectionStatus('Approved')}
                 >
                   Approve Selected
@@ -1302,7 +1306,7 @@ export const DrawingList: React.FC = () => {
                   <td>{d.currentRound}</td>
                   <td>{d.discipline}</td>
                   <td>{d.title}</td>
-                  <td>{d.reviewDeadline ? safeFormatDate(d.reviewDeadline, 'MM-dd') : '—'}</td>
+                  <td>{reviewDeadlineDateKey(d.reviewDeadline)?.slice(5) ?? '—'}</td>
                   <td>{days !== null ? `${days}d` : '—'}</td>
                   <td>
                     {kjx

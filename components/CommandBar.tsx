@@ -105,14 +105,20 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
         a: 'Approved',
       };
       const targetStatus = statusMap[cmd.toLowerCase()];
-      const { found, missing } = resolveDrawings(activeProject.drawings, splitTokens(idString));
-      const misses = describeMisses(missing);
+      const { found, missing, ambiguous } = resolveDrawings(activeProject.drawings, splitTokens(idString));
+      const misses = describeMisses(missing, ambiguous);
       if (found.length === 0) {
         toast.error(`No drawings changed; ${misses || 'no IDs given'}.`);
         return;
       }
       const changed = found.filter(d => d.status !== targetStatus);
-      applyBulkChange(`Moved ${changed.length} drawing(s) to ${targetStatus}`, changed.map(d => ({ id: d.id, changes: { status: targetStatus } })));
+      if (!changed.length) {
+        toast.info(misses || 'No drawing status changed.');
+        return;
+      }
+      try {
+        await applyBulkChange(`Moved ${changed.length} drawing(s) to ${targetStatus}`, changed.map(d => ({ id: d.id, changes: { status: targetStatus } })));
+      } catch (error) { toast.error(error, 'Bulk status change failed.'); return; }
       onFlashDrawings?.(found.map(d => d.id));
       setInput('');
       if (misses) toast.error(`Updated ${changed.length} drawing(s) to ${targetStatus}; ${misses}.`);
@@ -245,9 +251,12 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
             return { id: d.id, changes: { assignees: newAssignees } };
           });
 
-          applyBulkChange(`Updated reviewers on ${updates.length} drawing(s)`, updates);
+          try {
+            const changed = await applyBulkChange(`Updated reviewers on ${updates.length} drawing(s)`, updates);
+            if (changed) toast.success(`Updated reviewers on ${changed} drawing(s).`);
+            else toast.info('No reviewer assignments changed.');
+          } catch (error) { toast.error(error, 'Reviewer assignment failed.'); return; }
           actionHandled = true;
-          toast.success(`Updated reviewers on ${validDrawings.length} drawing(s).`);
         }
 
         // D. Default: Add Remark (if none of above matched, and it's not empty)
@@ -292,7 +301,9 @@ export const CommandBar: React.FC<CommandBarProps> = ({ onFlashDrawings, onReset
           }
           const batchMisses = describeMisses(missing, ambiguous);
           if (updates.length > 0) {
-            applyBulkChange(`${action === 'add' ? 'Added' : 'Removed'} ${label} on ${updates.length} drawing(s)`, updates);
+            try {
+              await applyBulkChange(`${action === 'add' ? 'Added' : 'Removed'} ${label} on ${updates.length} drawing(s)`, updates);
+            } catch (error) { toast.error(error, 'Reviewer assignment failed.'); return; }
             onFlashDrawings?.(updates.map(u => u.id));
             setInput('');
             if (batchMisses) toast.error(`Updated ${label} on ${updates.length} drawing(s); ${batchMisses}.`);

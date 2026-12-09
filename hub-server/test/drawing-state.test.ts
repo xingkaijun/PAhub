@@ -136,8 +136,11 @@ test('admin table edits cannot override PCF-managed fields', async () => {
   process.env.ADMIN_PASSWORD = 'ownership-admin';
   const f = await fixture({ adminPassword: 'ownership-admin' }); try {
     await f.create();
-    const auth = await f.request('/api/admin/auth', 'POST', { password: 'ownership-admin' });
-    const response = await fetch('http://127.0.0.1:' + f.hub.port + '/api/admin/api/tables/drawings/dwg-001', { method: 'PUT', headers: { Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ manual_comments_count: 999, current_round: 'ZZ', version: 'override' }) });
+    const base = 'http://127.0.0.1:' + f.hub.port;
+    const auth = await fetch(base + '/api/session', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:'ownership-admin'}) });
+    assert.equal(auth.status, 200);
+    const cookie=auth.headers.get('set-cookie')!.split(';')[0];
+    const response = await fetch(base + '/api/admin/api/tables/drawings/dwg-001', { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ manual_comments_count: 999, current_round: 'ZZ', version: 'override' }) });
     assert.equal(response.status, 200, await response.text());
     const d = (await f.project()).drawings.find((d: any) => d.id === 'dwg-001');
     assert.equal(d.manualCommentsCount, 1); assert.equal(d.currentRound, 'A'); assert.notEqual(d.version, 'override');

@@ -65,7 +65,7 @@ test('session status, sign-in and sign-out set an httpOnly SameSite=Strict cooki
     const out = await f.request('/api/session', { method: 'DELETE', headers: { Cookie: signedIn.header } });
     assert.equal(out.status, 200);
     assert.match(out.headers.get('set-cookie') || '', /Max-Age=0/);
-    assert.equal(((await (await f.request('/api/session', { headers: { Cookie: signedIn.header } })).json()) as any).admin, true, 'logout clears the browser cookie; the stale value is still a valid signature until expiry');
+    assert.equal(((await (await f.request('/api/session', { headers: { Cookie: signedIn.header } })).json()) as any).admin, false, 'logout revokes the session on the server as well as clearing the browser cookie');
   } finally { await f.cleanup(); }
 });
 
@@ -298,12 +298,12 @@ test('sessions expire after 12 hours, tampering fails and a server restart inval
   const cookie = response.headers.get('set-cookie')!.split(';')[0];
   const request = (value: string) => new Request('http://local/api/session', { headers: { Cookie: value } });
   assert.equal(clock.isAdmin(request(cookie)), true);
+  assert.equal(clock.isAdmin(request(cookie.slice(0,-1)+(cookie.endsWith('a')?'b':'a'))), false, 'tampered cookie');
   now = 1000 + 12 * 3600000 - 1;
   assert.equal(clock.isAdmin(request(cookie)), true, 'still valid just before expiry');
   now = 1000 + 12 * 3600000 + 1;
   assert.equal(clock.isAdmin(request(cookie)), false, 'expired');
-  assert.equal(clock.isAdmin(request(cookie.replace(/\.(\w)/, '.x'))), false, 'tampered signature');
-  // A new process has a new signing key: sessions do not survive a restart.
+  // Sessions are in memory and do not survive a restart.
   const restarted = createAdminSession({ password: 'secret', now: () => 1000, apiToken: '' });
   assert.equal(restarted.isAdmin(request(cookie)), false);
 });

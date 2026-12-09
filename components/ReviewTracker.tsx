@@ -23,7 +23,9 @@ import {
   Clock,
   X,
 } from 'lucide-react';
-import { differenceInCalendarDays, format, isAfter } from 'date-fns';
+import { format } from 'date-fns';
+import { reviewDeadlineDateKey, reviewDeadlineDays } from '../lib/deadline';
+import { createClientUuid } from '../lib/client-uuid';
 import type { Drawing } from '../types';
 import { AdminLoginDialog } from './AdminLoginDialog';
 import { buildReviewTrackerCsv } from '../lib/tracker-csv';
@@ -111,8 +113,6 @@ export const ReviewTracker: React.FC = () => {
     return window.localStorage.getItem(REVIEW_TRACKER_LAYOUT_STORAGE_KEY) === 'true';
   });
 
-  const getDeadlineDays = (deadline?: string) =>
-    deadline ? differenceInCalendarDays(new Date(deadline), new Date()) : null;
   // approved 标记：通过 reviewTracker 持久化（使用特殊 key '__approved__'）
   const isApprovedMark = (drawingId: string) => reviewTracker[drawingId]?.['__approved__']?.done ?? false;
 
@@ -149,7 +149,7 @@ export const ReviewTracker: React.FC = () => {
       const trackerEntry = reviewTracker[d.id] || {};
       const assignees = d.assignees || [];
       const allDone = assignees.length > 0 && assignees.every(a => trackerEntry[a]?.done);
-      const isOverdue = d.reviewDeadline && isAfter(new Date(), new Date(d.reviewDeadline));
+      const isOverdue = (reviewDeadlineDays(d.reviewDeadline) ?? 0) < 0;
 
       if (showUrgeOnly) {
         // 催促模式：只显示超期图纸
@@ -215,7 +215,7 @@ export const ReviewTracker: React.FC = () => {
         allDoneCount++;
         if (trackerEntry['__approved__']?.done) approvedCount++;
       }
-      if (d.reviewDeadline && isAfter(now, new Date(d.reviewDeadline))) {
+      if ((reviewDeadlineDays(d.reviewDeadline, now) ?? 0) < 0) {
         overdueCount++;
       }
     });
@@ -334,10 +334,10 @@ export const ReviewTracker: React.FC = () => {
 
     const sendIds = expected.map(e => e.id);
     sendBusy.current = true;
-    const batch = { projectId: activeProjectId, drawingIds: sendIds, batchId: crypto.randomUUID() };
     setPackError(null);
     setSendPhase('saving');
     try {
+      const batch = { projectId: activeProjectId, drawingIds: sendIds, batchId: createClientUuid() };
       expected.forEach(e => updateDrawing(e.id, { status: e.status }));
       // 清空所有 assignee 的 done 状态与 approved 标记（本地，随下面的保存一起推送）
       clearTrackerForDrawings(expected.map(e => e.id));
@@ -353,6 +353,8 @@ export const ReviewTracker: React.FC = () => {
       } catch (error: any) {
         setPackError('Statuses were sent, but the archive download failed: ' + (error?.message || 'unknown error'));
       }
+    } catch (error: any) {
+      setPackError('Could not prepare the batch: ' + (error?.message || 'unknown error'));
     } finally {
       setSendPhase(null);
       sendBusy.current = false;
@@ -416,8 +418,8 @@ export const ReviewTracker: React.FC = () => {
     const doneCount = assignees.filter(a => trackerEntry[a]?.done).length;
     const allDone = assignees.length > 0 && doneCount === assignees.length;
     const isApproved = isApprovedMark(drawing.id);
-    const isOverdue = Boolean(drawing.reviewDeadline && isAfter(new Date(), new Date(drawing.reviewDeadline)));
-    const deadlineDays = getDeadlineDays(drawing.reviewDeadline);
+    const deadlineDays = reviewDeadlineDays(drawing.reviewDeadline);
+    const isOverdue = (deadlineDays ?? 0) < 0;
     const approveKey = JSON.stringify([activeProjectId, drawing.id, '__approved__']);
     const approveIntent = trackerWrites[approveKey];
 
@@ -474,10 +476,10 @@ export const ReviewTracker: React.FC = () => {
             </span>
           )}
 
-          {drawing.reviewDeadline ? (
+          {deadlineDays !== null ? (
             <span
               className={deadlineBadgeClass}
-              title={`Deadline ${format(new Date(drawing.reviewDeadline), 'yyyy-MM-dd')}`}
+              title={`Deadline ${reviewDeadlineDateKey(drawing.reviewDeadline)}`}
             >
               {deadlineDays}d
             </span>

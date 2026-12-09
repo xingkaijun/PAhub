@@ -36,7 +36,7 @@ async function checkOverlay(page, title) {
       const rect = target.getBoundingClientRect();
       points.push([rect.x + rect.width / 2, rect.y + rect.height / 2]);
     }
-    const badges = [...document.querySelectorAll('#root span')].filter(node => /@001/.test(node.textContent));
+    const badges = [...document.querySelectorAll('#root .paTerminalHints button')];
     if (!badges.length) throw new Error('Missing CommandBar hints');
     for (const badge of badges) {
       const rect = badge.getBoundingClientRect();
@@ -85,7 +85,7 @@ try {
     await page.goto(origin);
     await page.getByRole('button', { name: /PG-VLEC-H2684/ }).first().click();
     await expect(page.locator('td', { hasText: /^DW-A-001$/ }).first()).toBeVisible();
-    await expect(page.locator('input[placeholder="Terminal commands require administrator sign-in"]')).toBeVisible();
+    await expect(page.getByPlaceholder(/^Terminal read-only in Reviewer mode/)).toBeVisible();
     const inventoryLogin = page.getByRole('button', { name: 'Admin Sign-in', exact: true });
     const navLogin = page.locator('header [data-admin-session]').first();
 
@@ -131,7 +131,7 @@ try {
     assert.equal((await session.json()).admin, true);
 
     // Other affected dialogs now use the exact same portal and coverage checks.
-    for (const [opener, title] of [['Bulk Load', 'Fleet Bulk Entry'], ['Team Setup', 'Team Setup']]) {
+    for (const [opener, title] of [['Bulk Load', 'Bulk Load Drawings'], ['Team Setup', 'Team Setup & Default Assignees']]) {
       await page.getByRole('button', { name: opener, exact: true }).click();
       const other = await checkOverlay(page, title);
       await page.keyboard.press('Escape');

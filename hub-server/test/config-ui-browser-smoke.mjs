@@ -43,7 +43,20 @@ try {
  await lead.selectOption('');assert.equal(await lead.inputValue(),'');await lead.selectOption('other');
  await roster.click();await page.getByRole('checkbox',{name:'Piping Lead',exact:true}).waitFor();
  await page.getByRole('heading',{name:'Default Leads',exact:true}).click();assert.equal(await roster.getAttribute('aria-expanded'),'false');
+ const displayName=page.getByPlaceholder('CUSTOM DISPLAY TITLE');
+ await displayName.fill('Keep unrelated pending title');
+ const removalWire=[];
+ const recordRemoval=response=>{
+  const method=response.request().method(), url=new URL(response.url()).pathname;
+  if(response.status()===200&&method==='PATCH'&&url==='/api/projects/'+P)
+   removalWire.push([method,response.request().postDataJSON().conf?.displayName]);
+  if(response.status()===200&&method==='DELETE'&&url==='/api/projects/'+P+'/reviewers/other') removalWire.push([method]);
+ };
+ page.on('response',recordRemoval);
  await page.getByRole('button',{name:'Remove member Piping Lead',exact:true}).click();await page.getByRole('button',{name:'Remove member Piping Lead',exact:true}).waitFor({state:'detached'});
+ page.off('response',recordRemoval);
+ assert.deepEqual(removalWire,[['PATCH','Keep unrelated pending title'],['DELETE']]);
+ assert.equal(hub.db.prepare('SELECT setting_value FROM project_settings WHERE project_id=? AND setting_key=?').get(P,'displayName').setting_value,'Keep unrelated pending title');
  assert.equal(hub.db.prepare('SELECT COUNT(*) AS n FROM project_team_reviewers WHERE project_id=? AND reviewer_id=?').get(P,'other').n,0);
  await roster.click();await page.getByLabel('Search team members',{exact:true}).fill('');await page.getByRole('checkbox',{name:'Piping Lead',exact:true}).check();await page.keyboard.press('Escape');await lead.selectOption('other');
  const styles=await config.locator('select,input:not([type=range]):not([type=file])').evaluateAll(nodes=>nodes.map(node=>{const css=getComputedStyle(node);return {size:css.fontSize,weight:css.fontWeight,radius:css.borderRadius,family:css.fontFamily};}));

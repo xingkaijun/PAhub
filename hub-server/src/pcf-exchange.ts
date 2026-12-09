@@ -30,6 +30,7 @@ type ReplyVersion = ReturnType<typeof replyVersion> & { contentHash: string; cha
 function rejectBuilderRepeat(category: 'duplicate' | 'superseded'): never {
   throw Object.assign(Error(category === 'superseded' ? 'A newer reply from this browser was already imported' : 'This Builder reply was already imported'), { status: 409, replyCategory: category });
 }
+const insertExportSql = 'INSERT INTO pcf_exports(export_id,project_id,drawing_id,document_id,base_rev,round,exported_at,exported_by_name,exported_by_ip,status,filename,file_path) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)';
 const uuid = (v: any) => { if (typeof v !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) fail('Expected UUID'); return v as string; };
 export function externalData(source: PcfData): PcfData {
   // Explicit allowlist: no hub clocks, receipts, clients, IPs, paths or internal audit history.
@@ -136,7 +137,12 @@ export class PcfExchange {
   }
   private mac(v: any) { return createHmac('sha256', this.secret).update('pcf-export-v1:' + canonical(v)).digest('hex'); }
   private matches(a: string, b: string) { return /^[a-f0-9]{64}$/.test(a || '') && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex')); }
-  list(p: string, d: string) { this.storage.load(p, d); return this.storage.db.prepare('SELECT * FROM pcf_exports WHERE project_id=? AND drawing_id=? ORDER BY exported_at DESC,export_id DESC').all(p, d); }
+  list(p: string, d: string) {
+    this.storage.load(p, d);
+    return this.storage.db.prepare(`SELECT e.*, CASE WHEN c.export_id IS NULL THEN 'builder' ELSE 'complete' END AS export_mode
+      FROM pcf_exports e LEFT JOIN pcf_complete_exports c ON c.export_id=e.export_id
+      WHERE e.project_id=? AND e.drawing_id=? ORDER BY e.exported_at DESC,e.rowid DESC`).all(p, d);
+  }
   // Send All archives, newest first. drawingIds are the full original selection, so the same
   // batchId can regenerate the identical archive later (see batch()).
   batches(p: string) {
@@ -151,8 +157,11 @@ export class PcfExchange {
   pendingReplies(p: string) {
     const rows = this.storage.db.prepare(`SELECT d.id AS drawingId,d.custom_id AS customId,d.drawing_no AS drawingNo,d.title,d.discipline,d.current_round AS round,
       e.export_id AS exportId,e.exported_at AS exportedAt,e.exported_by_name AS exportedBy
-      FROM drawings d LEFT JOIN pcf_exports e ON e.project_id=d.project_id AND e.drawing_id=d.id AND e.status='exported'
-        AND e.export_id=(SELECT x.export_id FROM pcf_exports x WHERE x.project_id=d.project_id AND x.drawing_id=d.id AND x.status='exported' ORDER BY x.exported_at DESC,x.export_id DESC LIMIT 1)
+      FROM drawings d LEFT JOIN pcf_index i ON i.project_id=d.project_id AND i.drawing_id=d.id
+      LEFT JOIN pcf_exports e ON e.export_id=(SELECT x.export_id FROM pcf_exports x
+        WHERE x.project_id=d.project_id AND x.drawing_id=d.id AND x.status='exported'
+        AND NOT EXISTS (SELECT 1 FROM pcf_complete_exports c WHERE c.export_id=x.export_id)
+        AND (i.current_round IS NULL OR x.round=i.current_round) ORDER BY x.exported_at DESC,x.rowid DESC LIMIT 1)
       WHERE d.project_id=? AND d.status='Waiting Reply' AND COALESCE(d._deleted,0)=0 ORDER BY e.exported_at IS NULL,e.exported_at,d.drawing_no`).all(p) as any[];
     const now = Date.now();
     return rows.map(row => ({ ...row, daysWaiting: row.exportedAt ? Math.max(0, Math.floor((now - Date.parse(row.exportedAt)) / 86400000)) : null }));
@@ -204,7 +213,7 @@ export class PcfExchange {
     const { data, rev } = this.storage.load(p, d);
     const built = this.buildBuilderExport(p, d, data, rev, actor, exportId);
     atomicWrite(built.file, built.htmlBuffer);
-    this.storage.db.prepare('INSERT INTO pcf_exports VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(...built.dbArgs);
+    this.storage.db.prepare(insertExportSql).run(...built.dbArgs);
     return { exportId: built.exportId, filename: built.filename, baseRev: built.baseRev, round: built.round, exportedAt: built.exportedAt, status: 'exported' };
   }
   // Complete offline copy: every business field is preserved; Hub clocks,
@@ -220,9 +229,16 @@ export class PcfExchange {
     const file = this.file(p, d, exportId);
     if (existsSync(file)) fail('exportId already exists', 409);
     atomicWrite(file, html);
+    const db = this.storage.db;
+    let inSavepoint = false;
     try {
-      this.storage.db.prepare('INSERT INTO pcf_exports VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(exportId, p, d, data.documentId, rev, round, exportedAt, actor.clientName, actor.ip, 'exported', filename, path.relative(this.storage.dataDir, file).split(path.sep).join('/'));
+      db.exec('SAVEPOINT pcf_complete_export');
+      inSavepoint = true;
+      db.prepare(insertExportSql).run(exportId, p, d, data.documentId, rev, round, exportedAt, actor.clientName, actor.ip, 'exported', filename, path.relative(this.storage.dataDir, file).split(path.sep).join('/'));
+      db.prepare('INSERT INTO pcf_complete_exports VALUES(?)').run(exportId);
+      db.exec('RELEASE pcf_complete_export');
     } catch (error) {
+      if (inSavepoint) db.exec('ROLLBACK TO pcf_complete_export; RELEASE pcf_complete_export');
       // Do not leave a baseline file without its export row.
       if (existsSync(file)) unlinkSync(file);
       throw error;
@@ -251,12 +267,6 @@ export class PcfExchange {
     const ids = rawIds.map(value => safeId(value));
     if (new Set(ids).size !== ids.length) fail('drawingIds must be unique');
     return this.serializeBatch(p + '/' + batchId, async () => {
-      const drawings = this.storage.db.prepare(
-        'SELECT d.id,d.custom_id,d.drawing_no,d.title,d.current_round,p.name AS project_name FROM drawings d JOIN projects p ON p.id=d.project_id WHERE d.project_id=? AND COALESCE(d._deleted,0)=0'
-      ).all(p) as any[];
-      const byId = new Map(drawings.map(row => [String(row.id), row]));
-      // Validate the entire selection before creating even the first export.
-      for (const id of ids) if (!byId.has(id)) fail('Drawing does not belong to this project: ' + id, 400);
       const requestHash = hash(ids);
       const previous: any = this.storage.db.prepare('SELECT * FROM pcf_export_batches WHERE project_id=? AND batch_id=?').get(p, batchId);
       if (previous && previous.request_hash !== requestHash) fail('batchId already used with different drawingIds', 409);
@@ -265,7 +275,6 @@ export class PcfExchange {
       const csvCell = (value: unknown) => { const s = String(value ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
       const stamp = new Date();
       const date = stamp.getFullYear() + String(stamp.getMonth() + 1).padStart(2, '0') + String(stamp.getDate()).padStart(2, '0');
-      const filename = previous?.filename || safeName(drawings[0]?.project_name, p) + '_SendAll_' + date + '-' + String(stamp.getHours()).padStart(2, '0') + String(stamp.getMinutes()).padStart(2, '0') + '.zip';
       const columns = ['drawingNo','title','round','approval','total','open','baseRev','exportId','file','status','reason'] as const;
       const buildManifest = (rows: Row[]) => '\uFEFF' + [columns.join(','), ...rows.map(row => columns.map(key => csvCell(key === 'round' ? roundToLetters(row.round) : row[key])).join(','))].join('\r\n') + '\r\n';
 
@@ -282,9 +291,16 @@ export class PcfExchange {
           { name: 'manifest.csv', data: buildManifest(rows) },
         ];
         const buffer = await createZipAsync(entries, stamp);
-        return { filename, buffer };
+        return { filename: previous.filename, buffer };
       }
 
+      const drawings = this.storage.db.prepare(
+        'SELECT d.id,d.custom_id,d.drawing_no,d.title,d.current_round,p.name AS project_name FROM drawings d JOIN projects p ON p.id=d.project_id WHERE d.project_id=? AND COALESCE(d._deleted,0)=0'
+      ).all(p) as any[];
+      const byId = new Map(drawings.map(row => [String(row.id), row]));
+      // Validate the entire selection before creating even the first export.
+      for (const id of ids) if (!byId.has(id)) fail('Drawing does not belong to this project: ' + id, 400);
+      const filename = safeName(drawings[0]?.project_name, p) + '_SendAll_' + date + '-' + String(stamp.getHours()).padStart(2, '0') + String(stamp.getMinutes()).padStart(2, '0') + '.zip';
       const rows: Row[] = [];
       const prepared: Array<ReturnType<PcfExchange['buildBuilderExport']>> = [];
       const entries: Array<{ name: string; data: string | Uint8Array }> = [];
@@ -327,7 +343,7 @@ export class PcfExchange {
       // Commit all DB records in a single synchronous SAVEPOINT (no awaits inside the savepoint).
       this.storage.db.exec('SAVEPOINT pcf_export_batch');
       try {
-        const insertExport = this.storage.db.prepare('INSERT INTO pcf_exports VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+        const insertExport = this.storage.db.prepare(insertExportSql);
         for (const item of prepared) insertExport.run(...item.dbArgs);
         this.storage.db.prepare('INSERT INTO pcf_export_batches(project_id,batch_id,request_hash,filename,manifest_json) VALUES(?,?,?,?,?)').run(p, batchId, requestHash, filename, JSON.stringify(rows));
         this.storage.db.exec('RELEASE pcf_export_batch');
@@ -435,9 +451,12 @@ export class PcfExchange {
     const server = completeData(live.data);
     const tombstones: any[] = (live.data.hub?.tombstones || []);
     const tombstoned = new Set<string>();
+    // Older Hub versions retained tombstones when restoring a snapshot.
+    // The live copy wins over those stale markers, not over real deletions.
+    const liveIds = new Set(live.data.comments.flatMap((c: any) => [c.id, ...c.rounds.map((r: any) => r.id)]));
     for (const t of tombstones) {
-      tombstoned.add(t.id);
-      if (t.type === 'comment') for (const round of (t.data?.rounds || [])) tombstoned.add(round.id);
+      if (!liveIds.has(t.id)) tombstoned.add(t.id);
+      if (t.type === 'comment') for (const round of (t.data?.rounds || [])) if (!liveIds.has(round.id)) tombstoned.add(round.id);
     }
     // Server tombstones are final. Any difference touching one is resolved to
     // the server copy instead of asking the user to resurrect the record.

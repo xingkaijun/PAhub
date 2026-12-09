@@ -210,3 +210,23 @@ test('image endpoint, self-contained Builder export, import back to references w
     assert.doesNotMatch(readFileSync(path.join(dir, 'pcf', p, d + '.json'), 'utf8'), /data:image\//);
   } finally { await hub.close(); for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 });
+
+test('mixed inline/reference image migration gives matching dry-run and live results', () => {
+  const f = legacyFixture();
+  try {
+    const filename = f.storage.file(p, d), mixed = structuredClone(f.inline);
+    const first = mixed.comments[0].rounds[0].owner.images[0];
+    const { data, ...metadata } = first;
+    const hash = f.storage.images.put(p, data);
+    mixed.comments[0].rounds[0].owner.images[0] = { ...metadata, hash };
+    writeFileSync(filename, JSON.stringify(mixed));
+    const dry = migratePcfImages({ dataDir: f.dir, dryRun: true });
+    assert.equal(dry.images, 3);
+    assert.deepEqual(imageFiles(f.dir), [hash + '.png']);
+    assert.deepEqual(JSON.parse(readFileSync(filename, 'utf8')), mixed);
+    const live = migratePcfImages({ dataDir: f.dir });
+    assert.equal(live.images, dry.images);
+    assert.deepEqual(JSON.parse(readFileSync(filename, 'utf8')).comments[0].rounds[0].owner.images[0], { ...metadata, hash });
+    assert.deepEqual(f.storage.loadHydrated(p, d).data, f.inline);
+  } finally { f.db.close(); rmSync(f.dir, { recursive: true, force: true }); }
+});

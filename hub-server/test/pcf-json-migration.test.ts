@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { openDatabase } from '../src/database.ts';
 import { PcfStorage } from '../src/pcf-storage.ts';
+import { PcfExchange } from '../src/pcf-exchange.ts';
 import { migratePcfJson } from '../src/pcf-json-migration.ts';
 
 function tree(dir: string): string {
@@ -97,5 +98,47 @@ test('interrupted directory installation rolls back to HTML before retrying conv
     const report = migratePcfJson({ dataDir: f.dir, hubStopped: true }); assert.equal(report.recovered, true); assert.equal(report.documents, 1);
     assert.deepEqual(JSON.parse(readFileSync(path.join(base, f.p, f.d + '.json'), 'utf8')), f.data);
     assert.equal(existsSync(path.join(f.dir, '.pcf-json-migration.json')), false);
+  } finally { f.cleanup(); }
+});
+
+test('the startup backup preserves the signing key needed when restoring a Builder baseline', () => {
+  const f = fixture(), actor = { clientId: 'test', clientName: 'Test', ip: '127.0.0.1' };
+  try {
+    const db = openDatabase(path.join(f.dir, 'papc.db'));
+    let html: string;
+    try {
+      const exchange = new PcfExchange(new PcfStorage(db, f.dir));
+      const record = exchange.create(f.p, f.d, actor);
+      html = exchange.download(f.p, f.d, record.exportId).html;
+      assert.equal(exchange.preview(f.p, f.d, { html }).ownerTampered, false);
+    } finally { db.close(); }
+    const report = migratePcfJson({ dataDir: f.dir, hubStopped: true, backupInsideDataDir: true });
+    assert.deepEqual(readFileSync(path.join(report.fullBackup, '.pcf-export-key')), readFileSync(path.join(f.dir, '.pcf-export-key')));
+    const restored = openDatabase(path.join(report.fullBackup, 'papc.db'));
+    try {
+      const exchange = new PcfExchange(new PcfStorage(restored, report.fullBackup));
+      assert.equal(exchange.preview(f.p, f.d, { html }).ownerTampered, false);
+    } finally { restored.close(); }
+  } finally { f.cleanup(); }
+});
+
+test('preflight checks the revision and identity of already-JSON documents in mixed directories', () => {
+  const f = fixture(), actor = { clientId: 'test', clientName: 'Test', ip: '127.0.0.1' }, drawing = 'dwg-004';
+  const dbPath = path.join(f.dir, 'papc.db');
+  try {
+    const db = openDatabase(dbPath);
+    try {
+      const storage = new PcfStorage(db, f.dir);
+      storage.create(f.p, drawing, actor);
+      db.prepare('UPDATE pcf_index SET rev=50 WHERE drawing_id=?').run(drawing);
+    } finally { db.close(); }
+    assert.throws(() => migratePcfJson({ dataDir: f.dir, dryRun: true }), /Index ahead of PCF file/);
+    assert.throws(() => migratePcfJson({ dataDir: f.dir, hubStopped: true }), /Index ahead of PCF file/);
+    const updated = openDatabase(dbPath);
+    try {
+      updated.prepare("UPDATE pcf_index SET rev=1,document_id='other' WHERE drawing_id=?").run(drawing);
+    } finally { updated.close(); }
+    assert.throws(() => migratePcfJson({ dataDir: f.dir, dryRun: true }), /Indexed PCF documentId mismatch/);
+    assert.ok(existsSync(path.join(f.dir, 'pcf', f.p, f.d + '.html')));
   } finally { f.cleanup(); }
 });

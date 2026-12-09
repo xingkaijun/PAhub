@@ -63,6 +63,20 @@ export class Router {
     const policy = TRANSPORT_POLICIES.find(p => p.method === request.method && p.pattern!.test(path));
     return policy ? requirePermission(requestUser(request),policy.capability) : forbidden('route.unregistered');
   }
+  // The listener must classify and authorize this special large-body route before
+  // reading the request. The usual router checks still run again on entry.
+  async builderReplyUploadDenied(request: Request): Promise<Response | undefined> {
+    const auth = await this.authenticate(request) || this.originDenied(request);
+    if (auth) return auth;
+    if (this.kjx) return this.options.projectAccess?.(request)
+      || requirePermission(requestUser(request), 'builder.import_reply');
+    const project = projectFromPath(new URL(request.url).pathname);
+    if (project && this.options.projectSession && !this.options.projectSession.allowed(request, project))
+      return this.options.projectSession.challenge(request, project);
+    if (this.options.adminSession && !this.options.adminSession.isAdmin(request)) return errorResponse('Administrator permission required', 403);
+    if (this.options.API_TOKEN && request.headers.get('Authorization') !== 'Bearer ' + this.options.API_TOKEN)
+      return errorResponse('Unauthorized', 401);
+  }
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const identityDenied = await this.authenticate(request);

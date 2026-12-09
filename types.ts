@@ -158,6 +158,7 @@ export interface DeltaPayload {
   projectName?: string;
   updatedDrawings?: (Drawing | DrawingPatch)[];
   deletedDrawingIds?: string[];
+  deletedDrawingRevisions?: Record<string,string>;
   // 只含改过的设置项；confBase 是这些项开始修改时的值，服务端据此判断是否被别人先改了
   conf?: Partial<ProjectConfig>;
   confBase?: Partial<Record<keyof ProjectConfig, unknown>>;

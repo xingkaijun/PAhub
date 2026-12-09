@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { drawingConflict, writeDrawing, writeDrawingLocked } from './drawing-write.ts';
+import { drawingConflict, writeDrawingLocked } from './drawing-write.ts';
+import { readDrawing } from './drawing-revision.ts';
 import type { PcfStorage } from './pcf-storage.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
 import { fail, safeId } from './pcf-model.ts';
@@ -10,6 +11,7 @@ import { setProjectPassword } from './project-password.ts';
 import { authorizeProjectPatch } from './project-patch-auth.ts';
 import { changedProjectPatch } from './project-patch-changes.ts';
 import type { RequestUser } from './identity.ts';
+import { afterCommit, coordinatedTransaction, type CommitHooks } from './commit-hooks.ts';
 import {saveReceiptKey,replaySave,recordSave} from './project-save-receipts.ts';
 import {auditTracker} from './tracker-auth.ts';
 import {requireProjectAccess,saveProjectRoster,projectRoster} from './project-membership.ts';
@@ -79,6 +81,9 @@ export function saveConfiguration(db: DatabaseSync, projectId: string, conf: Rec
       roundACycle: conf.roundACycle, otherRoundsCycle: conf.otherRoundsCycle,
       autoSyncInterval: conf.autoSyncInterval,
       projectSummary: conf.projectSummary ? JSON.stringify(conf.projectSummary) : undefined,
+      // Legacy projects used the global catalog until they saved an explicit roster.
+      // Empty is meaningful: do not silently repopulate a project's removed reviewers.
+      legacyReviewers: Array.isArray(conf.reviewers) ? JSON.stringify(conf.reviewers.flatMap((r: any) => r?.id ? [{ id: String(r.id), name: String(r.name || r.id) }] : typeof r === 'string' && r ? [{ id: r, name: r }] : [])) : undefined,
     };
     for (const [key, value] of Object.entries(settings)) if (value !== undefined && value !== null) {
       db.prepare('INSERT INTO project_settings(project_id,setting_key,setting_value) VALUES(?,?,?) ON CONFLICT(project_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value').run(projectId, key, String(value)); statements++;
@@ -102,7 +107,7 @@ export function saveConfiguration(db: DatabaseSync, projectId: string, conf: Rec
   });
 }
 
-export function writeTracker(db: DatabaseSync, projectId: string, data: RecordValue, replace: boolean, realtime?: PcfRealtime): number {
+export function writeTracker(db: DatabaseSync, projectId: string, data: RecordValue, replace: boolean, realtime?: PcfRealtime, hooks?: CommitHooks): number {
   let statements = 0;
   for (const [drawingId, reviewers] of Object.entries(data || {})) {
     if (!reviewers || typeof reviewers !== 'object') continue;
@@ -113,7 +118,7 @@ export function writeTracker(db: DatabaseSync, projectId: string, data: RecordVa
         db.prepare('INSERT INTO review_tracker(project_id,drawing_id,raw_drawing_ref,reviewer_id,done,done_at) VALUES(?,?,?,?,?,?) ON CONFLICT(project_id,drawing_id,reviewer_id) DO UPDATE SET done=excluded.done,done_at=excluded.done_at').run(projectId, drawingId, drawingId, reviewerId, booleanValue(info.done) ? 1 : 0, info.doneAt ? String(info.doneAt) : null); statements++;
       }
     });
-    realtime?.projectChanged(projectId, drawingId, ['reviewTracker']);
+    afterCommit(hooks, () => realtime?.projectChanged(projectId, drawingId, ['reviewTracker']));
   }
   return statements;
 }
@@ -159,15 +164,12 @@ export function verifyProjectWrite(db: DatabaseSync, projectId: string, drawings
 
 export class ProjectWriter {
   constructor(readonly storage: PcfStorage, readonly realtime: PcfRealtime) {}
-  private configuration(projectId: string, conf: RecordValue, full: boolean): void {
+  private configuration(projectId: string, conf: RecordValue, full: boolean, hooks?: CommitHooks): void {
     saveConfiguration(this.storage.db,projectId,conf,full);
-    for (const row of this.storage.db.prepare('SELECT id FROM drawings WHERE project_id=?').all(projectId)) this.realtime.projectChanged(projectId,String(row.id),['project-data']);
-  }
-  private async remove(projectId: string, id: string): Promise<void> {
-    await this.storage.serial(projectId, safeId(id), () => this.removeLocked(projectId, id));
+    afterCommit(hooks, () => this.realtime.projectConfigChanged(projectId));
   }
   // Caller holds storage.serial(projectId, id).
-  private removeLocked(projectId: string, id: string): void {
+  private removeLocked(projectId: string, id: string, hooks?: CommitHooks): void {
     transaction(this.storage.db, 'delete_drawing', () => {
       // Scope every child deletion by ownership, including legacy tracker rows.
       if (!this.storage.db.prepare('SELECT 1 FROM drawings WHERE project_id=? AND id=?').get(projectId,id)) return;
@@ -175,20 +177,69 @@ export class ProjectWriter {
       this.storage.db.prepare('DELETE FROM review_tracker WHERE project_id=? AND drawing_id=?').run(projectId,id);
       this.storage.db.prepare('DELETE FROM drawings WHERE project_id=? AND id=?').run(projectId,id);
     });
-    this.realtime.projectChanged(projectId,id,['project-data']);
+    afterCommit(hooks, () => this.realtime.projectChanged(projectId,id,['project-data']));
   }
   /** Whole-project replacement. Import-only: used by the SQL/JSON importer and the admin JSON import.
    *  It does not check revisions, so it must not be exposed to the app again; app saves go through patch(). */
   async save(projectId: string, project: RecordValue, tracker: RecordValue, source = 'import'): Promise<Verification> {
     if (!project || !Array.isArray(project.drawings)) return skipped();
     safeId(projectId);
+    const normalized = {...project,drawings:project.drawings.map(drawing=>({...drawing,id:safeId(drawing?.id || randomUUID())}))};
+    return this.storage.serialMany(projectId, this.replacementDrawingIds(projectId, normalized), () =>
+      coordinatedTransaction(this.storage.db, 'project_replace', hooks => this.saveLocked(projectId, normalized, tracker, source, hooks)));
+  }
+
+  private replacementDrawingIds(projectId: string, project: RecordValue): string[] {
+    const ids = project.drawings.map((drawing: RecordValue) => safeId(drawing?.id));
+    return [...ids, ...this.storage.db.prepare('SELECT id FROM drawings WHERE project_id=?').all(projectId).map(row => String(row.id))];
+  }
+
+  // Online restore is an all-or-nothing batch, unlike replaying individual
+  // project replaces. A bad row in any project must not affect the live data.
+  async importProjects(entries: unknown[], onSuccess: (imported: number) => void): Promise<number> {
+    const db = this.storage.db, ids = new Set<string>(), projectIds = new Set<string>();
+    const projects = entries.map((value: any) => {
+      const p = value?.project, tracker = value?.reviewTracker ?? {};
+      if (!p || !Array.isArray(p.drawings) || !tracker || typeof tracker !== 'object' || Array.isArray(tracker)) fail('Invalid project entry in import');
+      const projectId = safeId(p.id);
+      if (projectIds.has(projectId)) fail('Duplicate project in import: ' + projectId);
+      projectIds.add(projectId);
+      for (const drawing of p.drawings) {
+        const id = safeId(drawing?.id);
+        if (ids.has(id)) fail('Duplicate drawing in import: ' + id);
+        ids.add(id);
+      }
+      return { projectId, project: p, tracker };
+    }).sort((a,b) => a.projectId.localeCompare(b.projectId));
+    const run = (i: number): Promise<number> | number => {
+      if (i < projects.length) {
+        const {projectId,project} = projects[i];
+        return this.storage.serialMany(projectId, this.replacementDrawingIds(projectId,project), () => run(i + 1));
+      }
+      return coordinatedTransaction(db,'admin_project_import',hooks => {
+        for (const {projectId,project} of projects) for (const drawing of project.drawings) {
+          const owner = db.prepare('SELECT project_id FROM drawings WHERE id=?').get(drawing.id);
+          if (owner && owner.project_id !== projectId) fail('An imported drawing belongs to another project',409);
+        }
+        for (const {projectId,project,tracker} of projects) {
+          const result = this.saveLocked(projectId,project,tracker,'import',hooks);
+          if (!result.ok) fail('Project import verification failed for ' + projectId,409);
+        }
+        onSuccess(projects.length);
+        return projects.length;
+      });
+    };
+    return run(0);
+  }
+
+  private saveLocked(projectId: string, project: RecordValue, tracker: RecordValue, source: string, hooks: CommitHooks): Verification {
     const db = this.storage.db;
     db.prepare("INSERT INTO projects(id,name,storage_path,last_updated) VALUES(?,?,?,datetime('now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name,storage_path=excluded.storage_path,last_updated=excluded.last_updated").run(projectId,String(project.name || projectId),String(project.storagePath || ''));
     const valid = new Set(project.drawings.map((d: RecordValue) => String(d.id)));
-    for (const row of db.prepare('SELECT id FROM drawings WHERE project_id=?').all(projectId)) if (!valid.has(String(row.id))) await this.remove(projectId,String(row.id));
-    if (project.conf) this.configuration(projectId,project.conf,true);
+    for (const row of db.prepare('SELECT id FROM drawings WHERE project_id=?').all(projectId)) if (!valid.has(String(row.id))) this.removeLocked(projectId,String(row.id),hooks);
+    if (project.conf) this.configuration(projectId,project.conf,true,hooks);
     const written: RecordValue[] = [];
-    for (const drawing of project.drawings) written.push(await writeDrawing(this.storage,this.realtime,projectId,drawing,source));
+    for (const drawing of project.drawings) written.push(writeDrawingLocked(this.storage,this.realtime,projectId,{...drawing,id:safeId(drawing.id || randomUUID())},source,hooks));
     const sanitized: RecordValue = {};
     for (const drawing of project.drawings) {
       const incoming = tracker?.[drawing.id]; if (!incoming || typeof incoming !== 'object') continue;
@@ -198,7 +249,7 @@ export class ProjectWriter {
     }
     db.prepare('DELETE FROM review_tracker WHERE project_id=? AND drawing_id NOT IN (SELECT id FROM drawings WHERE project_id=?)').run(projectId,projectId);
     const fullTracker = Object.fromEntries(project.drawings.filter((d: RecordValue) => d.id).map((d: RecordValue) => [d.id,sanitized[d.id] || {}]));
-    writeTracker(db,projectId,fullTracker,true,this.realtime);
+    writeTracker(db,projectId,fullTracker,true,this.realtime,hooks);
     return verifyProjectWrite(db,projectId,written,sanitized);
   }
   async patch(projectId: string, body: RecordValue, user?: RequestUser) {
@@ -206,14 +257,17 @@ export class ProjectWriter {
     const db = this.storage.db;
     if (body.updatedDrawings !== undefined && !Array.isArray(body.updatedDrawings)) fail('Invalid updatedDrawings');
     if (body.deletedDrawingIds !== undefined && !Array.isArray(body.deletedDrawingIds)) fail('Invalid deletedDrawingIds');
-    const deleted: string[] = (body.deletedDrawingIds || []).map((id: unknown) => safeId(String(id)));
+    const deleted: string[] = [...new Set<string>((body.deletedDrawingIds || []).map((id: unknown) => safeId(id)))];
+    const deleteRevs = body.deletedDrawingRevisions || {};
+    if (typeof deleteRevs !== 'object' || Array.isArray(deleteRevs) || Object.entries(deleteRevs).some(([id,rev]) => !deleted.includes(id) || typeof rev !== 'string')) fail('Invalid deletedDrawingRevisions');
     let updates: RecordValue[] = (body.updatedDrawings || []).map((drawing: RecordValue) => {
       if (!drawing || typeof drawing !== 'object' || Array.isArray(drawing)) fail('Invalid drawing');
       return { ...drawing, id: safeId(drawing.id ? String(drawing.id) : randomUUID()) };
     });
+    if (updates.some(d => deleted.includes(d.id))) fail('A drawing cannot be updated and deleted in the same save');
     // Lock every touched drawing, then check revisions and write everything in
     // one SQLite transaction: a conflict on any drawing rolls back the batch.
-    return this.storage.serialMany(projectId, [...deleted, ...updates.map(d => String(d.id))], () => transaction(db, 'project_patch', () => {
+    return this.storage.serialMany(projectId, [...deleted, ...updates.map(d => String(d.id))], () => coordinatedTransaction(db, 'project_patch', hooks => {
       const receipt=user?saveReceiptKey(body):undefined;
       const creating=!db.prepare('SELECT 1 FROM projects WHERE id=?').get(projectId);
       if (user) {
@@ -225,8 +279,18 @@ export class ProjectWriter {
       }
       db.prepare('INSERT INTO projects(id,name,last_updated) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING').run(projectId,String(body.projectName || projectId),new Date().toISOString());
       const conflicts = updates.map(drawing => drawingConflict(db,projectId,drawing)).filter(Boolean);
+      // A stale deletion is never retried against a newer version without the
+      // user seeing and confirming that version. Already-absent is idempotent.
+      const deleteConflicts = deleted.flatMap(id => {
+        const current = readDrawing(db,projectId,id);
+        return current && (!Object.hasOwn(deleteRevs,id) || deleteRevs[id] !== current.rev)
+          ? [{ id, customId: current.customId, fields:['deleted'], current }] : [];
+      });
+      if (deleteConflicts.length) throw Object.assign(new Error('Review the latest drawing and confirm the deletion again'), {
+        status:409, body:{code:'DELETE_CONFLICT',conflicts:deleteConflicts},
+      });
       // Settings travel key by key with the values they had when editing started (confBase).
-      const config = body.conf && typeof body.conf === 'object' ? mergeConfiguration(db,projectId,body.conf,body.confBase) : null;
+      const config = body.conf && typeof body.conf === 'object' ? mergeConfiguration(db,projectId,body.conf,body.confBase,!!user) : null;
       const confConflicts = config?.conflicts || [];
       if (conflicts.length) throw Object.assign(new Error('Drawing changed on the server since it was loaded'), { status: 409, body: { code: 'DRAWING_CONFLICT', conflicts, confConflicts } });
       if (confConflicts.length) throw Object.assign(new Error('Project settings changed on the server since they were loaded'), { status: 409, body: { code: 'CONFIG_CONFLICT', conflicts: [], confConflicts } });
@@ -237,18 +301,18 @@ export class ProjectWriter {
           { status: 409, body: { code: 'DUPLICATE_CUSTOM_ID', duplicates: duplicateCustomIds } },
         );
       }
-      for (const id of deleted) this.removeLocked(projectId,id);
+      for (const id of deleted) this.removeLocked(projectId,id,hooks);
       // Legacy delta response counted only the final tracker/timestamp group:
       // configuration/deletions were drained before native drawing writes.
       let statements = 0;
-      if (config) this.configuration(projectId,config.conf,false);
+      if (config) this.configuration(projectId,config.conf,false,hooks);
       if(user && (creating || config && Object.hasOwn(config.conf,'reviewers'))) {
         const roster = config?.conf.reviewers || [];
         saveProjectRoster(db,projectId,creating ? [...roster.filter((person:any)=>person.id!==user.id),{id:user.id,name:user.name}] : roster);
       }
-      if(user) this.realtime.recheckProject(projectId);
-      const written: RecordValue[] = updates.map(drawing => writeDrawingLocked(this.storage,this.realtime,projectId,drawing));
-      if (body.reviewTracker && typeof body.reviewTracker === 'object') { statements += writeTracker(db,projectId,body.reviewTracker,!user,this.realtime); if(user)auditTracker(db,projectId,body.reviewTracker,user); }
+      if(user) afterCommit(hooks, () => this.realtime.recheckProject(projectId));
+      const written: RecordValue[] = updates.map(drawing => writeDrawingLocked(this.storage,this.realtime,projectId,drawing,'app',hooks));
+      if (body.reviewTracker && typeof body.reviewTracker === 'object') { statements += writeTracker(db,projectId,body.reviewTracker,!user,this.realtime,hooks); if(user)auditTracker(db,projectId,body.reviewTracker,user); }
       db.prepare("UPDATE projects SET last_updated=datetime('now') WHERE id=?").run(projectId); statements++;
       const result = { success: true, mode: 'delta', statements, verification: verifyProjectWrite(db,projectId,written,body.reviewTracker || null), drawings: written.map(({ __expected, ...drawing }) => drawing), ...(config || user && creating ? { conf: user ? {...getProjectConfiguration(db,projectId),reviewers:projectRoster(db,projectId),passwordSet:false} : getProjectConfiguration(db,projectId) } : {}) };
       if(user && receipt)recordSave(db,projectId,user.id,receipt,result);

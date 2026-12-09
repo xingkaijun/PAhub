@@ -4,6 +4,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } f
 import { createPortal } from 'react-dom';
 import { DownloadCloud, FileArchive, Upload, X } from 'lucide-react';
 import { useStore } from '../store';
+import { createClientUuid } from '../lib/client-uuid';
 import { roundToLetters } from '../lib/rounds';
 
 const label: Record<string,string> = { clean: 'Ready to apply', conflict: 'Conflict', unchanged: 'No new replies to apply', unmatched: 'Unable to match', 'owner-tampered': 'Owner changed', duplicate: 'Duplicate import', superseded: 'Superseded', applied: 'Applied', failed: 'Failed', skipped: 'Skipped' };
@@ -79,7 +80,7 @@ export const BuilderRepliesImport = forwardRef<BuilderRepliesImportHandle, { pro
     try {
       const allResults: BuilderReplyResult[] = [];
       for (const [importSetId, fileIds] of groups) {
-        const data = await builderRepliesApi.apply(projectId, importSetId, fileIds, crypto.randomUUID());
+        const data = await builderRepliesApi.apply(projectId, importSetId, fileIds, createClientUuid());
         allResults.push(...data.results);
       }
       const results = new Map(allResults.map((r: any) => [r.id, r]));

@@ -144,23 +144,27 @@ const App: React.FC = () => {
     initApp();
   }, []);
 
+  const confirmProjectSwitch = async (nextId?: string) => {
+    const state = useStore.getState();
+    const currentId = state.activeProjectId;
+    if (state.bulkBusy) { alert('Wait for the bulk change to finish before switching workspaces.'); return false; }
+    if (!currentId || currentId === nextId || !state.hasUnsavedChanges()) return true;
+    if (state.session?.mode !== 'kjx') {
+      const saveFirst = window.confirm('You have unsaved changes in the current project.\n\nOK: save before switching. Cancel: choose whether to discard changes.');
+      if (!saveFirst) return window.confirm('Discard unsaved changes and leave this project? This cannot be undone.');
+    }
+    const saved = await saveProject(currentId, { manual: true });
+    const latest = useStore.getState();
+    if (saved && latest.activeProjectId === currentId && !latest.hasUnsavedChanges()) return true;
+    alert('Switch blocked: current workspace still has unsaved changes. Retry saving before switching.');
+    return false;
+  };
+
   /** The lobby owns the challenge UI; the server owns password verification and unlock cookies. */
   const handleSelectProject = async (projectId: string, opts: {
     requestPassword: RequestProjectPassword; signal: AbortSignal;
   }): Promise<boolean> => {
-    // Check for unsaved changes before switching projects
-    const hasUnsaved = useStore.getState().hasUnsavedChanges();
-    if(hasUnsaved && activeProjectId && projectId!==activeProjectId){
-      if(useStore.getState().session?.mode==='kjx'){
-        const saved=await saveProject(activeProjectId,{manual:true});
-        if(!saved || useStore.getState().hasUnsavedChanges()){alert('Switch blocked: current workspace has unsaved changes. Retry saving before switching.');return false;}
-      }else{
-        const confirmSwitch=window.confirm('You have unsaved changes in the current project. Switching projects will discard these changes.\n\nWould you like to save the current project first?\n\nClick "OK" to save and switch, or "Cancel" to switch without saving (changes will be lost).');
-        if(confirmSwitch){const saved=await saveProject(activeProjectId);if(!saved){alert('Save failed. Please try again or choose to switch without saving.');return false;}}
-        else if(!window.confirm('Are you sure you want to discard unsaved changes? This action cannot be undone.'))return false;
-      }
-    }
-
+    if (!(await confirmProjectSwitch(projectId))) return false;
     for (;;) {
       useStore.setState({ isLoading: true });
       try {
@@ -331,6 +335,7 @@ const App: React.FC = () => {
       if (apiClient.hasToken()) { void connectFetch(); return; }
       source = new EventSource(url);
       source.addEventListener('presence', e => { try { event('presence', JSON.parse((e as MessageEvent).data)); } catch {} });
+      source.addEventListener('project-config-changed', () => fullRefresh());
       source.addEventListener('drawing-changed', e => { try { event('drawing-changed', JSON.parse((e as MessageEvent).data)); } catch {} });
       source.onopen = () => { retryDelay = 1000; stopPoll(); fullRefresh(); };
       source.onerror = () => { source?.close(); source = undefined; if (useStore.getState().session?.mode === 'kjx') {void useStore.getState().refreshSession();void useStore.getState().fetchProjectList();} reconnect(); };
@@ -364,16 +369,19 @@ const App: React.FC = () => {
 
   const handleAddProject = async () => {
     const name = prompt('Enter Hull Number or Project Name (e.g. PG-VLEC-H2684):');
-    if (name) {
+    if (name && await confirmProjectSwitch()) {
       const beforeIds = new Set(useStore.getState().data.projects.map(project => project.id));
       addProject(name);
       const newProject = useStore.getState().data.projects.find(project => !beforeIds.has(project.id));
       if (!newProject) return;
-      const saved = await saveProject(newProject.id,{manual:true});
-      if (!saved) { alert('Workspace was not saved. Reload and try again.'); return; }
-      await loadProject(newProject.id);
-      setActiveProject(newProject.id);
-      setShowProjectSelector(false);
+      try {
+        const saved = await saveProject(newProject.id, { manual: true });
+        if (!saved) { alert('Workspace was not saved. Reload and try again.'); return; }
+        await loadProject(newProject.id);
+        setShowProjectSelector(false);
+      } catch (error) {
+        alert('Could not open the new workspace: ' + (error instanceof Error ? error.message : String(error)));
+      }
     }
   };
 
@@ -399,7 +407,7 @@ const App: React.FC = () => {
       {projectNotice && (
         <div role="alert" data-testid="project-not-found" className="fixed left-1/2 top-4 z-[10001] flex w-[min(92vw,640px)] -translate-x-1/2 items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900 shadow-lg">
           <span>{projectNotice.message}</span>
-          {projectNotice.requiresReload && <button className="shrink-0 rounded border border-rose-300 px-2 py-1" onClick={() => { if (!window.confirm('Discard unsaved changes and reload this workspace?')) return; useStore.setState({ _dirtyDrawingIds: new Set(), _dirtyDrawingFields: {}, _dirtyDrawingBase: {}, _deletedDrawingIds: new Set(), _dirtyConf: false, _dirtyConfKeys: new Set(), _dirtyConfBase: {}, _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set(), reviewTracker: {} }); window.location.reload(); }}>Reload workspace</button>}
+          {projectNotice.requiresReload && <button className="shrink-0 rounded border border-rose-300 px-2 py-1" onClick={() => { if (!window.confirm('Discard unsaved changes and reload this workspace?')) return; useStore.setState({ _dirtyDrawingIds: new Set(), _dirtyDrawingFields: {}, _dirtyDrawingBase: {}, _deletedDrawingIds: new Set(), _deletedDrawingRevisions: {}, _dirtyConf: false, _dirtyConfKeys: new Set(), _dirtyConfBase: {}, _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set(), reviewTracker: {} }); window.location.reload(); }}>Reload workspace</button>}
           <button className="shrink-0 rounded px-2 py-1 text-rose-800 hover:bg-white/70" onClick={clearProjectNotice} aria-label="Dismiss project notice">×</button>
         </div>
       )}

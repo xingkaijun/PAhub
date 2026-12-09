@@ -8,6 +8,7 @@ import {readBody,sendFetch,serveStatic,type Middleware} from './http.ts';
 
 export async function listenHub(router: Router, config: ReturnType<typeof readConfig>, realtime: PcfRealtime, options: {middleware?: Middleware;host?: '127.0.0.1'}) {
  if(!options.middleware)await stat(path.join(config.distDir,'index.html'));
+ let activeReplyUpload = false;
  const server=createServer((req,res)=>{
   logRequest(req,res);
   void(async()=>{
@@ -25,16 +26,27 @@ export async function listenHub(router: Router, config: ReturnType<typeof readCo
     const headers=new Headers();
     for(const [key,value]of Object.entries(req.headers))if(value!==undefined)headers.set(key,Array.isArray(value)?value.join(', '):value);
     headers.set('X-Hub-Remote-Address',req.socket.remoteAddress || '');
-    // Only an authenticated Builder reply upload may use the larger limit.
-    let limit=config.bodyLimit;
-    if(req.method==='POST' && /^\/api\/projects\/[^/]+\/builder-replies\/preview$/.test(url.pathname)){
+    // A reply batch can be large; authorize before allocating and allow only
+    // one multipart assembly/preview at a time in this single-process server.
+    const replyUpload = req.method==='POST' && /^\/api\/projects\/[^/]+\/builder-replies\/preview$/.test(url.pathname);
+    if (replyUpload) {
      const probe=new Request(url,{method:req.method,headers});
-     const denied=await router.authenticate(probe) || router.originDenied(probe);
-     if(denied){await sendFetch(denied,req,res);return;}
-     limit=Math.max(config.bodyLimit,config.replyUploadLimit);
+     const denied=await router.builderReplyUploadDenied(probe);
+     if (denied || activeReplyUpload) {
+      // Keep inexpensive, fixed-size rejections eligible for keep-alive. Close
+      // early rather than draining an unknown-length or large rejected upload.
+      const bytes = Number(req.headers['content-length'] ?? NaN);
+      if (!Number.isFinite(bytes) || bytes > 64 * 1024) res.setHeader('Connection','close');
+      await sendFetch(denied || errorResponse('Another Builder reply upload is being processed; retry shortly',429,{'Retry-After':'2'}),req,res);
+      return;
+     }
+     activeReplyUpload = true;
     }
-    const body=await readBody(req,limit),abort=new AbortController();res.once('close',()=>abort.abort());
-    await sendFetch(await router.handle(new Request(url,{method:req.method,headers,body,signal:abort.signal})),req,res);
+    try {
+     const abort=new AbortController();res.once('close',()=>abort.abort());
+     const body=await readBody(req,replyUpload ? config.replyUploadLimit : config.bodyLimit);
+     await sendFetch(await router.handle(new Request(url,{method:req.method,headers,body,signal:abort.signal})),req,res);
+    }finally{ if(replyUpload) activeReplyUpload = false; }
    }else if(options.middleware){
     await new Promise<void>((resolve,reject)=>{
      res.once('finish',resolve);options.middleware!(req,res,error=>{

@@ -47,12 +47,16 @@ export function splitProjectName(name: string): { code: string; hull: string } {
   return { code, hull };
 }
 
+// Never show 100%, or infer Completed, while any drawing is still open.
+const completionPercent = (approved: number, total: number) =>
+  total === 0 ? 0 : approved === total ? 100 : Math.min(99, Math.round(approved / total * 100));
+
 export function toLobbyCards(projects: LobbyProjectInput[]): LobbyCard[] {
   return projects.map(p => {
     const total = Math.max(0, p.drawingCount || 0);
     const approved = Math.min(total, Math.max(0, p.approvedCount || 0));
-    const completion = total > 0 ? Math.round((approved / total) * 100) : 0;
-    const status: LobbyStatus = total === 0 ? 'ready' : completion === 100 ? 'completed' : 'active';
+    const completion = completionPercent(approved, total);
+    const status: LobbyStatus = total === 0 ? 'ready' : approved === total ? 'completed' : 'active';
     const { code, hull } = splitProjectName(p.name);
     return {
       id: p.id, name: p.name, code, hull, total, approved, completion, status,
@@ -74,7 +78,7 @@ export function lobbyTotals(cards: LobbyCard[]) {
     projects: cards.length,
     drawings,
     approved,
-    completion: drawings > 0 ? Math.round((approved / drawings) * 100) : 0,
+    completion: completionPercent(approved, drawings),
     active: cards.filter(c => c.status === 'active').length,
   };
 }

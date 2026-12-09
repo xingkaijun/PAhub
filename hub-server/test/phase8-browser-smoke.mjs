@@ -34,12 +34,12 @@ try {
   const presenceStart = Date.now();
   await a.waitForFunction(() => {
     const link = document.querySelector('a[href="/pcf/proj-test-001/dwg-005"]');
-    return !!link?.querySelector('span')?.textContent?.includes('1');
+    return !!link?.closest('.paTitleCell')?.querySelector('.paPcfDot')?.textContent?.includes('1');
   }, undefined, { timeout: 2000 });
   console.log('presence appearance ms:', Date.now() - presenceStart);
   await a.screenshot({ path: path.join(artifacts, 'phase8-presence.png') });
   await b.goto('about:blank');
-  await a.waitForFunction(() => !document.querySelector('a[href="/pcf/proj-test-001/dwg-005"] span'), undefined, { timeout: 2000 });
+  await a.waitForFunction(() => !document.querySelector('a[href="/pcf/proj-test-001/dwg-005"]')?.closest('.paTitleCell')?.querySelector('.paPcfDot'), undefined, { timeout: 2000 });
   console.log('presence disappearance: within 2 s after PCF tab close');
 
   await b.goto(base + '/pcf/proj-test-001/dwg-005');

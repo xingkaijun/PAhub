@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { errorResponse, type Router } from './router.ts';
 import { requestUser } from './identity.ts';
 import { permissionsFor, legacyPermissions } from './capabilities.ts';
@@ -42,10 +42,13 @@ export function createAdminSession(options: AdminSessionOptions = {}) {
   const expectedToken = apiToken ? sha256(apiToken) : undefined;
   const now = options.now || Date.now;
   const ttlMs = options.ttlMs || ADMIN_SESSION_MS;
-  // In-memory key: a restart invalidates live sessions, which is the intended behaviour.
-  const secret = randomBytes(32);
+  // Store only the digest of each opaque session. Logout and restart revoke sessions.
+  const sessions = new Map<string, number>();
   const failures = new Map<string, number[]>();
-  const signature = (expires: string) => createHmac('sha256', secret).update('admin:' + expires).digest('base64url');
+  const sessionKey = (request: Request) => {
+    const value = cookieValue(request, ADMIN_COOKIE);
+    return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? sha256(value).toString('hex') : null;
+  };
   const address = (request: Request) => request.headers.get('X-Hub-Remote-Address') || 'local';
   const same = (left: Buffer, right: Buffer) => left.length === right.length && timingSafeEqual(left, right);
   const secure = (request: Request) => {
@@ -56,21 +59,19 @@ export function createAdminSession(options: AdminSessionOptions = {}) {
   const cookie = (request: Request, value: string, maxAge: number) =>
     ADMIN_COOKIE + '=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + (secure(request) ? '; Secure' : '');
 
-  const sessionExpiry = (request: Request) => {
-    const value = cookieValue(request, ADMIN_COOKIE);
-    if (!value) return null;
-    const [expires, mac] = value.split('.');
-    if (!expires || !mac || !/^\d+$/.test(expires)) return null;
-    const expectedMac = Buffer.from(signature(expires));
-    const supplied = Buffer.from(mac);
-    if (!same(supplied, expectedMac)) return null;
-    return Number(expires) > now() ? Number(expires) : null;
+  const hasSession = (request: Request) => {
+    const key = sessionKey(request);
+    if (!key) return false;
+    const expires = sessions.get(key);
+    if (expires !== undefined && expires > now()) return true;
+    sessions.delete(key);
+    return false;
   };
   // API_TOKEN is a machine credential, not a personal account: it counts as administrator.
   const isAdmin = (request: Request) => {
     if (!enabled) return true;
     if (expectedToken && same(sha256(bearer(request)), expectedToken)) return true;
-    return sessionExpiry(request) !== null;
+    return hasSession(request);
   };
   const retryAfter = (client: string) => {
     const recent = (failures.get(client) || []).filter(at => now() - at < ADMIN_FAILURE_WINDOW_MS);
@@ -85,6 +86,7 @@ export function createAdminSession(options: AdminSessionOptions = {}) {
 
   return {
     enabled,
+    hasSession,
     isAdmin,
     /** POST /api/session */
     async login(request: Request): Promise<Response> {
@@ -102,13 +104,24 @@ export function createAdminSession(options: AdminSessionOptions = {}) {
         return errorResponse('Invalid administrator password', 401);
       }
       failures.delete(client);
-      const expires = String(now() + ttlMs);
-      return Response.json({ admin: true, requiresPassword: true, expiresAt: Number(expires) }, {
-        headers: { 'Cache-Control': 'no-store', 'Set-Cookie': cookie(request, expires + '.' + signature(expires), Math.floor(ttlMs / 1000)) },
+      const at = now(), expires = at + ttlMs;
+      const old = sessionKey(request);
+      if (old) sessions.delete(old);
+      for (const [key, until] of sessions) if (until <= at) sessions.delete(key);
+      if (sessions.size >= 10000) {
+        const oldest = sessions.keys().next().value;
+        if (oldest) sessions.delete(oldest);
+      }
+      const token = randomBytes(32).toString('base64url');
+      sessions.set(sha256(token).toString('hex'), expires);
+      return Response.json({ admin: true, requiresPassword: true, expiresAt: expires }, {
+        headers: { 'Cache-Control': 'no-store', 'Set-Cookie': cookie(request, token, Math.floor(ttlMs / 1000)) },
       });
     },
     /** DELETE /api/session */
     logout(request: Request): Response {
+      const key = sessionKey(request);
+      if (key) sessions.delete(key);
       return Response.json({ admin: !enabled, requiresPassword: enabled }, {
         headers: { 'Cache-Control': 'no-store', 'Set-Cookie': cookie(request, '', 0) },
       });

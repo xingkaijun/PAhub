@@ -100,7 +100,7 @@ test('saving the value the server already holds, or a patch without baseRev, is 
 test('saving a drawing someone else deleted returns 409 instead of recreating it', async () => {
   const f = await fixture(); try {
     const opened = await f.drawing('dwg-002');
-    await f.ok(PROJECT, 'PATCH', { deletedDrawingIds: ['dwg-002'] });
+    await f.ok(PROJECT, 'PATCH', { deletedDrawingIds: ['dwg-002'], deletedDrawingRevisions: {'dwg-002':opened.rev} });
     const a = await f.patch([{ id: 'dwg-002', baseRev: opened.rev, base: { title: opened.title }, changes: { title: 'Edit after delete' } }]);
     assert.equal(a.status, 409, JSON.stringify(a.body));
     assert.deepEqual(a.body.conflicts[0].fields, ['deleted']);

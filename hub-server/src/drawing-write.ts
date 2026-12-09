@@ -1,4 +1,5 @@
 import { writeAudit } from './audit.ts';
+import { afterCommit, coordinatedTransaction, type CommitHooks } from './commit-hooks.ts';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { fail, safeId } from './pcf-model.ts';
@@ -87,15 +88,18 @@ export function drawingConflict(db: DatabaseSync, projectId: string, input: any)
   return fields.length ? { id, customId: current.customId || undefined, fields, current } : null;
 }
 
-export async function writeDrawing(storage: PcfStorage, realtime: PcfRealtime, projectId: string, input: any, source = 'app') {
-  const id = safeId(input.id || randomUUID());
+// A standalone drawing operation may include more than one PCF file write
+// and additional SQL. Hold the drawing lock until the outer commit/rollback.
+export function withDrawingWrite<T>(storage: PcfStorage, projectId: string, drawingId: unknown, work: (id: string, hooks: CommitHooks) => T): Promise<T> {
+  const id = safeId(drawingId || randomUUID());
   safeId(projectId);
-  return storage.serial(projectId, id, () => writeDrawingLocked(storage, realtime, projectId, { ...input, id }, source));
+  return storage.serial(projectId, id, () =>
+    coordinatedTransaction(storage.db, 'standalone_drawing', hooks => work(id, hooks)));
 }
 
 // Caller holds storage.serial(projectId, input.id). Synchronous, so a caller's
 // enclosing SQLite savepoint covers every statement.
-export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, projectId: string, input: any, source = 'app') {
+export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, projectId: string, input: any, source = 'app', hooks?: CommitHooks) {
   const id = safeId(input.id);
   {
     const db = storage.db;
@@ -156,7 +160,7 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
       db.prepare('UPDATE projects SET last_updated=? WHERE id=?').run(new Date().toISOString(), projectId);
       if (changes.status !== undefined) {
         if (source === 'import' && !owner && !hasPcf) db.prepare('UPDATE drawings SET status=? WHERE id=?').run(changes.status,id);
-        else transitionDrawingStatus(storage, realtime, projectId, id, changes.status, source);
+        else transitionDrawingStatus(storage, realtime, projectId, id, changes.status, source, undefined, hooks);
       }
       if (drawingNoChanged || titleChanged) {
         pcfSynced = storage.syncProjectFields(
@@ -166,15 +170,15 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
             ...(drawingNoChanged ? { planNo: String(changes.drawingNo ?? '') } : {}),
             ...(titleChanged ? { planTitle: String(changes.title ?? '') } : {}),
           },
-          pcfActor,
+          pcfActor, undefined, hooks,
         );
       }
       db.exec('RELEASE native_drawing');
     } catch (e) { db.exec('ROLLBACK TO native_drawing; RELEASE native_drawing'); throw e; }
-    if (pcfSynced) realtime.changed(projectId + '/' + id, pcfSynced, pcfActor);
+    if (pcfSynced) afterCommit(hooks, () => realtime.changed(projectId + '/' + id, pcfSynced, pcfActor));
     const changedFields = Object.keys(changes).filter(f => f !== 'id' && f !== 'hasPcf');
     if (remarkOps && !changedFields.includes('remarks')) changedFields.push('remarks');
-    realtime.projectChanged(projectId, id, input.changes === undefined ? ['project-data'] : changedFields);
+    afterCommit(hooks, () => realtime.projectChanged(projectId, id, input.changes === undefined ? ['project-data'] : changedFields));
     const result: any = readDrawing(db, projectId, id)!;
     result.logs = changes.logs || [];
     const expected = { ...result };

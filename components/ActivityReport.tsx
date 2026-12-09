@@ -2,8 +2,9 @@ import React, { useState, useMemo } from 'react';
 import { useStore } from '../store';
 import type { Project } from '../types';
 import { ActivityCommentsPages, useActivityComments } from './ActivityCommentsReport';
+import { reportBucket, statusTransitionTarget } from '../lib/report-history';
 import { HEALTH_COLORS, HEALTH_LABELS, ReportPage } from './reportLayout';
-import { format, subDays, startOfDay, endOfDay, parseISO, eachWeekOfInterval, eachDayOfInterval, endOfWeek, differenceInDays } from 'date-fns';
+import { format, subDays, startOfDay, endOfDay, parseISO, eachWeekOfInterval, eachDayOfInterval, differenceInDays } from 'date-fns';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, AreaChart, Area, Legend
@@ -121,11 +122,10 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
           let type = 'Other', toStatus: string | null = null;
           if (h.content.includes('Status:')) {
             type = 'Status';
-            const m = h.content.match(/Status: .* -> (.*)/);
-            if (m) toStatus = m[1].trim();
+            toStatus = statusTransitionTarget(h.content);
           } else if (h.content.includes('Comments:')) type = 'Comment';
           else if (h.content.includes('Round:')) type = 'Round';
-          events.push({ dateStr: format(d, 'MM/dd'), dateObj: d, type, toStatus, discipline: drawing.discipline });
+          events.push({ dateStr: format(d, 'yyyy-MM-dd'), dateObj: d, type, toStatus, discipline: drawing.discipline });
         }
       });
     });
@@ -134,7 +134,7 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
     const daysMap = new Map<string, any>();
     let cur = new Date(rangeStart);
     while (cur <= rangeEnd) {
-      daysMap.set(format(cur, 'MM/dd'), { date: format(cur, 'MM/dd'), 'To Reviewing': 0, 'To Sent Out': 0, 'To Approved': 0, 'Other': 0, total: 0 });
+      daysMap.set(format(cur, 'yyyy-MM-dd'), { date: format(cur, 'MM/dd'), 'To Reviewing': 0, 'To Sent Out': 0, 'To Approved': 0, 'Other': 0, total: 0 });
       cur.setDate(cur.getDate() + 1);
     }
 
@@ -189,9 +189,7 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
       const discDrawings = drawings.filter(d => formatDiscipline(d.discipline) === disc);
       
       const intervalData = intervals.map(intervalStart => {
-        const intervalEnd = isDaily 
-          ? endOfDay(intervalStart)
-          : endOfWeek(intervalStart, { weekStartsOn: 1 });
+        const { start: bucketStart, end: intervalEnd } = reportBucket(intervalStart, isDaily, rangeStart, rangeEnd);
         
         // Drawing status histories are separate from the current comment snapshot.
         let approved = 0;
@@ -207,10 +205,7 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
           let currentStatusAtTime = 'Pending';
 
           historyBeforeOrAtEnd.forEach(h => {
-             if (h.content.includes('Status:')) {
-               const m = h.content.match(/Status: .* -> (.*)/);
-               if (m) currentStatusAtTime = m[1].trim();
-             }
+             currentStatusAtTime = statusTransitionTarget(h.content) ?? currentStatusAtTime;
           });
 
           if (currentStatusAtTime === 'Approved') approved++;
@@ -220,7 +215,7 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
         });
 
         return { 
-          date: format(intervalStart, 'MM/dd'), 
+          date: format(bucketStart, 'MM/dd'),
           approvedCount: approved,
           reviewingCount: reviewing,
           waitingCount: waiting
@@ -254,7 +249,7 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
       : eachWeekOfInterval({ start: rangeStart, end: rangeEnd }, { weekStartsOn: 1 });
 
     const data = intervals.map(intervalStart => {
-      const wEnd = isProgressDaily ? endOfDay(intervalStart) : endOfWeek(intervalStart, { weekStartsOn: 1 });
+      const { start: bucketStart, end: wEnd } = reportBucket(intervalStart, isProgressDaily, rangeStart, rangeEnd);
       let submittedCount = 0;
       let approvedCount = 0;
 
@@ -265,16 +260,13 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
 
         let currentStatusAtTime = 'Pending';
         historyBeforeOrAtEnd.forEach(h => {
-          if (h.content.includes('Status:')) {
-            const m = h.content.match(/Status: .* -> (.*)/);
-            if (m) currentStatusAtTime = m[1].trim();
-          }
+          currentStatusAtTime = statusTransitionTarget(h.content) ?? currentStatusAtTime;
         });
 
         if (currentStatusAtTime !== 'Pending') submittedCount++;
         if (currentStatusAtTime === 'Approved') approvedCount++;
       });
-      return { date: format(intervalStart, 'MM/dd'), 'Submitted': submittedCount, 'Approved': approvedCount };
+      return { date: format(bucketStart, 'MM/dd'), 'Submitted': submittedCount, 'Approved': approvedCount };
     });
 
     return { data, isProgressDaily };
@@ -290,22 +282,20 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
       : eachWeekOfInterval({ start: rangeStart, end: rangeEnd }, { weekStartsOn: 1 });
 
     const data = intervals.map(intervalStart => {
-      const wEnd = isVelocityDaily ? endOfDay(intervalStart) : endOfWeek(intervalStart, { weekStartsOn: 1 });
-      const wInterval = { start: intervalStart, end: wEnd };
+      const wInterval = reportBucket(intervalStart, isVelocityDaily, rangeStart, rangeEnd);
+      const bucketStart = wInterval.start;
       let newSubmitted = 0, newApproved = 0;
       drawings.forEach(d => {
         (d.statusHistory || []).forEach(h => {
           const hd = parseISO(h.createdAt);
-          if (isWithinInterval(hd, wInterval) && h.content.includes('Status:')) {
-            const m = h.content.match(/Status: .* -> (.*)/);
-            if (m) {
-              if (m[1].trim().includes('Review')) newSubmitted++;
-              if (m[1].trim() === 'Approved') newApproved++;
-            }
+          if (isWithinInterval(hd, wInterval)) {
+            const target = statusTransitionTarget(h.content);
+            if (target === 'Reviewing') newSubmitted++;
+            if (target === 'Approved') newApproved++;
           }
         });
       });
-      return { date: format(intervalStart, 'MM/dd'), 'New Submitted': newSubmitted, 'New Approved': newApproved };
+      return { date: format(bucketStart, 'MM/dd'), 'New Submitted': newSubmitted, 'New Approved': newApproved };
     });
     
     return { velocityData: data, isVelocityDaily };

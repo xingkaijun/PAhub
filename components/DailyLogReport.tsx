@@ -19,7 +19,8 @@ import {
     Layers,
     RefreshCw,
 } from 'lucide-react';
-import { format, isWithinInterval, startOfDay, endOfDay, parseISO, addDays } from 'date-fns';
+import { format, isWithinInterval, parseISO, addDays } from 'date-fns';
+import { historicalTransmittal, reportDateRange, statusTransitionTarget } from '../lib/report-history';
 import { WorkbenchCard, WorkbenchCardGrid } from './nbins/WorkbenchCard';
 import { EmptyState } from './nbins/EmptyState';
 import { SkeletonRows } from './nbins/Skeleton';
@@ -30,7 +31,7 @@ const TRANSITION_FILTERS = [
     { key: 'pending-review', label: 'Pending → Review', tone: 'orange' as const, match: (detail: string) => /Status:.*Pending.*->.*Review/i.test(detail) },
     { key: 'review-sentout', label: 'Review → Sent Out', tone: 'warn' as const, match: (detail: string) => /Status:.*Review.*->.*Waiting/i.test(detail) },
     { key: 'sentout-review', label: 'Sent Out → Review', tone: 'danger' as const, match: (detail: string) => /Status:.*Waiting.*->.*Review/i.test(detail) },
-    { key: 'approved', label: 'Approved', tone: 'success' as const, match: (detail: string) => /Status:.*->.*Approved/i.test(detail) },
+    { key: 'approved', label: 'Approved', tone: 'success' as const, match: (detail: string) => statusTransitionTarget(detail) === 'Approved' },
     { key: 'builder-reply', label: 'Builder Reply', tone: 'accent' as const, className: 'logKpiCard--indigo', match: (detail: string) => /^Builder replies imported:/i.test(detail) },
 ] as const;
 
@@ -72,6 +73,7 @@ export const DailyLogReport: React.FC = () => {
     const last30Start = format(addDays(new Date(), -29), 'yyyy-MM-dd');
     const [startDate, setStartDate] = useState<string>(today);
     const [endDate, setEndDate] = useState<string>(today);
+    const range = useMemo(() => reportDateRange(startDate, endDate), [startDate, endDate]);
     const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
     const [showTransmittalTable, setShowTransmittalTable] = useState(false);
     const [tableCopied, setTableCopied] = useState(false);
@@ -101,14 +103,14 @@ export const DailyLogReport: React.FC = () => {
     }, [activeProjectId]);
 
     const loadMore = async () => {
-        if (!activeProjectId || !nextCursor || loadingMore.current || serverLoading) return;
+        if (!range || !activeProjectId || !nextCursor || loadingMore.current || serverLoading) return;
         const version = generation.current;
         loadingMore.current = true;
         setServerLoading(true);
         const result = await loadAuditLog(
             activeProjectId,
-            startOfDay(parseISO(startDate)).toISOString(),
-            addDays(startOfDay(parseISO(endDate)), 1).toISOString(),
+            range.start.toISOString(),
+            range.exclusiveEnd.toISOString(),
             nextCursor
         );
         loadingMore.current = false;
@@ -140,8 +142,14 @@ export const DailyLogReport: React.FC = () => {
             setNextCursor(undefined);
             setServerEntries([]);
         }
-        const fromISO = startOfDay(parseISO(startDate)).toISOString();
-        const toISO = addDays(startOfDay(parseISO(endDate)), 1).toISOString();
+        if (!range) {
+            setServerError(null);
+            setServerLoading(false);
+            setServerTruncated(false);
+            return;
+        }
+        const fromISO = range.start.toISOString();
+        const toISO = range.exclusiveEnd.toISOString();
 
         if (!merge) setServerLoading(true);
         setServerError(null);
@@ -161,11 +169,11 @@ export const DailyLogReport: React.FC = () => {
         });
 
         return () => { cancelled = true; };
-    }, [logSource, activeProjectId, startDate, endDate, loadAuditLog, refreshVersion]);
+    }, [logSource, activeProjectId, startDate, endDate, range, loadAuditLog, refreshVersion]);
 
     // 数据聚合引擎（transition 筛选前，供 KPI 计数与筛选共用）
     const baseChanges = useMemo(() => {
-        if (!activeProject) return [] as ChangeRow[];
+        if (!activeProject || !range) return [] as ChangeRow[];
 
         if (logSource === 'server') {
             const drawingById = new Map(activeProject.drawings.map(d => [d.id, d]));
@@ -195,8 +203,7 @@ export const DailyLogReport: React.FC = () => {
             return shaped.sort((a, b) => b.occurredAt - a.occurredAt || (b.eventId || 0) - (a.eventId || 0));
         }
 
-        const dateStart = startOfDay(parseISO(startDate));
-        const dateEnd = endOfDay(parseISO(endDate));
+        const { start: dateStart, end: dateEnd } = range;
 
         const changes: ChangeRow[] = [];
 
@@ -300,7 +307,7 @@ export const DailyLogReport: React.FC = () => {
 
         // 按时间倒序排列（新到旧）
         return mergedChanges.sort((a, b) => b.occurredAt - a.occurredAt);
-    }, [activeProject, startDate, endDate, logSource, serverEntries, expandRaw, kjx]);
+    }, [activeProject, range, logSource, serverEntries, expandRaw, kjx]);
 
     const actors = useMemo(() => actorOptions(serverEntries), [serverEntries]);
     const actorScopedChanges = useMemo(
@@ -331,52 +338,10 @@ export const DailyLogReport: React.FC = () => {
         setSelectedTransitions(next);
     };
 
-    // 筛选出当天状态变为 Waiting Reply 或 Approved 的图纸（用于打印流转单）
-    const transmittalDrawings = useMemo(() => {
-        if (!activeProject) return [];
-        const dateStart = startOfDay(parseISO(startDate));
-        const dateEnd = endOfDay(parseISO(endDate));
-
-        // 记录符合条件的图纸 ID 及其相关状态信息
-        const validDrawingsMap = new Map<string, {
-            time: string;
-            drawingItem: typeof activeProject.drawings[0];
-            finalStatus: string;
-        }>();
-
-        activeProject.drawings.forEach(drawing => {
-            (drawing.statusHistory || []).forEach(history => {
-                const historyDate = parseISO(history.createdAt);
-                if (isWithinInterval(historyDate, { start: dateStart, end: dateEnd })) {
-                    const anyMatch = history.content.match(/Status: .* -> (Waiting Reply|Approved)/i);
-                    if (anyMatch) {
-                        const newStatus = anyMatch[1];
-                        // 如果同一天多次变更，保留最后一次匹配的
-                        validDrawingsMap.set(drawing.id, {
-                            time: format(historyDate, 'HH:mm'),
-                            drawingItem: drawing,
-                            finalStatus: newStatus
-                        });
-                    }
-                }
-            });
-        });
-
-        // 转换回数组形式，供打印渲染
-        return Array.from(validDrawingsMap.values()).map(d => {
-            const dwg = d.drawingItem;
-            return {
-                id: dwg.id,
-                customId: dwg.customId,
-                drawingNo: dwg.drawingNo,
-                title: dwg.title || '',
-                round: dwg.currentRound,
-                openComments: dwg.manualOpenCommentsCount || 0,
-                totalComments: dwg.manualCommentsCount || 0,
-                isApproved: d.finalStatus === 'Approved' || dwg.status === 'Approved'
-            };
-        });
-    }, [activeProject, startDate, endDate]);
+    const transmittalDrawings = useMemo(
+        () => activeProject && range ? historicalTransmittal(activeProject.drawings, range) : [],
+        [activeProject, range],
+    );
 
     // Server 模式下导入的船厂回复（BUILDER_REPLY）也进 PDF：发文记录下方单列一节，沿用当前筛选
     const builderReplyRows = useMemo(
@@ -565,6 +530,7 @@ export const DailyLogReport: React.FC = () => {
                         <button
                             type="button"
                             onClick={handleCopyText}
+                            disabled={!range}
                             className="nbButton"
                         >
                             <Copy size={14} aria-hidden="true" />
@@ -573,6 +539,7 @@ export const DailyLogReport: React.FC = () => {
                         <button
                             type="button"
                             onClick={handleExportCSV}
+                            disabled={!range}
                             title="Export CSV"
                             className="nbButton"
                         >
@@ -582,7 +549,7 @@ export const DailyLogReport: React.FC = () => {
                         <button
                             type="button"
                             onClick={handleDownloadPDF}
-                            disabled={isGeneratingPDF}
+                            disabled={!range || isGeneratingPDF}
                             title="Export PDF / Print"
                             className="nbButton nbButton--primary"
                         >
@@ -591,6 +558,8 @@ export const DailyLogReport: React.FC = () => {
                         </button>
                     </div>
                 </header>
+
+                {!range && <p role="alert" className="logHeroSub">Enter valid From and To dates in chronological order.</p>}
 
                 {/* Controls Strip */}
                 <section className="nbCard logControlBar" aria-label="Log Filters and Source">
@@ -878,6 +847,7 @@ export const DailyLogReport: React.FC = () => {
                             <button
                                 type="button"
                                 onClick={handleCopyTable}
+                                disabled={!range}
                                 className={`nbButton${tableCopied ? ' nbButton--primary' : ''}`}
                             >
                                 {tableCopied ? (
@@ -895,6 +865,7 @@ export const DailyLogReport: React.FC = () => {
                         </div>
 
                         <div className="logTransmittalBody">
+                            <p className="logHeroSub">Drawing labels use the current register. Unknown means the dispatch history did not record that value.</p>
                             {transmittalDrawings.length === 0 ? (
                                 <div className="tableWrap">
                                     <table id="transmittal-copy-table" className="dashboardTable logTransmittalTable" style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -968,14 +939,14 @@ export const DailyLogReport: React.FC = () => {
                                                     <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', fontWeight: 'bold', textTransform: 'uppercase' as const }}>{dwg.customId}</td>
                                                     <td className="nbMono logDrawingNo" style={{ border: '1px solid #e2e8f0', padding: '6px 10px' }}>{dwg.drawingNo}</td>
                                                     <td style={{ border: '1px solid #e2e8f0', padding: '6px 10px' }}>{dwg.title}</td>
-                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center', fontWeight: 'bold' }}>{dwg.round}</td>
-                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>{dwg.openComments}</td>
-                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>{dwg.totalComments}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center', fontWeight: 'bold' }}>{dwg.round ?? 'Unknown'}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>{dwg.openComments ?? 'Unknown'}</td>
+                                                    <td className="nbMono" style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>{dwg.totalComments ?? 'Unknown'}</td>
                                                     <td style={{ border: '1px solid #e2e8f0', padding: '6px 10px', textAlign: 'center' }}>
-                                                        {dwg.isApproved ? (
+                                                        {dwg.status === 'Approved' ? (
                                                             <span className="statusBadge statusBadge--success">✓ Approved</span>
                                                         ) : (
-                                                            <span className="statusBadge statusBadge--neutral">Waiting</span>
+                                                            <span className="statusBadge statusBadge--neutral">{dwg.status === 'Waiting Reply' ? 'Waiting' : 'Unknown'}</span>
                                                         )}
                                                     </td>
                                                 </tr>
@@ -1005,7 +976,7 @@ export const DailyLogReport: React.FC = () => {
                             Document Transmittal Record
                         </h2>
                         <div className="text-sm font-bold text-slate-500 uppercase mt-2">
-                            DATE: {startDate === endDate ? format(parseISO(startDate), 'dd MMM yyyy') : `${format(parseISO(startDate), 'dd MMM yyyy')} — ${format(parseISO(endDate), 'dd MMM yyyy')}`}
+                            DATE: {range ? (startDate === endDate ? format(range.start, 'dd MMM yyyy') : `${format(range.start, 'dd MMM yyyy')} — ${format(range.end, 'dd MMM yyyy')}`) : '—'}
                         </div>
                     </div>
                 </div>
@@ -1074,15 +1045,15 @@ export const DailyLogReport: React.FC = () => {
                                     <td className="border border-slate-300 px-3 py-1.5 font-bold uppercase">{dwg.customId}</td>
                                     <td className="border border-slate-300 px-3 py-1.5">{dwg.drawingNo}</td>
                                     <td className="border border-slate-300 px-3 py-1.5 leading-snug">{dwg.title}</td>
-                                    <td className="border border-slate-300 px-3 py-1.5 text-center">{dwg.round}</td>
-                                    <td className="border border-slate-300 px-3 py-1.5 text-center">{dwg.openComments}</td>
-                                    <td className="border border-slate-300 px-3 py-1.5 text-center">{dwg.totalComments}</td>
+                                    <td className="border border-slate-300 px-3 py-1.5 text-center">{dwg.round ?? 'Unknown'}</td>
+                                    <td className="border border-slate-300 px-3 py-1.5 text-center">{dwg.openComments ?? 'Unknown'}</td>
+                                    <td className="border border-slate-300 px-3 py-1.5 text-center">{dwg.totalComments ?? 'Unknown'}</td>
                                     <td className="border border-slate-300 px-3 py-1.5 text-center align-middle">
-                                        {dwg.isApproved ? (
+                                        {dwg.status === 'Approved' ? (
                                             <div className="flex justify-center">
                                                 <Check size={14} className="text-emerald-600 border border-emerald-600 rounded-sm" strokeWidth={3} />
                                             </div>
-                                        ) : null}
+                                        ) : dwg.status === null ? 'Unknown' : null}
                                     </td>
                                 </tr>
                             ))

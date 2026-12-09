@@ -631,3 +631,28 @@ test('phase 9: 500 drawings × 30 authoritative comments, actual HTTP cold <3s a
     assert.ok(warmMs < 300, 'warm actual HTTP GET ' + warmMs.toFixed(2) + 'ms exceeds <300ms');
   } finally { await f.cleanup(); }
 });
+
+test('comments register, round history and XLSX include a valid legacy HTML fallback', async () => {
+  const f = await fixture();
+  try {
+    f.drawing('legacy-report');
+    const item = comment('Historical shipyard commentary');
+    const data = documentData([item]);
+    const file = f.storage.file(project, 'legacy-report').replace(/\.json$/, '.html');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '<script id="pcf-data" type="application/json">' + scriptJSON(data) + '</script>');
+    assert.equal(f.storage.load(project, 'legacy-report').rev, 1);
+    const all = await f.query();
+    assert.equal(all.coverage.parsedPcfDrawings, 1);
+    assert.equal(all.coverage.missingPcfDrawings, 0);
+    assert.deepEqual(ids(all), [item.id]);
+    const detail = await f.get(project, undefined, 'drawings/legacy-report/comments/' + item.id + '/rounds');
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json() as any).rounds[0].ownerComment, 'Historical shipyard commentary');
+    const xlsx = await f.get(project, undefined, 'comments.xlsx');
+    assert.equal(xlsx.status, 200);
+    assert.ok([...zipText(Buffer.from(await xlsx.arrayBuffer())).values()].some(sheet => sheet.includes('Historical shipyard commentary')));
+  } finally {
+    await f.cleanup();
+  }
+});

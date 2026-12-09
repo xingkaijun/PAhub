@@ -14,6 +14,8 @@ export interface AuditLogResult {
   nextCursor?: string;
   error?: string;
 }
+export type BulkDrawingEdit = { id: string; changes: Partial<Drawing> };
+
 export interface ProjectSlice {
   data: AppData;
   nextAutosaveAt: number;
@@ -55,7 +57,7 @@ export interface ProjectSlice {
     message: string;
   }>;
   updateProjectConfig: (projectId: string, updates: Partial<ProjectConfig>) => void;
-  restoreProject: (project: Project) => void;
+  restoreProject: (project: Project, tracker?: ReviewTrackerData) => boolean;
   toggleRemarkStatus: (drawingId: string, remarkId: string) => void;
   loadAuditLog: (projectId: string, fromISO: string, toISO: string, cursor?: string) => Promise<AuditLogResult>;
   _dirtyDrawingIds: Set<string>;
@@ -68,15 +70,17 @@ export interface ProjectSlice {
   /** Throws away this browser's unsaved edits for the project and loads the server copy. */
   discardUnsavedChanges: (projectId: string) => Promise<void>;
   /** The last bulk change (batch status, command bar), kept so it can be undone in one click. */
-  bulkUndo: { projectId: string; label: string; before: { id: string; changes: Partial<Drawing> }[]; at: number } | null;
+  bulkUndo: { projectId: string; label: string; before: BulkDrawingEdit[]; after: BulkDrawingEdit[]; batchId?: string } | null;
+  bulkBusy: boolean;
   /** Applies bulk changes and remembers the previous values of the changed fields for undo. */
-  applyBulkChange: (label: string, updates: { id: string; changes: Partial<Drawing> }[]) => void;
-  undoBulkChange: () => number;
+  applyBulkChange: (label: string, updates: BulkDrawingEdit[]) => Promise<number>;
+  undoBulkChange: () => Promise<number>;
   clearBulkUndo: () => void;
   /** Shown when the server answers 404 for a project (deleted, or never saved). */
   projectNotice: { message: string; projectId: string; at: number; requiresReload?: boolean } | null;
   clearProjectNotice: () => void;
   _deletedDrawingIds: Set<string>;
+  _deletedDrawingRevisions: Record<string,string>;
   _dirtyConf: boolean;
   _dirtyConfKeys: Set<keyof ProjectConfig>;
   _dirtyConfBase: DirtyConfBase;

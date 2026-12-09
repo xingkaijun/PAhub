@@ -3,10 +3,10 @@ import type { Project, ReviewTrackerData } from '../types';
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
 import { mergeReviewTracker, clearReviewTracker, verifySentState, type SentDrawingExpectation, type SendVerification } from '../lib/review-tracker';
 import type { ReviewTrackerSlice, SliceCreator } from './types';
-// Project whose tracker this page has loaded once (see loadReviewTracker).
-let trackerLoadedFor: string | null = null;
-
-export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, get) => ({
+export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, get) => {
+  let trackerLoadedFor: string | null = null;
+  let trackerRequest = 0;
+  return {
   trackerWrites: {},
   retryTrackerWrite: async (key: string) => {
     const intent = get().trackerWrites[key];
@@ -39,8 +39,10 @@ export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, 
     const project = get().data.projects.find(p => p.id === projectId);
     if (!project)
       return;
+    const request = ++trackerRequest;
     try {
       const remote = await projectsApi.loadReviewTracker(project.id);
+      if (request !== trackerRequest || get().activeProjectId !== projectId) return;
       const { reviewTracker: localTracker, _dirtyTrackerDrawingIds } = get();
       const merged = mergeReviewTracker(localTracker, remote || {}, _dirtyTrackerDrawingIds);
       set({ reviewTracker: merged });
@@ -123,4 +125,5 @@ export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, 
   },
   _dirtyTracker: false,
   _dirtyTrackerDrawingIds: new Set<string>()
-});
+  };
+};

@@ -76,9 +76,8 @@ test('hub end-to-end: real frontend repository, persisted PATCH, retired whole-p
     console.log('GET / -> 200 frontend HTML; JS=200; SPA=200; missing asset=404; HEAD=200');
     const adminPage = await fetch(base + '/api/admin').then(r => r.text());
     assert.ok(adminPage.includes('/api/admin/api'));
-    assert.ok(adminPage.includes('/api/admin/auth'));
-    const auth = await fetch(base + '/api/admin/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'integration-password' }) }).then(r => r.json()) as { token: string };
-    const exportedResponse = await fetch(base + '/api/admin/api/export', { headers: { Authorization: 'Bearer ' + auth.token } });
+    assert.ok(adminPage.includes('/api/session'));
+    const exportedResponse = await fetch(base + '/api/admin/api/export', withSession());
     assert.equal(exportedResponse.status, 200);
     const exported = await exportedResponse.text();
     const exportPath = path.join(temp, 'worker-export.json');

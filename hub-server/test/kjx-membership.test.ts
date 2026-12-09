@@ -52,6 +52,19 @@ test('membership: reviewer/manager list grant revoke and admin visibility follow
  }finally{await f.close();}
 });
 
+test('membership: viewers can join a project without acquiring reviewer write capabilities', async () => {
+ const f=await fixture();try {
+  assert.deepEqual(await (await f.request('/api/projects','viewer')).json(),[]);
+  assert.equal((await f.team(['viewer'])).status,200);
+  const visible=await (await f.request('/api/projects','viewer')).json();
+  assert.deepEqual(visible.map((project:{id:string})=>project.id),[P]);
+  assert.equal((await f.request('/api/projects/'+P,'viewer',{})).status,200);
+  assert.equal((await f.request('/api/projects/'+P+'/review-tracker','viewer',{},'PUT')).status,403);
+  assert.equal((await f.team([])).status,200);
+  assert.deepEqual(await (await f.request('/api/projects','viewer')).json(),[]);
+ }finally{await f.close();}
+});
+
 test('membership: every project route family rejects nonmembers before data, writes, errors, or SSE',async()=>{
  const f=await fixture();try{
   const paths:[string,string][]=[['POST','/api/projects/'+P],['PATCH','/api/projects/'+P],['POST','/api/projects/'+P+'/unlock'],['GET','/api/projects/'+P+'/drawings?ids='+D],['POST','/api/projects/'+P+'/drawings/'+D+'/status'],['GET','/api/projects/'+P+'/review-tracker'],['PUT','/api/projects/'+P+'/review-tracker'],['GET','/api/projects/'+P+'/comments'],['GET','/api/projects/'+P+'/comments.xlsx'],['GET','/api/projects/'+P+'/audit?from=2000&to=2100'],['GET','/api/projects/'+P+'/heartbeat'],['PUT','/api/projects/'+P+'/heartbeat'],['GET','/api/projects/'+P+'/events'],['GET','/api/projects/'+P+'/builder-replies/pending'],['POST','/api/projects/'+P+'/builder-replies/preview'],['POST','/api/projects/'+P+'/builder-replies/set/apply'],['POST','/api/projects/'+P+'/builder-replies/set/skip'],['GET','/api/projects/'+P+'/builder-replies/set/file/file'],['GET','/api/pcf/'+P+'/index'],['GET','/api/pcf/'+P+'/presence'],['POST','/api/pcf/'+P+'/exports/batch'],['GET','/pcf/'+P+'/'+D],['HEAD','/pcf/'+P+'/'+D],['GET','/pcf/'+P+'/'+D+'/images/'+'a'.repeat(64)],['GET','/api/team/directory?projectId='+P]];

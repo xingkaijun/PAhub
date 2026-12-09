@@ -1,6 +1,6 @@
 import React, { memo, useState } from 'react';
 import { ChevronDown, Clock, Trash2 } from 'lucide-react';
-import { differenceInCalendarDays, isAfter } from 'date-fns';
+import { differenceInCalendarDays } from 'date-fns';
 import { apiClient } from '../services/api/apiClient';
 import { pcfApi } from '../services/api/pcfApi';
 import { confirmAndDeleteDrawing } from '../lib/drawing-delete';
@@ -8,6 +8,7 @@ import { Drawing, DrawingStatus } from '../types';
 import { useStore } from '../store';
 import { assigneeChecked, displayedAssignees, toggleAssignee } from '../lib/assignee-display';
 import { safeFormatDate, toValidDate } from '../lib/date';
+import { reviewDeadlineDateKey, reviewDeadlineDays } from '../lib/deadline';
 import { useToast } from './nbins/Toast';
 
 interface DrawingRowProps {
@@ -55,8 +56,7 @@ const StatusBadge = ({
   disabled: boolean;
   readOnly?: boolean;
 }) => {
-  const reviewDeadline = toValidDate(drawing.reviewDeadline);
-  const isOverdue = drawing.status === 'Reviewing' && !!reviewDeadline && isAfter(new Date(), reviewDeadline);
+  const isOverdue = drawing.status === 'Reviewing' && (reviewDeadlineDays(drawing.reviewDeadline) ?? 0) < 0;
 
   return (
     <div className="paStatusSelectWrap" title={`Manual Status: ${drawing.status}`}>
@@ -223,9 +223,9 @@ export const DrawingRow = memo(
               ? 'tag'
               : 'note';
 
-    const reviewDeadline = toValidDate(drawing.reviewDeadline);
-    const deadlineDays = reviewDeadline ? differenceInCalendarDays(reviewDeadline, new Date()) : null;
-    const isOverdue = drawing.status === 'Reviewing' && !!reviewDeadline && isAfter(new Date(), reviewDeadline);
+    const reviewDeadline = reviewDeadlineDateKey(drawing.reviewDeadline);
+    const deadlineDays = reviewDeadlineDays(drawing.reviewDeadline);
+    const isOverdue = drawing.status === 'Reviewing' && (deadlineDays ?? 0) < 0;
 
     const pcfManaged = drawing.hasPcf === true;
     const pcfManagedTitle = pcfManaged ? 'Managed by the PCF' : undefined;
@@ -423,7 +423,7 @@ export const DrawingRow = memo(
               }}
             >
               <Clock size={11} />
-              {safeFormatDate(reviewDeadline, 'MM-dd')}
+              {reviewDeadline.slice(5)}
             </span>
           ) : (
             EMPTY_PILL

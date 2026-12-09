@@ -33,6 +33,9 @@ export function authorizeProjectPatch(db: DatabaseSync, project: string, body: R
           }
         }
         break;
+      case 'deletedDrawingRevisions':
+        // Shape and membership in deletedDrawingIds are validated by patch().
+        break;
       case 'deletedDrawingIds':
         for (const _id of value || []) require('drawing.void');
         break;

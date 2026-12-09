@@ -6,7 +6,7 @@ export const KJX_SAVE_STATUS = `<script id="pahub-save-control">
  const projectId=window.PAHUB?.projectId;
  const projectKey='pahub.rejected-project:'+projectId;
  window.pahubPendingIsRejected=documentId=>{try{const rejected=Number(localStorage.getItem(projectKey)||0),resumed=Number(localStorage.getItem('pahub.resumed-save:'+documentId)||0);return !!localStorage.getItem('pahub.rejected-save:'+documentId)||rejected>0&&resumed<=rejected;}catch{return false;}};
- window.pahubRemoveRejectedPending=async documentId=>{if(!window.indexedDB)return;await new Promise((resolve,reject)=>{const request=indexedDB.open('pahub-pcf-offline',1);request.onupgradeneeded=()=>request.result.createObjectStore('documents');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result,tx=db.transaction('documents','readwrite');tx.objectStore('documents').delete(documentId);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>{db.close();reject(tx.error);};};});};
+ window.pahubRemoveRejectedPending=async documentId=>{if(!window.indexedDB)return;if(typeof hubDeleteDrafts==='function')return hubDeleteDrafts([documentId]);await new Promise((resolve,reject)=>{const request=indexedDB.open('pahub-pcf-offline',1);request.onupgradeneeded=()=>request.result.createObjectStore('documents');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result,tx=db.transaction('documents','readwrite');tx.objectStore('documents').delete(documentId);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>{db.close();reject(tx.error);};};});};
  document.addEventListener('DOMContentLoaded',()=>{
   if(window.PAHUB?.mode!=='kjx')return;
   const AUTOSAVE_INTERVAL_MS=${AUTOSAVE_INTERVAL_MS};
@@ -49,7 +49,7 @@ export const KJX_SAVE_STATUS = `<script id="pahub-save-control">
    clearTimeout(retryTimer);Object.assign(state,structuredClone(hubBase));hubQueue=[];hubDirty.clear();hubBlocked=false;hubConflictItems=[];savedRevision=editRevision;
    await hubPersist();
    // Await explicit deletion too: navigation must not race the queued transaction.
-   try{const db=await hubDB();await new Promise((resolve,reject)=>{const tx=db.transaction('documents','readwrite');for(const id of documents)tx.objectStore('documents').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}catch{hubBlocked=true;}
+   try{if(typeof hubDeleteDrafts==='function')await hubDeleteDrafts(documents);else for(const id of documents)await window.pahubRemoveRejectedPending(id);}catch{hubBlocked=true;}
    status={...status,phase:'failed',failure:'forbidden',reason:texts.forbidden,retryAt:undefined};saveStatus();render();
   };
   const fetcher=window.fetch.bind(window);

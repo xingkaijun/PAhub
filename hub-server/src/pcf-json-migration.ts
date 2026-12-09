@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, mkdtempSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +10,7 @@ import { atomicWrite } from './atomic-write.ts';
 import { openDatabase, applyPcfJsonMigration } from './database.ts';
 
 const id = /^[A-Za-z0-9_-]{1,128}$/;
-type Conversion = { relative: string; json: string; kind: 'document' | 'snapshot'; rev: number; bytes: number };
+type Conversion = { relative: string; json: string; kind: 'document' | 'snapshot'; rev: number; documentId: string; bytes: number };
 function scan(base: string) {
   const conversions: Conversion[] = [], retained: string[] = [];
   function walk(relative = '') {
@@ -34,7 +34,7 @@ function scan(base: string) {
       // A mixed directory may contain an already-converted copy. Never overwrite
       // a conflicting JSON document: keep both originals and use runtime fallback.
       if (existsSync(destination) && !isDeepStrictEqual(JSON.parse(readFileSync(destination, 'utf8')), data)) throw Error('JSON destination conflicts with HTML: ' + rel);
-      conversions.push({ relative: rel, json, kind: document ? 'document' : 'snapshot', rev, bytes: bytes.length });
+      conversions.push({ relative: rel, json, kind: document ? 'document' : 'snapshot', rev, documentId: data.documentId, bytes: bytes.length });
     }
   }
   walk(); return { conversions, retained };
@@ -53,10 +53,12 @@ function inspectDatabase(dbFile: string, task: (db: DatabaseSync) => void) {
 }
 
 // Called before Hub opens SQLite or accepts requests. A private backup contains
-// PCF plus SQLite/WAL/SHM, including databases configured outside dataDir.
+// PCF plus its export key and SQLite/WAL/SHM, including databases outside dataDir.
 function startupBackup(dataDir: string, dbPath: string) {
   const backup = path.join(dataDir, 'backups', 'before-pcf-json-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID());
-  mkdirSync(backup, { recursive: true });
+  mkdirSync(backup, { recursive: true, mode: 0o700 });
+  const key = path.join(dataDir, '.pcf-export-key');
+  if (existsSync(key)) writeFileSync(path.join(backup, '.pcf-export-key'), readFileSync(key), { flag: 'wx', mode: 0o600 });
   if (existsSync(path.join(dataDir, 'pcf'))) cpSync(path.join(dataDir, 'pcf'), path.join(backup, 'pcf'), { recursive: true });
   for (const suffix of ['', '-wal', '-shm']) if (existsSync(dbPath + suffix)) cpSync(dbPath + suffix, path.join(backup, 'papc.db' + suffix));
   console.log('[PCF migration] Backup ready: ' + backup);
@@ -126,14 +128,25 @@ export function migratePcfJson(options: { dataDir: string; dbPath?: string; dryR
     if (version > 2) throw Error('Database is newer than this migration tool');
     const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pcf_index'").get();
     if (!table && conversions.length) throw Error('PCF index table missing');
-    if (table) for (const row of db.prepare('SELECT project_id,drawing_id,rev,file_path FROM pcf_index').all()) {
+    const convertedDocuments = new Map(conversions.filter(c => c.kind === 'document').map(c => [c.relative, c]));
+    if (table) for (const row of db.prepare('SELECT project_id,drawing_id,document_id,rev,file_path FROM pcf_index').all()) {
       indexed++;
-      const rel = String(row.project_id) + '/' + String(row.drawing_id) + '.html';
-      const converted = conversions.find(c => c.kind === 'document' && c.relative === rel);
-      if (converted) {
-        if (Number(row.rev) > converted.rev) throw Error('Index ahead of PCF file; restore backup: ' + rel);
-        if (!['pcf/' + rel, 'pcf/' + rel.replace(/\.html$/, '.json')].includes(String(row.file_path))) throw Error('Unexpected indexed path: ' + rel);
-      } else if (!existsSync(path.join(base, rel.replace(/\.html$/, '.json')))) throw Error('Indexed PCF file missing: ' + rel);
+      const stem = String(row.project_id) + '/' + String(row.drawing_id);
+      const html = stem + '.html', json = stem + '.json';
+      if (!['pcf/' + html, 'pcf/' + json].includes(String(row.file_path))) throw Error('Unexpected indexed path: ' + stem);
+      const converted = convertedDocuments.get(html);
+      let rev = converted?.rev, documentId = converted?.documentId, rel = html;
+      if (!converted) {
+        rel = json;
+        const file = path.join(base, json);
+        if (!existsSync(file)) throw Error('Indexed PCF file missing: ' + json);
+        const data = JSON.parse(readFileSync(file, 'utf8'));
+        rev = data?.hub?.rev; documentId = data?.documentId;
+      }
+      if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw Error('Invalid PCF revision: ' + rel);
+      if (!documentId || documentId !== row.document_id) throw Error('Indexed PCF documentId mismatch: ' + rel);
+      // A file ahead of its index is repairable by the normal storage recovery path.
+      if (Number(row.rev) > rev) throw Error('Index ahead of PCF file; restore backup: ' + rel);
     }
   });
   const alreadyMigrated = version === 2 && conversions.length === 0;

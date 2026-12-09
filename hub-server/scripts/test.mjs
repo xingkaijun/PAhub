@@ -19,4 +19,4 @@ if (requested.some(name=>!selected.some(file=>name===file.source || name===file.
 await build({...bundleOptions,packages:'external',define:{'import.meta.env':JSON.stringify({MODE:'hub',VITE_DATA_API_BASE_URL:'/api',VITE_DATA_API_TOKEN:''})},entryPoints:Object.fromEntries(selected.map(file=>[file.name,path.join(root,file.source)])),outdir,outExtension:{'.js':'.mjs'}});
 const child=spawn(process.execPath,['--test','--test-concurrency=1',...selected.map(file=>path.join(outdir,file.name+'.mjs'))],{cwd:root,stdio:'inherit'});
 child.on('error',error=>{throw error;});
-child.on('exit',code=>{process.exitCode=code || 0;});
+child.on('exit',code=>{process.exitCode=code ?? 1;});

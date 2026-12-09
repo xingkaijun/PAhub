@@ -35,9 +35,7 @@ export const Settings: React.FC = () => {
     data,
     updateSettings,
     updateProjectConfig,
-    batchUpdateDrawings,
     saveActiveProject,
-    loadProject,
     isLoading,
     activeProjectId,
     restoreProject,
@@ -165,74 +163,40 @@ export const Settings: React.FC = () => {
     }
   };
 
-  const removeItem = (type: 'reviewers' | 'holidays', value: string) => {
-    if (type === 'reviewers') {
-      const list = (activeSettings.reviewers || []) as Array<Reviewer | string>;
-      const removed = list.find(r => (typeof r === 'string' ? r : r.id) === value || (typeof r === 'string' ? r : r.name) === value);
-      // Assignments may hold the reviewer's id (signed-in mode) or name (classic mode).
-      const keys = new Set([value, ...(removed ? [typeof removed === 'string' ? removed : removed.id, typeof removed === 'string' ? removed : removed.name] : [])]);
-      const newList = list.filter(r => {
-        const rId = typeof r === 'string' ? r : r.id;
-        const rName = typeof r === 'string' ? r : r.name;
-        return rId !== value && rName !== value;
-      }) as Reviewer[];
-      if (project) {
-        const assigned = project.drawings.filter(d => (d.assignees || []).some(a => keys.has(a)));
-        const label = removed ? (typeof removed === 'string' ? removed : removed.name) : value;
-        if (assigned.length > 0) {
-          const reviewing = assigned.filter(d => d.status === 'Reviewing').length;
-          const ok = window.confirm(
-            `${label} is assigned to ${assigned.length} drawing(s)` + (reviewing ? `, ${reviewing} still in Reviewing` : '') + '.\n\n' +
-            'Removing them also takes them off those drawings and clears their sign-offs, so nothing waits on someone who is no longer on the team.\n\nContinue?'
-          );
-          if (!ok) return;
-          batchUpdateDrawings(assigned.map(d => ({ id: d.id, changes: { assignees: (d.assignees || []).filter(a => !keys.has(a)) } })));
-        }
-        updateProjectConfig(project.id, {
-          reviewers: newList,
-          disciplineDefaults: Object.fromEntries(
-            Object.entries(project.conf.disciplineDefaults || {}).filter(([, id]) => !keys.has(id as string))
-          ),
-          defaultAssignees: Object.fromEntries(
-            Object.entries(project.conf.defaultAssignees || {}).map(([discipline, ids]) => [
-              discipline,
-              (ids || []).filter(id => !keys.has(id)),
-            ])
-          ),
-        });
-      } else {
-        updateSettings({ reviewers: newList });
-      }
-    } else {
-      const list = (activeSettings[type] || []) as string[];
-      const newList = list.filter(v => v !== value);
-      if (project) updateProjectConfig(project.id, { [type]: newList });
-      else updateSettings({ [type]: newList });
-    }
+  const removeHoliday = (value: string) => {
+    const list = (activeSettings.holidays || []).filter(day => day !== value);
+    if (project) updateProjectConfig(project.id, { holidays: list });
+    else updateSettings({ holidays: list });
   };
 
   const removeRosterMember = async (person: Reviewer) => {
-    if (!canSetupTeam) return;
-    if (!kjx) {
-      removeItem('reviewers', person.id);
-      return;
-    }
-    if (
-      !project ||
-      !window.confirm('Remove ' + person.name + ' from this project and clear their drawing assignments and defaults?')
-    ) {
-      return;
-    }
+    if (!canSetupTeam || !project) return;
+    const projectId = project.id;
+    const initial = useStore.getState();
+    if (initial.activeProjectId !== projectId || initial.bulkBusy) return;
+    const sessionActor = initial.session?.user?.id;
+    const pending = (state: typeof initial) => state.hasUnsavedChanges() ||
+      Boolean(state.pendingSaves[projectId]) || state.saveStatuses[projectId]?.phase === 'saving';
+    const saveFirst = pending(initial);
+    if (!window.confirm('Remove ' + person.name + ' from this project and clear their drawing assignments and defaults?' +
+        (!kjx ? ' Their current sign-offs in this project will also be cleared.' : '') +
+        (saveFirst ? '\n\nAny pending changes in this workspace will be saved and confirmed before removing the reviewer.' : ''))) return;
     try {
-      const saved = await useStore.getState().saveProject(project.id, { manual: true });
-      if (!saved) {
-        toast.error('Save failed or awaits confirmation. Use Save Now before removing a member.');
+      // Join any in-flight autosave or flush the pending batch through the usual
+      // conflict/revision checks. Never send the deletion ahead of that write.
+      const saved = !saveFirst || await initial.saveProject(projectId, { manual: true });
+      const current = useStore.getState();
+      if (current.activeProjectId !== projectId || current.session?.user?.id !== sessionActor || !current.can('team.setup')) return;
+      if (!saved || current.bulkBusy || pending(current)) {
+        toast.error('Reviewer was not removed. Resolve any save errors or finish saving your changes, then try again.');
         return;
       }
-      await projectsApi.deleteReviewer(project.id, person.id);
-      await loadProject(project.id);
+      await projectsApi.deleteReviewer(projectId, person.id);
+      if (useStore.getState().activeProjectId !== projectId) return;
+      await useStore.getState().refreshProjectPreservingDirty(projectId);
+      toast.success(person.name + ' was removed from this project.');
     } catch (error) {
-      toast.error('Unable to remove reviewer: ' + String(error));
+      toast.error('Unable to confirm reviewer removal: ' + String(error));
     }
   };
 
@@ -264,15 +228,19 @@ export const Settings: React.FC = () => {
       try {
         const content = e.target?.result as string;
         const payload = parseProjectBackup(content);
-        restoreProject(payload.project);
-
-        if (payload.reviewTracker && Object.keys(payload.reviewTracker).length > 0) {
-          const trackerDrawingIds = new Set(Object.keys(payload.reviewTracker));
-          useStore.setState({
-            reviewTracker: payload.reviewTracker,
-            _dirtyTracker: true,
-            _dirtyTrackerDrawingIds: trackerDrawingIds,
-          });
+        const state = useStore.getState();
+        if (state.activeProjectId !== payload.project.id) {
+          toast.error('This backup belongs to "' + payload.project.name + '". Open that workspace before restoring it.');
+          return;
+        }
+        if (state.hasUnsavedChanges() || state.saveStatuses[payload.project.id]?.phase === 'saving') {
+          toast.error('Finish saving or discard current changes before restoring the backup.');
+          return;
+        }
+        if (!window.confirm('Restore backup data into "' + payload.project.name + '"? Existing records in the backup can be overwritten when you save.')) return;
+        if (!restoreProject(payload.project, payload.reviewTracker)) {
+          toast.error('Restore cancelled because the active workspace or its save state changed.');
+          return;
         }
 
         const trackerInfo = payload._backupVersion && payload._backupVersion >= 2 ? ' (including Tracker)' : '';
@@ -300,8 +268,7 @@ export const Settings: React.FC = () => {
       if (!discard) return;
     }
     try {
-      if (discard) await useStore.getState().discardUnsavedChanges(activeProjectId);
-      else await loadProject(activeProjectId);
+      await useStore.getState().discardUnsavedChanges(activeProjectId);
       toast.success(discard ? 'Local changes discarded. Loaded the server copy.' : 'Cloud fetch complete.');
     } catch (e: unknown) {
       toast.error(`Cloud fetch failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -804,7 +771,7 @@ export const Settings: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`Remove holiday ${h}`}
-                    onClick={() => removeItem('holidays', h)}
+                    onClick={() => removeHoliday(h)}
                     className="paConfigIconDanger"
                   >
                     <Trash2 size={13} aria-hidden="true" />

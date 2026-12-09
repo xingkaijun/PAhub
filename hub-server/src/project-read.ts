@@ -26,7 +26,9 @@ export function getProjectConfiguration(db: DatabaseSync, projectId: string) {
   const defaults = Object.fromEntries(db.prepare('SELECT discipline,reviewer_id FROM discipline_defaults WHERE project_id=?').all(projectId).map(row => [String(row.discipline),row.reviewer_id]));
   const assignees: Record<string, SQLOutputValue[]> = {};
   for (const row of db.prepare('SELECT discipline,reviewer_id FROM discipline_default_assignees WHERE project_id=?').all(projectId)) (assignees[String(row.discipline)] ||= []).push(row.reviewer_id);
-  return { reviewers:db.prepare('SELECT id,display_name AS name FROM reviewers').all().map(row => ({...row})),disciplineDefaults:defaults,
+  const globalReviewers = db.prepare('SELECT id,display_name AS name FROM reviewers').all().map(row => ({...row}));
+  const reviewers = parse(settings.legacyReviewers, globalReviewers);
+  return { reviewers: (Array.isArray(reviewers) ? reviewers : globalReviewers) as typeof globalReviewers,disciplineDefaults:defaults,
     holidays:parse(settings.holidays,[]),roundACycle:integer(settings.roundACycle,10),otherRoundsCycle:integer(settings.otherRoundsCycle,5),
     passwordSet:!!passwordState(db,projectId).hash,passwordVersion:passwordState(db,projectId).version,displayName:settings.displayName ?? null,autoSyncInterval:integer(settings.autoSyncInterval,null),
     projectSummary:parse(settings.projectSummary,null),defaultAssignees:assignees };

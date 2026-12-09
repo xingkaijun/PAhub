@@ -48,7 +48,7 @@ export async function createHub(options: {middleware?: Middleware;host?: '127.0.
  registerActivityRoutes(router,db);
  if(directory) registerTeamDirectoryRoutes(router,directory,db);
  registerSystemRoutes(router,db);
- const admin=new AdminApi(db,config.dbPath,config.env.ADMIN_PASSWORD,writer,config.identity.publicUrl);
+ const admin=new AdminApi(db,config.dbPath,legacyAdmin,writer,config.identity.publicUrl);
  router.add({pattern:/^\/api\/admin(?:\/|$)/,auth:'none',policies:ADMIN_POLICIES,handle:ctx=>admin.handle(ctx.request)});
  try {
   const hub=await listenHub(router,config,pcf.realtime,options);

@@ -12,7 +12,7 @@
 ## 启动自动迁移（生产修复）
 
 - 部署新构建并正常重启 Hub 即可；不需要手动运行 `hub:migrate-pcf-json`。同一数据目录仍要求只运行一个 Hub，不能滚动启动两个写进程共享该目录。
-- 打开数据库和监听端口之前，检测权威 PCF/历史 HTML（不转换 exports HTML）；先备份 PCF 和 SQLite/存在的 WAL、SHM 到数据目录下 `backups/before-pcf-json-<时间>-<uuid>/`。数据库即使通过 `PAPC_DB_PATH` 外置，也以 `papc.db` 名称存入该备份。
+- 打开数据库和监听端口之前，检测权威 PCF/历史 HTML（不转换 exports HTML）；先备份 PCF、现有 `.pcf-export-key` 和 SQLite/存在的 WAL、SHM 到数据目录下 `backups/before-pcf-json-<时间>-<uuid>/`。数据库即使通过 `PAPC_DB_PATH` 外置，也以 `papc.db` 名称存入该备份。自动备份用于恢复 PCF 与数据库，不等于部署配置的完整备份。
 - 复用离线迁移的解析、深度校验、staging、目录安装及数据库事务。兼容 HTML/JSON 混合目录和版本 2 的残留 HTML；重复目标内容一致可安全保留 JSON，不一致则停止迁移，不覆盖任一原件。
 - 成功日志含备份路径、文档/快照数；再次启动没有旧文件时不重复迁移/备份。中断 journal 会在备份后恢复并重试。
 - 失败日志含 `[PCF migration] Automatic migration failed`、具体原因和 HTML fallback。原 PCF 目录恢复、事务回滚；能解析的旧 PCF 仍提供当前模板页面，按原 rev/协同时钟编辑并原子保存到旧 HTML。旧历史仍可读取/恢复，后续保存的快照使用 JSON。修正原因并重启会自动重试。损坏且不含有效 `pcf-data` 的文档本身无法恢复内容，不会伪造空文档覆盖它。

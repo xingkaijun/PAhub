@@ -19,6 +19,7 @@ import { useStore } from '../store';
 import { Drawing, DrawingStatus, ReviewTrackerEntry } from '../types';
 import { assigneeChecked, displayedAssignees, personId, personName, toggleAssignee } from '../lib/assignee-display';
 import { safeFormatDate, toValidDate } from '../lib/date';
+import { projectMidnight, reviewDeadlineDateKey, reviewDeadlineDays } from '../lib/deadline';
 import { findDuplicateCustomId, resolveCustomIdCommit } from '../lib/drawing-id';
 import { useToast } from './nbins/Toast';
 import { WorkspaceDrawer } from './nbins/WorkspaceDrawer';
@@ -160,8 +161,8 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
       setCustomIdDraft(drawing.customId ?? '');
     }
   };
-  const deadlineDate = toValidDate(drawing.reviewDeadline);
-  const deadlineDays = deadlineDate ? differenceInCalendarDays(deadlineDate, new Date()) : null;
+  const deadlineDate = reviewDeadlineDateKey(drawing.reviewDeadline);
+  const deadlineDays = reviewDeadlineDays(drawing.reviewDeadline);
   const isOverdue = drawing.status === 'Reviewing' && deadlineDays !== null && deadlineDays < 0;
   const heroTone = getHeroTone(drawing, deadlineDays);
   const waitDays = getWaitDays(drawing);
@@ -333,7 +334,7 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                 </div>
                 <div className="paDrawerMetaCell">
                   <span className="nbLabel">Deadline</span>
-                  <strong>{deadlineDate ? safeFormatDate(deadlineDate, 'yyyy-MM-dd') : '—'}</strong>
+                  <strong>{deadlineDate ?? '—'}</strong>
                 </div>
               </div>
             </section>
@@ -496,11 +497,11 @@ export const DrawingDetailDrawer: React.FC<DrawingDetailDrawerProps> = ({
                     type="date"
                     className="paInput"
                     disabled={!editable}
-                    value={deadlineDate ? safeFormatDate(deadlineDate, 'yyyy-MM-dd', '') : ''}
+                    value={deadlineDate ?? ''}
                     onChange={e =>
                       onUpdate(drawing.id, {
                         reviewDeadline: e.target.value
-                          ? new Date(`${e.target.value}T18:00:00`).toISOString()
+                          ? projectMidnight(e.target.value).toISOString()
                           : undefined,
                       })
                     }

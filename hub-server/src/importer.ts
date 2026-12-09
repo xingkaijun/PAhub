@@ -1,7 +1,6 @@
 import { writeAudit } from './audit.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { constants } from 'node:fs';
-import { access, copyFile, mkdir, mkdtemp, readFile, rmdir, unlink } from 'node:fs/promises';
+import { access, link, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { ProjectWriter } from './project-write.ts';
 import { PcfStorage } from './pcf-storage.ts';
@@ -41,8 +40,9 @@ export async function importData(source: string, destination: string) {
   await mkdir(path.dirname(destination), { recursive: true });
   const stageDir = await mkdtemp(path.join(path.dirname(destination), '.pahub-import-'));
   const stageFile = path.join(stageDir, 'stage.db');
-  let sqlite: DatabaseSync | undefined = new DatabaseSync(stageFile);
+  let sqlite: DatabaseSync | undefined;
   try {
+    sqlite = new DatabaseSync(stageFile);
     if (content.trimStart().startsWith('{')) {
       const data: unknown = JSON.parse(content);
       normalizeLegacyExport(data);
@@ -69,7 +69,8 @@ export async function importData(source: string, destination: string) {
       sqlite.exec('PRAGMA foreign_keys = OFF');
       sqlite.exec(normalizeLegacySql(content));
       sqlite.exec('PRAGMA foreign_keys = ON');
-      initializeSchema(sqlite);
+      // Keep the documented legacy recovery copy outside the disposable stage.
+      initializeSchema(sqlite, { snapshotBackupDir: path.join(path.dirname(destination), 'backups') });
     }
     const integrity = sqlite.prepare('PRAGMA integrity_check').get()!;
     if (integrity.integrity_check !== 'ok') throw new Error('SQLite integrity check failed: ' + JSON.stringify(integrity));
@@ -79,15 +80,19 @@ export async function importData(source: string, destination: string) {
       audit_log: Number(sqlite.prepare('SELECT COUNT(*) AS n FROM audit_log').get()!.n),
     };
     sqlite.close(); sqlite = undefined;
-    await copyFile(stageFile, destination, constants.COPYFILE_EXCL);
+    // Stage and destination have the same parent filesystem. Publish only the
+    // complete closed database, without ever overwriting an existing destination.
+    await link(stageFile, destination);
     console.log('Imported ' + path.basename(source) + ' -> ' + destination);
     console.log(JSON.stringify({ ...counts, integrity: 'ok' }));
     return counts;
   } finally {
-    sqlite?.close();
-    await unlink(stageFile).catch(() => {});
-    await unlink(stageFile + '-journal').catch(() => {});
-    await rmdir(stageDir);
+    try { sqlite?.close(); }
+    finally {
+      await rm(stageDir, { recursive: true, force: true }).catch(error => {
+        console.warn('Could not clean temporary import directory:', stageDir, error);
+      });
+    }
   }
 }
 

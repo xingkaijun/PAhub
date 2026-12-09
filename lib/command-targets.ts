@@ -12,7 +12,9 @@ export function resolveDrawings(drawings: Drawing[], tokens: string[], partial =
   const found: Drawing[] = [], missing: string[] = [], ambiguous: string[] = [];
   for (const token of tokens) {
     const t = token.toLowerCase();
-    let hit = drawings.find(d => d.customId?.toLowerCase() === t || d.drawingNo?.toLowerCase() === t);
+    const exact = drawings.filter(d => d.customId?.toLowerCase() === t || d.drawingNo?.toLowerCase() === t);
+    if (exact.length > 1) { ambiguous.push(token); continue; }
+    let hit = exact[0];
     if (!hit && partial) {
       const candidates = drawings.filter(d => d.drawingNo?.toLowerCase().includes(t));
       if (candidates.length === 1) hit = candidates[0];
