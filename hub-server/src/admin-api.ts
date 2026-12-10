@@ -1,9 +1,10 @@
 import { DatabaseSync, constants as sqlite, type SQLInputValue } from 'node:sqlite';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { readFileSync } from 'node:fs';
 import { ROOT_DIR } from './config.ts';
 import path from 'node:path';
 import { errorResponse } from './router.ts';
-import { getProjectDetail, getProjectList, getReviewTracker } from './project-read.ts';
+import { getProjectDetail, getReviewTracker } from './project-read.ts';
 import { transaction, type ProjectWriter, type RecordValue } from './project-write.ts';
 import { withDrawingWrite, writeDrawingLocked } from './drawing-write.ts';
 import { writeAudit } from './audit.ts';
@@ -80,6 +81,24 @@ export class AdminApi {
         throw error;
       }
     } finally {reader.close();}
+  }
+  private async *exportProjects(exportedAt: string) {
+    // A dedicated read transaction keeps every project in the same snapshot across yields.
+    const reader = new DatabaseSync(this.dbPath, {readOnly:true});
+    try {
+      reader.exec('BEGIN');
+      const ids = reader.prepare('SELECT id FROM projects ORDER BY name COLLATE NOCASE ASC').all();
+      yield Buffer.from(`{"exportedAt":${JSON.stringify(exportedAt)},"projectCount":${ids.length},"projects":[`);
+      for (const [index, row] of ids.entries()) {
+        await nextTurn();
+        const id = String(row.id);
+        const entry = {project:getProjectDetail(reader,id), reviewTracker:getReviewTracker(reader,id)};
+        yield Buffer.from((index ? ',' : '') + JSON.stringify(entry));
+      }
+      yield Buffer.from(']}');
+    } finally {
+      reader.close();
+    }
   }
   async handle(request: Request): Promise<Response> {
     const url=new URL(request.url),pathname=url.pathname.replace(/^\/api/,'');
@@ -201,8 +220,20 @@ export class AdminApi {
       try{return Response.json({results:this.readOnlyQuery(sql)});}catch(error){return errorResponse(error instanceof Error?error.message:'Query failed',400);}
     }
     if (pathname==='/admin/api/export' && request.method==='GET') {
-      const projects=getProjectList(this.db).map(p=>({project:getProjectDetail(this.db,String(p.id)),reviewTracker:getReviewTracker(this.db,String(p.id))}));
-      return Response.json({exportedAt:new Date().toISOString(),projectCount:projects.length,projects},{headers:{'Content-Disposition':'attachment; filename="papc_db_export_'+new Date().toISOString().slice(0,10)+'.json"'}});
+      const exportedAt = new Date().toISOString();
+      const projects = this.exportProjects(exportedAt);
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const chunk = await projects.next();
+          if (chunk.done === true) controller.close();
+          else controller.enqueue(chunk.value);
+        },
+        async cancel() { await projects.return(); },
+      }, {highWaterMark:0});
+      return new Response(body, {headers:{
+        'Content-Type':'application/json',
+        'Content-Disposition':`attachment; filename="papc_db_export_${exportedAt.slice(0,10)}.json"`,
+      }});
     }
     if (pathname==='/admin/api/import' && request.method==='POST') {
       const data=await body();if(!Array.isArray(data.projects))return errorResponse('Invalid import format; expected { projects: [...] }',400);

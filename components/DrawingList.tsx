@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { drawingMatchesSearch } from '../lib/drawing-search';
 import { recallView, rememberView } from '../lib/view-memory';
 import { describeMisses, matchesAssignee, resolveDrawings, resolveReviewers, splitTokens } from '../lib/command-targets';
@@ -307,6 +308,23 @@ export const DrawingList: React.FC = () => {
     setPage(1);
   }, [filterQuery, disciplineFilter, statusFilters, daysSortDirection, lastChangeSortDirection, pageSize]);
 
+  const selectedVisibleDrawings = useMemo(
+    () => selectedIds.size ? filteredDrawings.filter(d => selectedIds.has(d.id)) : [],
+    [filteredDrawings, selectedIds]
+  );
+  const hiddenSelectedCount = selectedIds.size - selectedVisibleDrawings.length;
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    const prepare = () => flushSync(() => setPrinting(true));
+    const finish = () => setPrinting(false);
+    window.addEventListener('beforeprint', prepare);
+    window.addEventListener('afterprint', finish);
+    return () => {
+      window.removeEventListener('beforeprint', prepare);
+      window.removeEventListener('afterprint', finish);
+    };
+  }, []);
+
   const totalPages = Math.max(1, Math.ceil(filteredDrawings.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * pageSize;
@@ -378,12 +396,14 @@ export const DrawingList: React.FC = () => {
       return;
     }
     // Only rows the user can see right now: a filter change must not carry hidden rows into a batch.
-    const visible = new Set(filteredDrawings.map(d => d.id));
-    const ids: string[] = (Array.from(selectedIds) as string[]).filter(id => visible.has(id));
-    const hidden = selectedIds.size - ids.length;
-    const targets = ids.filter(id => drawings.find(d => d.id === id)?.status !== status);
+    const hidden = hiddenSelectedCount;
+    const targets = selectedVisibleDrawings.filter(d => d.status !== status).map(d => d.id);
     if (targets.length === 0) {
-      toast.info(hidden ? `The ${hidden} selected drawing(s) are hidden by the current filters. Nothing changed.` : `All selected drawings are already ${status}.`);
+      const reasons = [
+        selectedVisibleDrawings.length && `${selectedVisibleDrawings.length} already ${status}`,
+        hidden && `${hidden} hidden by filters`,
+      ].filter(Boolean);
+      toast.info(`Nothing changed: ${reasons.join(', ')}.`);
       return;
     }
     const warning = status === 'Waiting Reply'
@@ -394,7 +414,11 @@ export const DrawingList: React.FC = () => {
       const changed = await applyBulkChange(`Moved ${targets.length} drawing(s) to ${status}`, targets.map(id => ({ id, changes: { status } })));
       if (!changed) return;
       flashDrawings(targets);
-      setSelectedIds(new Set());
+      setSelectedIds(previous => {
+        const remaining = new Set(previous);
+        for (const id of targets) remaining.delete(id);
+        return remaining;
+      });
       toast.success(`Moved ${changed} drawing(s) to ${status}. Use Undo in the selection bar to reverse it.`);
     } catch (error) { toast.error(error, 'Bulk status change failed.'); }
   };
@@ -781,7 +805,7 @@ export const DrawingList: React.FC = () => {
             </div>
           </div>
 
-          {bulkUndo && bulkUndo.projectId === activeProjectId && selectedIds.size === 0 && (
+          {bulkUndo && bulkUndo.projectId === activeProjectId && (
             <div className="nbSelectionBar" role="status" aria-label="Last bulk change">
               <div className="nbSelectionBar__left">
                 <span>{bulkUndo.label}</span>
@@ -811,7 +835,7 @@ export const DrawingList: React.FC = () => {
               <div className="nbSelectionBar__left">
                 <span>
                   {selectedIds.size} drawing(s) selected
-                  {(() => { const visible = new Set(filteredDrawings.map(d => d.id)); const hidden = [...selectedIds].filter(id => !visible.has(id)).length; return hidden ? ` · ${hidden} hidden by filters (not affected)` : ''; })()}
+                  {hiddenSelectedCount ? ` · ${hiddenSelectedCount} hidden by filters (not affected)` : ''}
                 </span>
               </div>
               <div className="nbSelectionBar__actions">
@@ -1244,7 +1268,7 @@ export const DrawingList: React.FC = () => {
       )}
 
       {/* Formal A4 Print Sheet */}
-      <section className="paPrintSheet" aria-hidden="true">
+      {printing && <section className="paPrintSheet" aria-hidden="true">
         <header className="paPrintHeader">
           <div className="paPrintBrand">
             <img
@@ -1329,7 +1353,7 @@ export const DrawingList: React.FC = () => {
           <div>PG SHIPMANAGEMENT PTE. LTD.</div>
           <div>Plan Approval Platform</div>
         </div>
-      </section>
+      </section>}
     </>
   );
 };

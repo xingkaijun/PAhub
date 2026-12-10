@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { brotliCompress, gzip, constants as zlib } from 'node:zlib';
+import { brotliCompress, createBrotliCompress, createGzip, gzip, constants as zlib } from 'node:zlib';
 
 export type Middleware = (req: IncomingMessage, res: ServerResponse, next: (error?: unknown) => void) => void;
 const MIME: Record<string, string> = {
@@ -60,12 +60,21 @@ function addVary(res: ServerResponse) {
 export async function sendFetch(response: Response, req: IncomingMessage, res: ServerResponse) {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => res.setHeader(key, value));
-  if (req.method === 'HEAD' || !response.body) { res.end(); return; }
+  if (req.method === 'HEAD' || !response.body) { await response.body?.cancel(); res.end(); return; }
   const type = response.headers.get('content-type');
   if (compressibleType(type) && !response.headers.has('content-encoding') && response.status !== 206) {
     addVary(res);
     const encoding = negotiateEncoding(req.headers['accept-encoding']);
     if (encoding) {
+      if (response.headers.has('content-disposition')) {
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Encoding', encoding);
+        const compressor = encoding === 'br'
+          ? createBrotliCompress({params:{[zlib.BROTLI_PARAM_QUALITY]:5}})
+          : createGzip({level:6});
+        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), compressor, res);
+        return;
+      }
       const body = Buffer.from(await response.arrayBuffer());
       if (body.length < COMPRESS_MIN_BYTES) { res.setHeader('Content-Length', body.length); res.end(body); return; }
       const compressed = await compressBody(body, encoding);

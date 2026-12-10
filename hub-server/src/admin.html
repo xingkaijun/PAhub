@@ -663,23 +663,11 @@
       }
     }
 
-    async function exportFullDb() {
-      try {
-        document.getElementById('content').innerHTML = '<p>Exporting the database, please wait...</p>';
-        const data = await apiCall('/export');
-        const jsonStr = JSON.stringify(data, null, 2);
-        const blob = new Blob([jsonStr], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        const date = new Date().toISOString().slice(0, 10);
-        link.download = `papc_db_export_${date}.json`;
-        link.click();
-        URL.revokeObjectURL(url);
-        document.getElementById('content').innerHTML = `<p>✅ Export complete: ${data.projectCount || 0} project(s)</p>`;
-      } catch (e) {
-        alert('Export failed: ' + e.message);
-      }
+    function exportFullDb() {
+      const link = document.createElement('a');
+      link.href = '/api/admin/api/export';
+      link.download = 'papc_db_export_' + new Date().toISOString().slice(0, 10) + '.json';
+      link.click();
     }
 
     function importFullDb() {

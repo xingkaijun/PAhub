@@ -8,8 +8,8 @@ export interface ProjectBackupPayload {
 }
 
 export const downloadProjectBackup = (project: Project, reviewTracker?: ReviewTrackerData) => {
-  const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12);
-  const hullName = project.name.replace(/[^a-z0-9]/gi, '_');
+  const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '');
+  const hullName = project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'project';
   const filename = `PA_${hullName}_${timestamp}.json`;
 
   const payload: ProjectBackupPayload = {

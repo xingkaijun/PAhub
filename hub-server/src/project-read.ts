@@ -35,7 +35,8 @@ export function getProjectConfiguration(db: DatabaseSync, projectId: string) {
 }
 // Drawing rows in the project-read shape. With ids, only those drawings (json_each keeps one statement per table).
 function readDrawings(db: DatabaseSync, projectId: string, ids?: string[]) {
-  const scope = ids ? 'SELECT id FROM drawings WHERE project_id=? AND id IN (SELECT value FROM json_each(?))' : 'SELECT id FROM drawings WHERE project_id=?';
+  const liveScope = 'SELECT id FROM drawings WHERE project_id=? AND IFNULL(_deleted,0)!=1';
+  const scope = liveScope + (ids ? ' AND id IN (SELECT value FROM json_each(?))' : '');
   const args: string[] = ids ? [projectId, JSON.stringify(ids)] : [projectId];
   const group = (rows: Row[]) => { const map = new Map<string,Row[]>(); for (const row of rows) { const id = String(row.drawing_id); const {drawing_id,...child} = row; const list = map.get(id) || []; list.push(child); map.set(id,list); } return map; };
   const assignees = group(db.prepare('SELECT drawing_id,reviewer_id FROM drawing_assignees WHERE drawing_id IN (' + scope + ')').all(...args));

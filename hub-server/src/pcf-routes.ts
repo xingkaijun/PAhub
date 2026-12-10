@@ -25,16 +25,16 @@ export function registerPcfRoutes(router: Router, pcf: PcfApi, adminPassword?: s
   router.add({ pattern: /^\/api\/projects\/([^/]+)\/comments(\.xlsx)?$/, methods: ['GET'], policies: [{method:'GET',capability:'view'}], handle: async ctx => {
     const p = safeId(ctx.params[0]);
     const page = ctx.params[1] ? undefined : parseCommentsPageQuery(ctx.url.searchParams);
-    const result = comments.query(p, ctx.url.searchParams, page);
+    const result = await comments.query(p, ctx.url.searchParams, page);
     if (ctx.params[1]) return new Response(await exportCommentsExcel(result), { headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="Comments-' + p + '.xlsx"', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     } });
-    const { body, etag } = comments.json(result);
+    const { body, byteLength, etag } = comments.json(result);
     const unchanged = (ctx.request.headers.get('if-none-match') || '').split(',').some(value => value.trim().replace(/^W[/]/,'') === etag || value.trim() === '*');
     const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding' };
     if (unchanged) return new Response(null, { status: 304, headers });
     const encoding = negotiateEncoding(ctx.request.headers.get('accept-encoding') || undefined);
-    if (encoding && Buffer.byteLength(body) >= COMPRESS_MIN_BYTES) {
+    if (encoding && byteLength >= COMPRESS_MIN_BYTES) {
       let variants = compressedComments.get(result);
       if (!variants) { variants = new Map(); compressedComments.set(result, variants); }
       let compressed = variants.get(encoding);
@@ -43,7 +43,7 @@ export function registerPcfRoutes(router: Router, pcf: PcfApi, adminPassword?: s
         variants.set(encoding, compressed);
       }
       const bytes = await compressed;
-      return new Response(new Uint8Array(bytes), { headers: { ...headers, 'Content-Encoding': encoding, 'Content-Length': String(bytes.length) } });
+      return new Response(new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.length), { headers: { ...headers, 'Content-Encoding': encoding, 'Content-Length': String(bytes.length) } });
     }
     return new Response(body, { headers });
   } });

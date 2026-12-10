@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { parseHTML, PcfStorage } from './pcf-storage.ts';
 import { fail, safeId, roundNumber, type PcfData } from './pcf-model.ts';
@@ -121,10 +122,10 @@ export function commentStatistics(comments: CommentRow[]) {
 export class ProjectComments {
   private cache = new Map<string, Entry>();
   private projects = new Map<string, { signature: string; rows: SearchRow[]; options: Options; expires: number; results: Map<string, CommentsResult> }>();
-  private serialized = new WeakMap<CommentsResult, { body: string; etag: string }>();
+  private serialized = new WeakMap<CommentsResult, { body: string; byteLength: number; etag: string }>();
   constructor(readonly storage: PcfStorage) {}
 
-  query(projectId: string, params = new URLSearchParams(), pageQuery?: CommentsPageQuery, now = Date.now()) {
+  async query(projectId: string, params = new URLSearchParams(), pageQuery?: CommentsPageQuery, now = Date.now()) {
     const started = performance.now();
     let parsedFiles = 0;
     const p = safeId(projectId), db = this.storage.db;
@@ -135,12 +136,34 @@ export class ProjectComments {
     const sources: { drawing: typeof drawings[number]; id: string; entry: Entry }[] = [];
     const signatures: string[] = [];
     const live = new Set<string>();
-    for (const drawing of drawings) {
-      const d = safeId(drawing.id), file = this.storage.storedFile(p, d); live.add(file);
+    // Probe authoritative files on every request, without serial existence checks.
+    // Limit outstanding filesystem work and keep the SQL drawing order for the signature.
+    const probe = async (drawing: typeof drawings[number]) => {
+      const id = safeId(drawing.id);
+      let file = this.storage.file(p, id);
+      try {
+        let info;
+        try { info = await stat(file, { bigint: true }); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          file = file.replace(/\.json$/, '.html');
+          info = await stat(file, { bigint: true });
+        }
+        return { drawing, id, file, info };
+      } catch (error) {
+        return { drawing, id, file, error };
+      }
+    };
+    const probes = [];
+    for (let offset = 0; offset < drawings.length; offset += 32) {
+      probes.push(...await Promise.all(drawings.slice(offset, offset + 32).map(probe)));
+    }
+    for (const { drawing, id: d, file, info, error } of probes) {
+      live.add(file);
       let entry: Entry;
       try {
-        const stat = statSync(file, { bigint: true });
-        const signature = [stat.mtimeNs, stat.ctimeNs, stat.size, drawing.rev ?? ''].join(':');
+        if (!info) throw error;
+        const signature = [info.mtimeNs, info.ctimeNs, info.size, drawing.rev ?? ''].join(':');
         const prior = this.cache.get(file);
         if (prior?.signature === signature) entry = prior;
         else { parsedFiles++; entry = { signature, comments: this.derive(readDocument(file)) }; }
@@ -233,9 +256,9 @@ export class ProjectComments {
     const prior = this.serialized.get(result);
     if (prior) return prior;
     const started = performance.now(), body = JSON.stringify(result);
-    const payload = { body, etag: '"' + createHash('sha256').update(body).digest('base64url') + '"' };
+    const payload = { body, byteLength: Buffer.byteLength(body), etag: '"' + createHash('sha256').update(body).digest('base64url') + '"' };
     this.serialized.set(result, payload);
-    if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments serialization', { ms: +(performance.now() - started).toFixed(2), bytes: Buffer.byteLength(body) });
+    if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments serialization', { ms: +(performance.now() - started).toFixed(2), bytes: payload.byteLength });
     return payload;
   }
 

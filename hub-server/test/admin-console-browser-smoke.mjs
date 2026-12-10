@@ -22,6 +22,12 @@ try {
   await page.getByPlaceholder('Enter ADMIN_PASSWORD').fill(password);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await expect(page.locator('#login-overlay')).toBeHidden();
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', {name:/Export Database/}).click();
+  const download = await downloaded;
+  assert.match(download.suggestedFilename(), /^papc_db_export_.*\.json$/);
+  const backup = JSON.parse(await readFile(await download.path(), 'utf8'));
+  assert.equal(backup.projects[0].project.drawings.length, 6);
   await page.locator('#nav-review_tracker').click();
   await expect(page.locator('#readOnlyTable')).toBeVisible();
   await expect(page.locator('#content tbody tr').first()).toBeVisible();

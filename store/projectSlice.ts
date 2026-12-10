@@ -60,8 +60,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
    void next.then(settle, settle);
    return next;
  };
- const captureFields = (drawings: Drawing[], edits: BulkDrawingEdit[]): BulkDrawingEdit[] => edits.map(({ id, changes }) => {
-   const row = drawings.find(d => d.id === id);
+ const indexDrawings = (drawings: Drawing[]) => new Map(drawings.map(d => [d.id, d]));
+ const captureFields = (drawings: ReadonlyMap<string, Drawing>, edits: BulkDrawingEdit[]): BulkDrawingEdit[] => edits.map(({ id, changes }) => {
+   const row = drawings.get(id);
    return { id, changes: Object.fromEntries(Object.keys(changes).map(key => [key, structuredClone(row?.[key as keyof Drawing])])) as Partial<Drawing> };
  });
  const currentRows = (projectId: string) => get().data.projects.find(p => p.id === projectId)?.drawings || [];
@@ -114,9 +115,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     if (!projectId || !proposed.length) return 0;
     if (!state.isEditMode || !allowedEdit(state, 'drawing.update')) throw new Error('Drawing edit permission is required.');
     if (state.bulkBusy) throw new Error('A bulk change is already in progress.');
-    const drawings = currentRows(projectId);
+    const drawings = indexDrawings(currentRows(projectId));
     const updates = proposed.flatMap(edit => {
-      const drawing = drawings.find(d => d.id === edit.id);
+      const drawing = drawings.get(edit.id);
       if (!drawing) throw new Error('A selected drawing is no longer available.');
       const changed = Object.fromEntries(Object.entries(edit.changes).filter(([key, value]) => !sameValue(drawing[key as keyof Drawing], value))) as Partial<Drawing>;
       return Object.keys(changed).length ? [{ ...edit, changes: changed }] : [];
@@ -126,12 +127,12 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     if (!updates.some(x => x.changes.status !== undefined)) {
       const before = captureFields(drawings, updates);
       get().batchUpdateDrawings(updates);
-      set({ bulkUndo: { projectId, label, before, after: captureFields(currentRows(projectId), updates) } });
+      set({ bulkUndo: { projectId, label, before, after: captureFields(indexDrawings(currentRows(projectId)), updates) } });
       return updates.length;
     }
     if (!status || updates.some(x => x.changes.status !== status || Object.keys(x.changes).length !== 1)) throw new Error('Apply a single status at a time.');
     const affected = updates.map(({ id }) => {
-      const row = drawings.find(d => d.id === id)!;
+      const row = drawings.get(id)!;
       if (!row.rev || state._dirtyDrawingIds.has(id) || state._deletedDrawingIds.has(id))
         throw new Error('Save changes to the selected drawings before applying a bulk status.');
       return { id, rev: row.rev };
@@ -151,7 +152,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         mergeBulkResponse(projectId, saved);
         if (get().activeProjectId === projectId) {
           const normalized = saved.map(d => ({ ...d, statusHistory: [...(d.statusHistory || [])].sort((a,b) => String(a.createdAt).localeCompare(String(b.createdAt))) }));
-          set({ bulkUndo: { projectId, label, before, after: captureFields(normalized, statusEdits), batchId } });
+          set({ bulkUndo: { projectId, label, before, after: captureFields(indexDrawings(normalized), statusEdits), batchId } });
         }
         return saved.length;
       });
