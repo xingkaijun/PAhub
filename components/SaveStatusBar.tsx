@@ -7,12 +7,13 @@ export function SaveStatusBar(){
  const id=useStore(state=>state.activeProjectId);
  const status=useStore(state=>id?state.saveStatuses[id]:undefined);
  const pending=useStore(state=>state.getUnsavedChangesCount());
+ const recoveryPending=useStore(state=>Boolean(id && (state.pendingSaves[id] || state.data.projects.find(project=>project.id===id)?.localOnly)));
  const save=useStore(state=>state.saveProject),refreshSession=useStore(state=>state.refreshSession);
  const [now,setNow]=useState(Date.now());
  useEffect(()=>{if(!status?.retryAt)return;const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[status?.retryAt]);
  useEffect(()=>{if(!id || !status?.retryAt)return;const timer=setTimeout(()=>{void save(id);},Math.max(0,status.retryAt-Date.now()));return()=>clearTimeout(timer);},[id,status?.retryAt,save]);
  if(!id && !storageWarning)return null;
- const saving=status?.phase==='saving',failed=status?.phase==='failed'||status?.phase==='unconfirmed';
+ const saving=status?.phase==='saving',failed=(pending>0||recoveryPending)&&(status?.phase==='failed'||status?.phase==='unconfirmed');
  const time=status?.lastSuccess?new Date(status.lastSuccess).toLocaleTimeString():null;
  const message=saving?'Saving…':failed?(status?.phase==='unconfirmed'?'Awaiting confirmation: ':'Save failed: ')+status?.reason:pending?'Pending sync: '+pending+' items':time?'Saved · '+time:'No pending changes';
  return <aside role="status" data-testid="save-status-bar" className={'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold normal-case tracking-normal '+(failed||storageWarning?'border-rose-300 bg-rose-50 text-rose-800':'border-teal-200/80 bg-teal-50/90 text-teal-800')}>
