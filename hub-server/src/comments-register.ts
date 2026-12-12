@@ -13,9 +13,20 @@ export type CommentRow = {
   createdAt: string; updatedAt: string; openDays: number | null; hasImages: boolean;
 };
 type RoundSummary = Pick<CommentsPageRow, 'firstRound' | 'roundCount'>;
-type DerivedComment = Omit<CommentRow, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'openDays'> & RoundSummary & { search: string; initiators: string[] };
+/** Original owner/reply text of each live round with content, latest first; used only for search snippets. */
+type RoundText = { round: number; owner: string; reply: string };
+type DerivedComment = Omit<CommentRow, 'drawingId' | 'drawingNo' | 'drawingTitle' | 'discipline' | 'drawingStatus' | 'openDays'> & RoundSummary & { search: string; initiators: string[]; roundTexts: RoundText[] };
 type Entry = { signature: string; comments: DerivedComment[] };
-type SearchRow = CommentRow & RoundSummary & { search: string; initiators: string[] };
+type SearchRow = CommentRow & RoundSummary & { search: string; initiators: string[]; roundTexts: RoundText[] };
+type Snapshot = { signature: string; rows: SearchRow[]; options: Options; expires: number; results: Map<string, CommentsResult> };
+/**
+ * `shared` (default) reads and fills the Comments register caches. Search over a project the user
+ * is not viewing passes `shared: false`: it reuses a cached snapshot or file entry when one is current,
+ * but never inserts into or reorders the register LRUs, so it cannot evict other users' hot projects.
+ */
+export type LoadOptions = { shared?: boolean; signal?: AbortSignal };
+const FILE_CACHE_LIMIT = 3000, PROJECT_CACHE_LIMIT = 6, SEARCH_FILE_CACHE_LIMIT = 2000;
+const abortError = () => Object.assign(new Error('Search aborted'), { name: 'AbortError' });
 type Options = { disciplines: string[]; drawingStatuses: string[]; commentStatuses: string[]; rounds: number[]; tags: string[]; initiators: string[] };
 type Coverage = { totalActiveDrawings: number; parsedPcfDrawings: number; missingPcfDrawings: number; unreadablePcfDrawings: number };
 type CommentsResult = { comments: CommentRow[]; statistics: ReturnType<typeof commentStatistics>; options: Options; coverage: Coverage; warnings: { drawingId: string; drawingNo: string; message: string }[]; generatedAt: string } | CommentsPageResponse;
@@ -81,17 +92,19 @@ export function searchSnippet(value: string, needles: string[]): string | undefi
 }
 
 function searchHit(row: SearchRow, needles: string[]): CommentSearchHit {
-  const candidates: [CommentSearchField, string][] = [
-    ['owner', row.ownerComment], ['owner', row.firstRound?.ownerComment || ''],
-    ['reply', row.builderReply], ['reply', row.firstRound?.builderReply || ''],
+  // Every live round, latest first: Owner text before builder replies.
+  const candidates: [CommentSearchField, number, string][] = [
+    ...row.roundTexts.map(r => ['owner', r.round, r.owner] as [CommentSearchField, number, string]),
+    ...row.roundTexts.map(r => ['reply', r.round, r.reply] as [CommentSearchField, number, string]),
   ];
   // Prefer the text that contains the most search terms; earlier candidates win ties.
-  let field: CommentSearchField = 'other', snippet = '', best = 0;
-  for (const [name, value] of candidates) {
+  let field: CommentSearchField = 'other', snippet = '', best = 0, snippetRound: number | undefined;
+  for (const [name, round, value] of candidates) {
+    if (!value) continue;
     const lower = value.toLocaleLowerCase(), score = needles.filter(needle => lower.includes(needle)).length;
     if (score <= best) continue;
     const excerpt = searchSnippet(value, needles);
-    if (excerpt) { field = name; snippet = excerpt; best = score; }
+    if (excerpt) { field = name; snippet = excerpt; best = score; snippetRound = round; }
   }
   if (!snippet) {
     const fallback = row.ownerComment.replace(/\s+/g, ' ').trim();
@@ -100,7 +113,7 @@ function searchHit(row: SearchRow, needles: string[]): CommentSearchHit {
   return {
     drawingId: row.drawingId, drawingNo: row.drawingNo, drawingTitle: row.drawingTitle, discipline: row.discipline,
     commentId: row.commentId, number: row.number, round: row.round, status: row.status, tags: row.tags,
-    ownerName: row.ownerName, updatedAt: row.updatedAt, field, snippet,
+    ownerName: row.ownerName, updatedAt: row.updatedAt, field, snippet, ...(snippetRound === undefined ? {} : { snippetRound }),
   };
 }
 
@@ -165,13 +178,17 @@ export function commentStatistics(comments: CommentRow[]) {
 // Memory-only projections: never persist HTML bodies or derived text to SQLite or disk.
 export class ProjectComments {
   private cache = new Map<string, Entry>();
-  private projects = new Map<string, { signature: string; rows: SearchRow[]; options: Options; expires: number; results: Map<string, CommentsResult> }>();
+  private projects = new Map<string, Snapshot>();
+  // Files parsed by search over non-current projects; bounded separately from the register cache.
+  private searchCache = new Map<string, Entry>();
+  private parsedTotal = 0;
   private serialized = new WeakMap<CommentsResult, { body: string; byteLength: number; etag: string }>();
   constructor(readonly storage: PcfStorage) {}
 
   async query(projectId: string, params = new URLSearchParams(), pageQuery?: CommentsPageQuery, now = Date.now()) {
     const started = performance.now();
-    const { all, options, coverage, warnings, snapshot, parsedFiles, scanned } = await this.load(projectId, now);
+    const { all, options, coverage, warnings, snapshot: loaded, parsedFiles, scanned } = await this.load(projectId, now);
+    const snapshot = loaded!;
     const keyParams = new URLSearchParams(params);
     for (const key of ['mode', 'page', 'pageSize', 'sort', 'direction']) keyParams.delete(key);
     keyParams.sort();
@@ -205,7 +222,7 @@ export class ProjectComments {
       const total = sorted.length, page = Math.min(pageQuery.page, Math.max(1, Math.ceil(total / pageSize)));
       result = { comments: sorted.slice((page - 1) * pageSize, page * pageSize).map(({ row }) => pageRow(row)), pagination: { page, pageSize, total }, ...meta };
     } else {
-      const comments = matched.map(({ search: _search, initiators: _initiators, firstRound: _firstRound, roundCount: _roundCount, ...row }) => row);
+      const comments = matched.map(({ search: _search, initiators: _initiators, firstRound: _firstRound, roundCount: _roundCount, roundTexts: _roundTexts, ...row }) => row);
       result = { comments, statistics: commentStatistics(comments), ...meta };
     }
     snapshot.results.set(key, result);
@@ -219,8 +236,8 @@ export class ProjectComments {
    * appear somewhere in the comment (any round, owner/builder text, names, tags) or its drawing.
    * The caller is responsible for project access checks.
    */
-  async search(projectId: string, terms: string[], limit: number, now = Date.now()): Promise<{ total: number; results: CommentSearchHit[]; coverage: Coverage }> {
-    const { all, coverage } = await this.load(projectId, now);
+  async search(projectId: string, terms: string[], limit: number, { now = Date.now(), ...load }: LoadOptions & { now?: number } = {}): Promise<{ total: number; results: CommentSearchHit[]; coverage: Coverage }> {
+    const { all, coverage } = await this.load(projectId, now, load);
     const needles = terms.map(term => term.toLocaleLowerCase()).filter(Boolean);
     if (!needles.length) return { total: 0, results: [], coverage };
     const matched = all.filter(row => needles.every(needle => row.search.includes(needle)));
@@ -229,8 +246,14 @@ export class ProjectComments {
     return { total: matched.length, coverage, results: matched.slice(0, limit).map(row => searchHit(row, needles)) };
   }
 
-  private async load(projectId: string, now: number) {
+  /** Cache sizes and cumulative parse count, for tests and diagnostics. */
+  cacheStats() {
+    return { projects: [...this.projects.keys()], files: [...this.cache.keys()], searchFiles: this.searchCache.size, parsedTotal: this.parsedTotal };
+  }
+
+  private async load(projectId: string, now: number, { shared = true, signal }: LoadOptions = {}) {
     let parsedFiles = 0;
+    const checkAbort = () => { if (signal?.aborted) throw abortError(); };
     const p = safeId(projectId), db = this.storage.db;
     if (!db.prepare('SELECT 1 FROM projects WHERE id=?').get(p)) fail('Project not found', 404);
     const drawings = db.prepare('SELECT d.id,d.drawing_no,d.title,d.discipline,d.status,i.rev FROM drawings d LEFT JOIN pcf_index i ON i.project_id=d.project_id AND i.drawing_id=d.id WHERE d.project_id=? AND COALESCE(d._deleted,0)=0 ORDER BY d.drawing_no,d.id').all(p);
@@ -259,6 +282,7 @@ export class ProjectComments {
     };
     const probes = [];
     for (let offset = 0; offset < drawings.length; offset += 32) {
+      checkAbort();
       probes.push(...await Promise.all(drawings.slice(offset, offset + 32).map(probe)));
     }
     for (const { drawing, id: d, file, info, error } of probes) {
@@ -267,13 +291,20 @@ export class ProjectComments {
       try {
         if (!info) throw error;
         const signature = [info.mtimeNs, info.ctimeNs, info.size, drawing.rev ?? ''].join(':');
-        const prior = this.cache.get(file);
-        if (prior?.signature === signature) entry = prior;
-        else { parsedFiles++; entry = { signature, comments: this.derive(readDocument(file)) }; }
-        this.cache.delete(file); this.cache.set(file, entry);
+        const prior = [this.cache.get(file), this.searchCache.get(file)].find(item => item?.signature === signature);
+        if (prior) entry = prior;
+        else {
+          // Search over other projects yields between parse batches so it can be aborted and stays fair to other requests.
+          if (!shared && parsedFiles && parsedFiles % 64 === 0) { await new Promise(resolve => setImmediate(resolve)); checkAbort(); }
+          parsedFiles++; this.parsedTotal++;
+          entry = { signature, comments: this.derive(readDocument(file)) };
+        }
+        if (shared) { this.searchCache.delete(file); this.cache.delete(file); this.cache.set(file, entry); }
+        else if (this.cache.get(file) !== entry) { this.searchCache.delete(file); this.searchCache.set(file, entry); }
         signatures.push(JSON.stringify([d, drawing.drawing_no, drawing.title, drawing.discipline, drawing.status, signature]));
       } catch (error: any) {
-        this.cache.delete(file);
+        if (error?.name === 'AbortError') throw error;
+        this.cache.delete(file); this.searchCache.delete(file);
         if (error.code === 'ENOENT') {
           coverage.missingPcfDrawings++;
           signatures.push(JSON.stringify([d, 'missing']));
@@ -290,9 +321,10 @@ export class ProjectComments {
     }
     const scanned = performance.now();
     const signature = signatures.join('|'), priorProject = this.projects.get(p);
-    let all: SearchRow[], options: Options;
+    let all: SearchRow[], options: Options, snapshot: Snapshot | undefined;
     if (priorProject?.signature === signature && now < priorProject.expires) {
-      all = priorProject.rows; options = priorProject.options;
+      all = priorProject.rows; options = priorProject.options; snapshot = priorProject;
+      if (shared) { this.projects.delete(p); this.projects.set(p, priorProject); }
     } else {
       all = [];
       let expires = Infinity;
@@ -305,14 +337,19 @@ export class ProjectComments {
       }
       const unique = (items: string[]) => [...new Set(items)].sort((a, b) => a.localeCompare(b));
       options = { disciplines: unique(all.map(r => r.discipline)), drawingStatuses: unique(all.map(r => r.drawingStatus)), commentStatuses: unique(all.map(r => r.status)), rounds: [...new Set(all.map(r => r.round))].sort((a, b) => a - b), tags: unique(all.flatMap(r => r.tags)), initiators: unique(all.flatMap(r => r.initiators)) };
-      this.projects.delete(p); this.projects.set(p, { signature, rows: all, options, expires, results: new Map() });
-      while (this.projects.size > 6) this.projects.delete(this.projects.keys().next().value!);
+      if (shared) {
+        snapshot = { signature, rows: all, options, expires, results: new Map() };
+        this.projects.delete(p); this.projects.set(p, snapshot);
+        while (this.projects.size > PROJECT_CACHE_LIMIT) this.projects.delete(this.projects.keys().next().value!);
+      }
     }
     // Drop removed files/drawings and bound cross-project memory use (LRU).
     const projectPath = this.storage.file(p, '').slice(0, -5);
-    for (const file of this.cache.keys()) if (file.startsWith(projectPath) && !live.has(file)) this.cache.delete(file);
-    while (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
-    return { all, options, coverage, warnings, snapshot: this.projects.get(p)!, parsedFiles, scanned };
+    for (const cache of [this.cache, this.searchCache]) for (const file of cache.keys()) if (file.startsWith(projectPath) && !live.has(file)) cache.delete(file);
+    while (this.cache.size > FILE_CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
+    while (this.searchCache.size > SEARCH_FILE_CACHE_LIMIT) this.searchCache.delete(this.searchCache.keys().next().value!);
+    // `snapshot` is undefined only for a non-shared load that had to rebuild rows.
+    return { all, options, coverage, warnings, snapshot, parsedFiles, scanned };
   }
 
   json(result: CommentsResult) {
@@ -368,6 +405,7 @@ export class ProjectComments {
         // Everyone who raised an Owner comment in any live round, for the "Raised by" filter.
         initiators: [...new Set(rounds.filter(r => hasContent(r.owner)).map(r => text(r.initiator).trim()).filter(Boolean))],
         firstRound, roundCount: rounds.length,
+        roundTexts: rounds.filter(r => r.owner.text.trim() || r.reply.text.trim()).map(r => ({ round: r.number, owner: r.owner.text, reply: r.reply.text })),
       };
     });
   }

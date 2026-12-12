@@ -8,6 +8,15 @@ import { SEARCH_MIN_LENGTH, type CommentSearchHit, type CommentSearchResponse } 
 
 const INCLUDE_OTHERS_KEY = 'pahub.globalSearch.includeOtherProjects';
 const DEBOUNCE_MS = 300;
+// Searching every project is heavier: wait for a longer pause, or run at once on Enter.
+const ALL_DEBOUNCE_MS = 800;
+
+/** True when a key event comes from a text field or rich editor, where Ctrl/⌘+K belongs to the field. */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image'].includes(target.type);
+}
 
 const pcfLink = (projectId: string, hit: CommentSearchHit) =>
   '/pcf/' + encodeURIComponent(projectId) + '/' + encodeURIComponent(hit.drawingId) + '#comment=' + encodeURIComponent(hit.commentId);
@@ -41,6 +50,9 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
   const resultsRef = useRef<HTMLDivElement>(null);
   const trimmed = query.replace(/\s+/g, ' ').trim();
   const tooShort = Array.from(trimmed).length < SEARCH_MIN_LENGTH;
+  // Text the user confirmed with Enter; it runs without waiting for the debounce.
+  const [submitted, setSubmitted] = useState('');
+  const delay = submitted === trimmed ? 0 : includeOthers ? ALL_DEBOUNCE_MS : DEBOUNCE_MS;
 
   // The parent dialog's showModal() runs after this child's effects and moves focus; focus the input afterwards.
   useEffect(() => { const frame = requestAnimationFrame(() => inputRef.current?.focus()); return () => cancelAnimationFrame(frame); }, []);
@@ -61,9 +73,9 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
           setError(reason instanceof Error ? reason.message : String(reason));
         })
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    }, DEBOUNCE_MS);
+    }, delay);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [trimmed, tooShort, projectId, includeOthers]);
+  }, [trimmed, tooShort, projectId, includeOthers, delay]);
 
   const totalMatches = useMemo(() => result?.projects.reduce((sum, project) => sum + project.total, 0) ?? 0, [result]);
 
@@ -91,6 +103,13 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
               className="searchFieldInput gsInput"
               value={query}
               onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || tooShort) return;
+                event.preventDefault();
+                // Already showing (or fetching) this text and scope: nothing to do.
+                if (submitted === trimmed || (!loading && result?.query === trimmed && (result.scope === 'all') === includeOthers)) return;
+                setSubmitted(trimmed);
+              }}
               placeholder="Comment or reply text, drawing no., tag, person…"
               aria-label="Search technical comments"
               maxLength={200}
@@ -109,7 +128,7 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
           </label>
         </div>
         <p className="gsHint">
-          Searching <strong>{projectName}</strong>{includeOthers ? ' and every other project you can open' : ''}. All words must match, in any round.
+          Searching <strong>{projectName}</strong>{includeOthers ? ' and every other project you can open (runs when you pause typing or press Enter)' : ''}. All words must match, in any round.
         </p>
 
         <div ref={resultsRef} className="gsResults" aria-live="polite" aria-busy={loading}>
@@ -154,7 +173,7 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
                           </span>
                           {hit.snippet && <span className="gsSnippet">{highlightTerms(hit.snippet, result.terms)}</span>}
                           <span className="gsHitMeta">
-                            {[fieldLabel[hit.field], hit.ownerName, hit.tags.join(', '), hit.updatedAt && safeFormatDate(hit.updatedAt, 'dd MMM yyyy')].filter(Boolean).join(' · ')}
+                            {[fieldLabel[hit.field] + (hit.snippetRound !== undefined && hit.snippetRound !== hit.round ? ' (Round ' + (roundToLetters(hit.snippetRound) || hit.snippetRound) + ')' : ''), hit.ownerName, hit.tags.join(', '), hit.updatedAt && safeFormatDate(hit.updatedAt, 'dd MMM yyyy')].filter(Boolean).join(' · ')}
                           </span>
                         </a>
                       </li>
@@ -176,7 +195,7 @@ export function GlobalSearch({ projectId, projectName }: { projectId: string; pr
   const [open, setOpen] = useState(false);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k' && !event.defaultPrevented && !isEditableTarget(event.target)) {
         event.preventDefault();
         setOpen(true);
       }

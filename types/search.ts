@@ -1,6 +1,6 @@
 /** Global technical-comment search (KJX mode only). */
 
-/** Where the snippet text comes from. `other` means the match is in tags, names, drawing data or an earlier round. */
+/** Where the snippet text comes from. `other` means the match is only in tags, names, status or drawing data. */
 export type CommentSearchField = 'owner' | 'reply' | 'other';
 
 export interface CommentSearchHit {
@@ -18,6 +18,8 @@ export interface CommentSearchHit {
   field: CommentSearchField;
   /** Plain-text excerpt around the first matching term, at most about 220 characters. */
   snippet: string;
+  /** Round whose Owner comment or builder reply the snippet comes from; absent when `field` is `other`. */
+  snippetRound?: number;
 }
 
 export interface CommentSearchProject {
