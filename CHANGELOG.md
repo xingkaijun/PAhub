@@ -16,6 +16,14 @@
 - 新接口 `GET /api/search/comments?q=&project=&scope=current|all`（权限 `view`）。服务端逐个项目用 `canAccessProject` 校验；当前项目无权限或不存在一律返回 403，不泄露其他项目名称。旧密码模式返回 404。复用 Comments 注册表的内存缓存，`ProjectComments.query()` 的快照加载拆成 `load()`，行为不变。
 - 新增测试：`hub-server/test/global-search.test.ts`、`hub-server/test/global-search-browser-smoke.mjs`；KJX 路由清单加入新接口。
 
+### 审查后修正
+
+- 跨项目搜索不再挤占 Comments 注册表缓存：只有当前项目走共享缓存；其他项目只复用已有的有效快照/解析结果，新解析的 PCF 放进单独的搜索缓存（上限 2000 个文件），不插入也不调整注册表的 LRU 顺序。在 Comments 页面打开该项目时直接复用搜索缓存里的解析结果。
+- `scope=all` 加并发限制：同一用户新的跨项目搜索会中止旧的（旧请求返回 409）；全服务器同时最多 2 个，超出返回 429（`Retry-After: 3`）。冷项目解析时每 64 个文件让出一次事件循环并检查中止，不再只在项目之间检查。
+- 勾选 **Include my other projects** 时，停止输入 800 ms 后才搜索，按 Enter 立即搜索；只搜当前项目仍为 300 ms。
+- 摘要考虑所有有效轮次的 Owner 意见和船厂回复，命中在中间轮次时显示该轮文字，并在结果中注明轮次（`snippetRound`）；只命中标签、人员或图纸信息时仍显示 Owner 意见，类型为 `other`。
+- `Ctrl+K` / `⌘+K` 在输入框、文本框和可编辑区域中不再拦截，交给该控件处理。
+
 ## Comments 提出人筛选、Inventory 审图人溢出、船厂浏览器标识兜底（2026-12-06）
 
 - Comments 页面新增 **Raised by** 筛选：匹配任一有效轮次中提出 Owner 意见的人（只填了空轮次不算）。导出 Excel 同样遵循该筛选。确认搜索覆盖所有轮次（A/B/C/D…）的意见、回复和人员，已加测试。
