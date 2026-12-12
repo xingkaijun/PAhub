@@ -1,0 +1,104 @@
+// Global technical-comment search: KJX top-bar button, Ctrl+K, current vs. all accessible projects, PCF deep links.
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { chromium } from '@playwright/test';
+import { createHub } from '../dist/app.mjs';
+import { createKjxTestSigner, createKjxVerifier } from '../src/kjx-auth-client.ts';
+import { blankContent } from '../src/pcf-model.ts';
+
+const keys = ['PORT', 'PAHUB_DATA_DIR', 'PAPC_DB_PATH', 'AUTH_MODE', 'API_TOKEN', 'ADMIN_PASSWORD', 'PAHUB_BASIC_AUTH', 'PCF_GRANT_SECRET'];
+const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+const dir = await mkdtemp(path.join(tmpdir(), 'pahub-global-search-browser-'));
+Object.assign(process.env, { PORT: '0', PAHUB_DATA_DIR: dir, PAPC_DB_PATH: path.join(dir, 'papc.db'), AUTH_MODE: 'kjx', API_TOKEN: '', ADMIN_PASSWORD: '', PAHUB_BASIC_AUTH: '' });
+delete process.env.PCF_GRANT_SECRET;
+const content = text => ({ ...blankContent(), text, html: text, images: [] });
+const documentData = texts => ({
+  schemaVersion: '1.0', appVersion: '2.6', documentId: randomUUID(), updatedAt: new Date().toISOString(),
+  project: { name: 'Search smoke', planNo: 'S-001', planTitle: 'Search drawing', currentRound: 1, revision: 'A', approval: 'Under review' },
+  comments: texts.map((text, i) => ({ id: randomUUID(), number: i + 1, page: '', tags: [], status: 'open', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z',
+    rounds: [{ id: randomUUID(), number: 1, initiator: 'Reviewer Wang', responder: '', owner: content(text), reply: content(''), createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' }] })),
+  nextCommentNumber: texts.length + 1, deleted: [], circulation: [], approvalHistory: [], settings: { fontSize: 15, autoSaveSeconds: 60 }, roundRegister: [],
+  hub: { rev: 1, entities: {}, tombstones: [], lastChange: { clientId: 'fixture', clientName: 'fixture', ip: '127.0.0.1', ops: [] } },
+});
+let hub, browser;
+try {
+  const signer = createKjxTestSigner();
+  hub = await createHub({ host: '127.0.0.1', verifier: createKjxVerifier({ jwksUrl: 'http://kjx.test', issuer: 'https://auth.kjxing.com', audience: 'pahub', fetch: signer.fetch }) });
+  const P = 'proj-test-001', B = 'search-bravo', C = 'search-secret', origin = 'http://127.0.0.1:' + hub.port;
+  hub.router.options.identity.publicOrigin = origin;
+  const db = hub.db, storage = hub.pcf.storage;
+  db.exec(await readFile('hub-server/test/fixtures/seed-test-data.sql', 'utf8'));
+  db.prepare('INSERT INTO projects(id,name) VALUES(?,?)').run(B, 'Bravo Vessel');
+  db.prepare('INSERT INTO projects(id,name) VALUES(?,?)').run(C, 'Secret Vessel');
+  const drawing = async (p, id, no, texts) => {
+    db.prepare('INSERT OR IGNORE INTO drawings(id,project_id,drawing_no,title,discipline,status,current_round) VALUES (?,?,?,?,?,?,?)').run(id, p, no, 'Title ' + no, 'Hull', 'Under Review', 'A');
+    const file = storage.file(p, id); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(documentData(texts))); storage.load(p, id);
+  };
+  await drawing(P, 'search-a1', 'SRCH-A-100', ['Ballast pump foundation bolts need checking', 'Hatch cover drainage']);
+  await drawing(B, 'search-b1', 'SRCH-B-200', ['Ballast pump capacity calculation missing']);
+  await drawing(C, 'search-c1', 'SRCH-C-300', ['Ballast pump note hidden from the reviewer']);
+  for (const p of [P, B]) db.prepare('INSERT OR IGNORE INTO project_team_reviewers VALUES(?,?)').run(p, 'reviewer');
+
+  browser = await chromium.launch({ headless: true, channel: process.env.PAHUB_BROWSER_CHANNEL || 'chromium' });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: { 'X-Auth-Token': signer.signUser('pahub', { sub: 'reviewer', username: 'reviewer', name: 'Search Reviewer', role: 'reviewer' }) } });
+  const page = await context.newPage(), errors = [];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(origin + '/?project=' + P);
+  await page.locator('[data-drawing-list-root]').waitFor();
+
+  // Open with the top-bar button; the input is focused.
+  await page.getByTestId('global-search-button').click();
+  const dialog = page.getByRole('dialog', { name: 'Search technical comments' });
+  await dialog.waitFor();
+  const input = dialog.getByRole('searchbox', { name: 'Search technical comments' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search technical comments');
+  await input.fill('ballast pump');
+  await dialog.getByText('1 comment found').waitFor();
+  const hit = dialog.locator('a.gsHit');
+  assert.equal(await hit.count(), 1);
+  assert.match(await hit.first().innerText(), /SRCH-A-100/);
+  assert.equal(await dialog.locator('mark.gsMark').first().innerText(), 'Ballast');
+  const href = await hit.first().getAttribute('href');
+  assert.match(href, new RegExp('^/pcf/' + P + '/search-a1#comment='));
+  await mkdir('hub-server/test/artifacts', { recursive: true });
+  await dialog.screenshot({ path: 'hub-server/test/artifacts/global-search-current.png' });
+
+  // Include other projects: only projects this reviewer can open.
+  await dialog.getByLabel('Include my other projects').check();
+  await dialog.getByText('2 comments found in 2 projects').waitFor();
+  const groups = await dialog.locator('.gsGroupName').allInnerTexts();
+  assert.deepEqual(groups, ['PG-VLEC-H2684', 'Bravo Vessel']);
+  assert.equal(await dialog.getByText('Secret Vessel').count(), 0);
+  assert.equal(await dialog.getByText('SRCH-C-300').count(), 0);
+  await dialog.screenshot({ path: 'hub-server/test/artifacts/global-search-all.png' });
+
+  // Arrow keys move from the input into the results.
+  await input.focus(); await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('gsHit')), true);
+
+  // Escape closes; Ctrl+K reopens and the scope choice is remembered.
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Control+k');
+  await dialog.waitFor();
+  assert.equal(await dialog.getByLabel('Include my other projects').isChecked(), true);
+  await input.fill('zzzz-no-such-text');
+  await dialog.getByText('No comments match “zzzz-no-such-text”.').waitFor();
+
+  // The cross-project link opens the other project's PCF focused on the comment.
+  await input.fill('capacity calculation');
+  await dialog.locator('a.gsHit').first().waitFor();
+  const [pcf] = await Promise.all([context.waitForEvent('page'), dialog.locator('a.gsHit').first().click()]);
+  await pcf.waitForLoadState();
+  assert.match(pcf.url(), new RegExp('/pcf/' + B + '/search-b1#comment='));
+  await pcf.locator('[data-comment-focus="true"]').waitFor({ timeout: 15000 });
+  assert.deepEqual(errors, []);
+  console.log('Global search browser smoke passed');
+} finally {
+  await browser?.close(); await hub?.close(); await rm(dir, { recursive: true, force: true });
+  for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+}

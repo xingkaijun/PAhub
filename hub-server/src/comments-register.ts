@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { parseHTML, PcfStorage } from './pcf-storage.ts';
 import { fail, safeId, roundNumber, type PcfData } from './pcf-model.ts';
 import { commentsPageSizes, commentsSortKeys, type CommentRound, type CommentsPageQuery, type CommentsPageResponse, type CommentsPageRow, type CommentsSortKey } from '../../types/comments.ts';
+import type { CommentSearchField, CommentSearchHit } from '../../types/search.ts';
 
 export type CommentRow = {
   drawingId: string; drawingNo: string; drawingTitle: string; discipline: string; drawingStatus: string;
@@ -58,6 +59,49 @@ function sortValue(row: SearchRow, key: CommentsSortKey): string | number | null
 
 function pageRow({ drawingId, drawingNo, drawingTitle, discipline, drawingStatus, commentId, number, status, tags, updatedAt, hasImages, firstRound, roundCount }: SearchRow): CommentsPageRow {
   return { drawingId, drawingNo, drawingTitle, discipline, drawingStatus, commentId, number, status, tags, updatedAt, hasImages, firstRound, roundCount };
+}
+
+const SNIPPET_LENGTH = 220;
+/** Excerpt around the first needle found in `value`, or undefined when none matches. */
+export function searchSnippet(value: string, needles: string[]): string | undefined {
+  const flat = value.replace(/\s+/g, ' ').trim();
+  if (!flat) return;
+  const lower = flat.toLocaleLowerCase();
+  let at = -1, length = 0;
+  for (const needle of needles) {
+    const index = lower.indexOf(needle);
+    if (index >= 0 && (at < 0 || index < at)) { at = index; length = needle.length; }
+  }
+  // toLocaleLowerCase can change length for a few scripts; fall back to the start then.
+  if (at < 0) return;
+  if (lower.length !== flat.length) at = 0;
+  if (flat.length <= SNIPPET_LENGTH) return flat;
+  const start = Math.max(0, Math.min(at - 60, flat.length - SNIPPET_LENGTH)), end = Math.min(flat.length, Math.max(start + SNIPPET_LENGTH, at + length));
+  return (start > 0 ? '…' : '') + flat.slice(start, end) + (end < flat.length ? '…' : '');
+}
+
+function searchHit(row: SearchRow, needles: string[]): CommentSearchHit {
+  const candidates: [CommentSearchField, string][] = [
+    ['owner', row.ownerComment], ['owner', row.firstRound?.ownerComment || ''],
+    ['reply', row.builderReply], ['reply', row.firstRound?.builderReply || ''],
+  ];
+  // Prefer the text that contains the most search terms; earlier candidates win ties.
+  let field: CommentSearchField = 'other', snippet = '', best = 0;
+  for (const [name, value] of candidates) {
+    const lower = value.toLocaleLowerCase(), score = needles.filter(needle => lower.includes(needle)).length;
+    if (score <= best) continue;
+    const excerpt = searchSnippet(value, needles);
+    if (excerpt) { field = name; snippet = excerpt; best = score; }
+  }
+  if (!snippet) {
+    const fallback = row.ownerComment.replace(/\s+/g, ' ').trim();
+    snippet = fallback.length > SNIPPET_LENGTH ? fallback.slice(0, SNIPPET_LENGTH) + '…' : fallback;
+  }
+  return {
+    drawingId: row.drawingId, drawingNo: row.drawingNo, drawingTitle: row.drawingTitle, discipline: row.discipline,
+    commentId: row.commentId, number: row.number, round: row.round, status: row.status, tags: row.tags,
+    ownerName: row.ownerName, updatedAt: row.updatedAt, field, snippet,
+  };
 }
 
 function readDocument(file: string): PcfData {
@@ -127,6 +171,65 @@ export class ProjectComments {
 
   async query(projectId: string, params = new URLSearchParams(), pageQuery?: CommentsPageQuery, now = Date.now()) {
     const started = performance.now();
+    const { all, options, coverage, warnings, snapshot, parsedFiles, scanned } = await this.load(projectId, now);
+    const keyParams = new URLSearchParams(params);
+    for (const key of ['mode', 'page', 'pageSize', 'sort', 'direction']) keyParams.delete(key);
+    keyParams.sort();
+    const key = JSON.stringify([keyParams.toString(), pageQuery]), cached = snapshot.results.get(key);
+    if (cached) {
+      if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: true });
+      return cached;
+    }
+    const selections = new Map(['discipline', 'drawingStatus', 'commentStatus', 'round', 'tag', 'initiator'].map(key => [key, params.getAll(key).filter(Boolean)]));
+    const values = (key: string) => selections.get(key)!;
+    const matches = (key: string, value: string) => !values(key).length || values(key).includes(value);
+    const rounds = values('round').map(value => {
+      if (!/^(?:[A-Za-z]{1,3}|[1-9]\d{0,3})$/.test(value)) fail('Invalid round filter');
+      return roundNumber(value);
+    });
+    const older = params.get('openOlderThanDays');
+    if (older !== null && older !== '' && (!/^\d+$/.test(older) || !Number.isSafeInteger(Number(older)))) fail('Invalid openOlderThanDays filter');
+    const q = (params.get('q') || '').trim().toLocaleLowerCase();
+    const matched = all.filter(row => matches('discipline', row.discipline) && matches('drawingStatus', row.drawingStatus) && matches('commentStatus', row.status) && (!rounds.length || rounds.includes(row.round)) && (!values('tag').length || values('tag').some(tag => row.tags.includes(tag))) && (!values('initiator').length || values('initiator').some(name => row.initiators.includes(name))) && (!q || row.search.includes(q)) && (!older || row.openDays !== null && row.openDays > Number(older)));
+    const meta = { options, coverage, warnings, generatedAt: new Date(now).toISOString() };
+    let result: CommentsResult;
+    if (pageQuery) {
+      const { pageSize, sort, direction } = pageQuery;
+      const sorted = matched.map(row => ({ row, value: sortValue(row, sort) })).sort((a, b) => {
+        const left = a.value, right = b.value;
+        if (left === null && right !== null) return 1;
+        if (right === null && left !== null) return -1;
+        const order = left === null && right === null ? 0 : typeof left === 'number' && typeof right === 'number' ? left - right : collator.compare(String(left), String(right));
+        return order * (direction === 'asc' ? 1 : -1) || collator.compare(a.row.drawingNo, b.row.drawingNo) || a.row.number - b.row.number || a.row.drawingId.localeCompare(b.row.drawingId) || a.row.commentId.localeCompare(b.row.commentId);
+      });
+      const total = sorted.length, page = Math.min(pageQuery.page, Math.max(1, Math.ceil(total / pageSize)));
+      result = { comments: sorted.slice((page - 1) * pageSize, page * pageSize).map(({ row }) => pageRow(row)), pagination: { page, pageSize, total }, ...meta };
+    } else {
+      const comments = matched.map(({ search: _search, initiators: _initiators, firstRound: _firstRound, roundCount: _roundCount, ...row }) => row);
+      result = { comments, statistics: commentStatistics(comments), ...meta };
+    }
+    snapshot.results.set(key, result);
+    while (snapshot.results.size > 16) snapshot.results.delete(snapshot.results.keys().next().value!);
+    if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: false });
+    return result;
+  }
+
+  /**
+   * Global search over one project's live comments. Every whitespace-separated term must
+   * appear somewhere in the comment (any round, owner/builder text, names, tags) or its drawing.
+   * The caller is responsible for project access checks.
+   */
+  async search(projectId: string, terms: string[], limit: number, now = Date.now()): Promise<{ total: number; results: CommentSearchHit[]; coverage: Coverage }> {
+    const { all, coverage } = await this.load(projectId, now);
+    const needles = terms.map(term => term.toLocaleLowerCase()).filter(Boolean);
+    if (!needles.length) return { total: 0, results: [], coverage };
+    const matched = all.filter(row => needles.every(needle => row.search.includes(needle)));
+    const time = (row: SearchRow) => { const value = Date.parse(row.updatedAt); return Number.isNaN(value) ? -Infinity : value; };
+    matched.sort((a, b) => time(b) - time(a) || collator.compare(a.drawingNo, b.drawingNo) || a.number - b.number || a.commentId.localeCompare(b.commentId));
+    return { total: matched.length, coverage, results: matched.slice(0, limit).map(row => searchHit(row, needles)) };
+  }
+
+  private async load(projectId: string, now: number) {
     let parsedFiles = 0;
     const p = safeId(projectId), db = this.storage.db;
     if (!db.prepare('SELECT 1 FROM projects WHERE id=?').get(p)) fail('Project not found', 404);
@@ -209,47 +312,7 @@ export class ProjectComments {
     const projectPath = this.storage.file(p, '').slice(0, -5);
     for (const file of this.cache.keys()) if (file.startsWith(projectPath) && !live.has(file)) this.cache.delete(file);
     while (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
-    const snapshot = this.projects.get(p)!;
-    const keyParams = new URLSearchParams(params);
-    for (const key of ['mode', 'page', 'pageSize', 'sort', 'direction']) keyParams.delete(key);
-    keyParams.sort();
-    const key = JSON.stringify([keyParams.toString(), pageQuery]), cached = snapshot.results.get(key);
-    if (cached) {
-      if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: true });
-      return cached;
-    }
-    const selections = new Map(['discipline', 'drawingStatus', 'commentStatus', 'round', 'tag', 'initiator'].map(key => [key, params.getAll(key).filter(Boolean)]));
-    const values = (key: string) => selections.get(key)!;
-    const matches = (key: string, value: string) => !values(key).length || values(key).includes(value);
-    const rounds = values('round').map(value => {
-      if (!/^(?:[A-Za-z]{1,3}|[1-9]\d{0,3})$/.test(value)) fail('Invalid round filter');
-      return roundNumber(value);
-    });
-    const older = params.get('openOlderThanDays');
-    if (older !== null && older !== '' && (!/^\d+$/.test(older) || !Number.isSafeInteger(Number(older)))) fail('Invalid openOlderThanDays filter');
-    const q = (params.get('q') || '').trim().toLocaleLowerCase();
-    const matched = all.filter(row => matches('discipline', row.discipline) && matches('drawingStatus', row.drawingStatus) && matches('commentStatus', row.status) && (!rounds.length || rounds.includes(row.round)) && (!values('tag').length || values('tag').some(tag => row.tags.includes(tag))) && (!values('initiator').length || values('initiator').some(name => row.initiators.includes(name))) && (!q || row.search.includes(q)) && (!older || row.openDays !== null && row.openDays > Number(older)));
-    const meta = { options, coverage, warnings, generatedAt: new Date(now).toISOString() };
-    let result: CommentsResult;
-    if (pageQuery) {
-      const { pageSize, sort, direction } = pageQuery;
-      const sorted = matched.map(row => ({ row, value: sortValue(row, sort) })).sort((a, b) => {
-        const left = a.value, right = b.value;
-        if (left === null && right !== null) return 1;
-        if (right === null && left !== null) return -1;
-        const order = left === null && right === null ? 0 : typeof left === 'number' && typeof right === 'number' ? left - right : collator.compare(String(left), String(right));
-        return order * (direction === 'asc' ? 1 : -1) || collator.compare(a.row.drawingNo, b.row.drawingNo) || a.row.number - b.row.number || a.row.drawingId.localeCompare(b.row.drawingId) || a.row.commentId.localeCompare(b.row.commentId);
-      });
-      const total = sorted.length, page = Math.min(pageQuery.page, Math.max(1, Math.ceil(total / pageSize)));
-      result = { comments: sorted.slice((page - 1) * pageSize, page * pageSize).map(({ row }) => pageRow(row)), pagination: { page, pageSize, total }, ...meta };
-    } else {
-      const comments = matched.map(({ search: _search, initiators: _initiators, firstRound: _firstRound, roundCount: _roundCount, ...row }) => row);
-      result = { comments, statistics: commentStatistics(comments), ...meta };
-    }
-    snapshot.results.set(key, result);
-    while (snapshot.results.size > 16) snapshot.results.delete(snapshot.results.keys().next().value!);
-    if (process.env.PAHUB_COMMENTS_PROFILE === '1') console.info('Comments profile', { parsedFiles, scanMs: +(scanned - started).toFixed(2), queryMs: +(performance.now() - started).toFixed(2), resultHit: false });
-    return result;
+    return { all, options, coverage, warnings, snapshot: this.projects.get(p)!, parsedFiles, scanned };
   }
 
   json(result: CommentsResult) {

@@ -139,6 +139,7 @@ const ROUTE_EXAMPLES: readonly RouteExample[] = [
   ['GET','/api/settings','view','viewer'],
   ['GET','/api/health','view','viewer'],
   ['GET','/api/projects','view','viewer'],
+  ['GET','/api/search/comments?q=hull&project=proj-test-001','view','viewer'],
   ['POST','/api/projects/proj-test-001/unlock','view','viewer'],
   ['POST','/api/projects/proj-test-001','view','viewer'],
   ['PATCH','/api/projects/proj-test-001','drawing.update','manager'],

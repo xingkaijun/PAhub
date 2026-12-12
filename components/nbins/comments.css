@@ -811,3 +811,34 @@
     animation: none !important;
   }
 }
+
+/* ---------- Global technical-comment search (components/GlobalSearch.tsx) ---------- */
+.gsPanel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.gsControls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.gsField { flex: 1 1 320px; }
+.gsInput { width: 100%; padding-top: 8px; padding-bottom: 8px; font-size: 13px; }
+.gsScope { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--nb-ink-2); cursor: pointer; white-space: nowrap; }
+.gsHint { margin: 0; font-size: 11px; color: var(--nb-text-muted); }
+.gsResults { display: flex; flex-direction: column; gap: 12px; min-height: 120px; max-height: min(60vh, 640px); overflow-y: auto; padding-right: 2px; }
+.gsSummary { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 11px; font-weight: 700; color: var(--nb-ink-2); }
+.gsEmpty { display: inline-flex; align-items: center; gap: 6px; margin: 16px 0; font-size: 12px; color: var(--nb-text-muted); }
+.gsError { display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px; border-radius: 6px; background: var(--nb-st-danger-bg); color: var(--nb-st-danger); font-size: 12px; }
+.gsGroup { display: flex; flex-direction: column; gap: 6px; }
+.gsGroupHead { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--nb-line); background: var(--nb-card); }
+.gsGroupName { font-size: 13px; font-weight: 800; color: var(--nb-ink); }
+.gsGroupCount { margin-left: auto; font-size: 11px; color: var(--nb-text-muted); }
+.gsList { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.gsHit { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--nb-line-1); border-radius: 8px; background: var(--nb-card); color: inherit; text-decoration: none; }
+.gsHit:hover, .gsHit:focus-visible { border-color: var(--nb-accent-line); background: var(--nb-accent-soft); outline: none; }
+.gsHitHead { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
+.gsHitRef { font-family: var(--nb-mono); font-weight: 700; color: var(--nb-ink); white-space: nowrap; }
+.gsHitRound { font-size: 10px; font-weight: 700; color: var(--nb-text-muted); white-space: nowrap; }
+.gsHitTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nb-ink-2); }
+.gsHitOpen { flex: none; color: var(--nb-text-muted); }
+.gsSnippet { font-size: 12px; line-height: 1.5; color: var(--nb-ink-1); overflow-wrap: anywhere; }
+.gsHitMeta { font-size: 10.5px; color: var(--nb-text-muted); }
+.gsMore { margin: 0; font-size: 11px; color: var(--nb-text-muted); }
+.gsMark { padding: 0 1px; border-radius: 2px; background: #fde68a; color: inherit; }
+.gsSpin { animation: gsSpin 0.9s linear infinite; }
+@keyframes gsSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .gsSpin { animation: none !important; } }

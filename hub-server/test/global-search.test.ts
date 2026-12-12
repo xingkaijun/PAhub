@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createHub } from '../src/app.ts';
+import { createKjxTestSigner, createKjxVerifier } from '../src/kjx-auth-client.ts';
+import { PcfStorage } from '../src/pcf-storage.ts';
+import { blankContent, type PcfData } from '../src/pcf-model.ts';
+import { searchSnippet } from '../src/comments-register.ts';
+import { parseSearchTerms } from '../src/search-routes.ts';
+import type { CommentSearchResponse } from '../../types/search.ts';
+
+const A = 'search-a', B = 'search-b', C = 'search-c';
+const content = (text = '') => ({ ...blankContent(), text, html: text, images: [] });
+const round = (number: number, owner: string, reply = '', updatedAt = '2026-01-0' + number + 'T00:00:00.000Z') =>
+  ({ id: randomUUID(), number, initiator: 'Reviewer Wang', responder: 'Builder Li', owner: content(owner), reply: content(reply), createdAt: updatedAt, updatedAt });
+const comment = (rounds: any[], overrides: Record<string, any> = {}) =>
+  ({ id: randomUUID(), number: 1, page: '', tags: [], status: 'open', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: rounds.at(-1).updatedAt, rounds, ...overrides });
+const documentData = (comments: any[], tombstones: any[] = []): PcfData => ({
+  schemaVersion: '1.0', appVersion: '2.6', documentId: randomUUID(), updatedAt: new Date().toISOString(),
+  project: { name: 'Search test', planNo: 'S-001', planTitle: 'Search drawing', currentRound: 1, revision: 'A', approval: 'Under review' },
+  comments: comments.map((c, i) => ({ ...c, number: i + 1 })), nextCommentNumber: comments.length + 1,
+  deleted: [], circulation: [], approvalHistory: [], settings: { fontSize: 15, autoSaveSeconds: 60 }, roundRegister: [],
+  hub: { rev: 1, entities: {}, tombstones, lastChange: { clientId: 'fixture', clientName: 'fixture', ip: '127.0.0.1', ops: [] } },
+});
+
+async function fixture(mode: 'kjx' | 'legacy' = 'kjx') {
+  const keys = ['PORT', 'AUTH_MODE', 'PAHUB_DATA_DIR', 'PAPC_DB_PATH', 'API_TOKEN', 'ADMIN_PASSWORD', 'PAHUB_BASIC_AUTH', 'PCF_GRANT_SECRET'];
+  const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  const dir = await mkdtemp(path.join(tmpdir(), 'pahub-global-search-'));
+  Object.assign(process.env, { PORT: '0', AUTH_MODE: mode, PAHUB_DATA_DIR: dir, PAPC_DB_PATH: path.join(dir, 'papc.db'), API_TOKEN: '', ADMIN_PASSWORD: '', PAHUB_BASIC_AUTH: '' });
+  delete process.env.PCF_GRANT_SECRET;
+  const signer = createKjxTestSigner();
+  const hub = await createHub({ host: '127.0.0.1', verifier: createKjxVerifier({ jwksUrl: 'http://test', issuer: 'https://auth.kjxing.com', audience: 'pahub', fetch: signer.fetch }) });
+  const db = hub.db, storage = new PcfStorage(db, dir);
+  for (const [id, name] of [[A, 'Alpha Vessel'], [B, 'Bravo Vessel'], [C, 'Charlie Secret']]) db.prepare('INSERT INTO projects(id,name) VALUES(?,?)').run(id, name);
+  const drawing = async (p: string, id: string, no: string, data: PcfData) => {
+    db.prepare('INSERT INTO drawings(id,project_id,drawing_no,title,discipline,status,current_round) VALUES (?,?,?,?,?,?,?)').run(id, p, no, 'Title ' + no, 'Hull', 'Under Review', 'A');
+    const file = storage.file(p, id); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(data)); storage.load(p, id);
+  };
+  const member = (p: string, user: string) => db.prepare('INSERT OR IGNORE INTO project_team_reviewers VALUES(?,?)').run(p, user);
+  const request = (url: string, role = 'reviewer', id = role) => fetch('http://127.0.0.1:' + hub.port + url, {
+    headers: { 'X-Auth-Token': signer.signUser('pahub', { sub: id, username: id, name: 'Name ' + id, role }), Origin: 'https://pahub.kjxing.com' },
+  });
+  const search = async (q: string, project: string, scope = 'current', role = 'reviewer') => {
+    const response = await request('/api/search/comments?' + new URLSearchParams({ q, project, scope }), role);
+    assert.equal(response.status, 200, await response.clone().text());
+    return await response.json() as CommentSearchResponse;
+  };
+  return { hub, db, drawing, member, request, search, close: async () => {
+    await hub.close(); await rm(dir, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } };
+}
+
+test('global search: current scope, all accessible projects, AND terms, earlier rounds and snippets', async () => {
+  const f = await fixture();
+  try {
+    const deleted = comment([round(1, 'Ballast pump deleted comment')]);
+    await f.drawing(A, 'a1', 'A-100', documentData([
+      comment([round(1, 'Check the ballast pump foundation bolts'), round(2, 'Second round: please revise', 'Builder revised the PUMP seat', '2026-01-05T00:00:00.000Z')]),
+      comment([round(1, 'Hatch cover drainage')]),
+      deleted,
+    ], [{ type: 'comment', id: deleted.id }]));
+    await f.drawing(B, 'b1', 'B-200', documentData([comment([round(1, 'Ballast pump capacity calculation missing')])]));
+    await f.drawing(C, 'c1', 'C-300', documentData([comment([round(1, 'Ballast pump in a project the reviewer cannot open')])]));
+    f.member(A, 'reviewer'); f.member(B, 'reviewer');
+
+    const current = await f.search('ballast pump', A);
+    assert.equal(current.scope, 'current');
+    assert.equal(current.searchedProjects, 1);
+    assert.deepEqual(current.projects.map(p => [p.projectId, p.current, p.total]), [[A, true, 1]]);
+    const hit = current.projects[0].results[0];
+    assert.equal(hit.drawingNo, 'A-100');
+    assert.equal(hit.round, 2);
+    // Latest round has no "ballast"; the snippet falls back to the earliest round where it matches.
+    assert.equal(hit.field, 'owner');
+    assert.match(hit.snippet, /ballast pump foundation/i);
+
+    // Every term must match; one term alone in another comment is not enough.
+    assert.equal((await f.search('ballast hatch', A)).projects.length, 0);
+    assert.equal((await f.search('HATCH   drainage', A)).projects[0].total, 1);
+    // Builder reply text in any round is searchable.
+    const reply = await f.search('pump seat', A);
+    assert.equal(reply.projects[0].results[0].field, 'reply');
+    // Drawing number matches every comment of that drawing.
+    assert.equal((await f.search('a-100', A)).projects[0].total, 2);
+
+    const all = await f.search('ballast pump', A, 'all');
+    assert.equal(all.searchedProjects, 2);
+    assert.deepEqual(all.projects.map(p => [p.projectId, p.projectName, p.current]), [[A, 'Alpha Vessel', true], [B, 'Bravo Vessel', false]]);
+    assert.doesNotMatch(JSON.stringify(all), /Charlie|search-c|cannot open/);
+
+    // From B, B stays first and A follows.
+    assert.deepEqual((await f.search('ballast pump', B, 'all')).projects.map(p => p.projectId), [B, A]);
+    // Administrators search every project.
+    const admin = await f.search('ballast pump', A, 'all', 'admin');
+    assert.deepEqual(admin.projects.map(p => p.projectId), [A, B, C]);
+  } finally { await f.close(); }
+});
+
+test('global search: rejects non-member, unknown and invalid requests without leaking data', async () => {
+  const f = await fixture();
+  try {
+    await f.drawing(C, 'c1', 'C-300', documentData([comment([round(1, 'Secret ballast pump')])]));
+    f.member(A, 'reviewer');
+    for (const project of [C, 'does-not-exist']) {
+      const response = await f.request('/api/search/comments?q=ballast&project=' + project);
+      assert.equal(response.status, 403, project);
+      assert.doesNotMatch(await response.text(), /Secret|Charlie/);
+    }
+    const status = async (query: string) => (await f.request('/api/search/comments?' + query)).status;
+    assert.equal(await status('q=b&project=' + A), 400);
+    assert.equal(await status('q=ballast'), 400);
+    assert.equal(await status('q=ballast&project=' + A + '&scope=everything'), 400);
+    assert.equal(await status('q=' + 'x'.repeat(201) + '&project=' + A), 400);
+    assert.equal(await status('q=a1 b2 c3 d4 e5 f6 g7 h8 i9&project=' + A), 400);
+    assert.equal(await status('q=ballast&project=' + A), 200);
+  } finally { await f.close(); }
+});
+
+test('global search: legacy mode does not expose the endpoint', async () => {
+  const f = await fixture('legacy');
+  try {
+    assert.equal((await f.request('/api/search/comments?q=ballast&project=' + A)).status, 404);
+  } finally { await f.close(); }
+});
+
+test('global search: term parsing and snippets', () => {
+  assert.deepEqual(parseSearchTerms('  Pump  pump SEAT '), { query: 'Pump pump SEAT', terms: ['pump', 'seat'] });
+  assert.equal(typeof parseSearchTerms('x'), 'string');
+  assert.equal(searchSnippet('nothing here', ['pump']), undefined);
+  assert.equal(searchSnippet('short pump text', ['pump']), 'short pump text');
+  const long = 'a'.repeat(300) + ' PUMP ' + 'b'.repeat(300);
+  const excerpt = searchSnippet(long, ['pump'])!;
+  assert.match(excerpt, /^….*PUMP.*…$/);
+  assert.ok(excerpt.length <= 222);
+});

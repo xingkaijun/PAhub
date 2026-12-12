@@ -10,10 +10,12 @@ import { compressBody, negotiateEncoding, COMPRESS_MIN_BYTES, type Encoding } fr
 import { PCF_POLICIES, BUILDER_POLICIES } from './capabilities.ts';
 import { requestUser } from './identity.ts';
 import {requireProjectAccess} from './project-membership.ts';
+import { registerSearchRoutes } from './search-routes.ts';
 
 export function registerPcfRoutes(router: Router, pcf: PcfApi, adminPassword?: string) {
   const replies = new PcfBuilderReplies(pcf.storage, pcf.exchange, pcf.realtime, adminPassword);
   const comments = new ProjectComments(pcf.storage);
+  registerSearchRoutes(router, comments);
   // Aggregate result identities already invalidate with PCF metadata/content and ageing.
   // Reuse their compressed JSON too; repeated warm reads must not recompress 15,000 rows.
   const compressedComments = new WeakMap<object, Map<Encoding, Promise<Buffer>>>();
