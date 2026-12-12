@@ -8,8 +8,8 @@ import { createHub } from '../src/app.ts';
 import { createKjxTestSigner, createKjxVerifier } from '../src/kjx-auth-client.ts';
 import { PcfStorage } from '../src/pcf-storage.ts';
 import { blankContent, type PcfData } from '../src/pcf-model.ts';
-import { searchSnippet } from '../src/comments-register.ts';
-import { parseSearchTerms } from '../src/search-routes.ts';
+import { ProjectComments, searchSnippet } from '../src/comments-register.ts';
+import { parseSearchTerms, SearchGate } from '../src/search-routes.ts';
 import type { CommentSearchResponse } from '../../types/search.ts';
 
 const A = 'search-a', B = 'search-b', C = 'search-c';
@@ -49,7 +49,7 @@ async function fixture(mode: 'kjx' | 'legacy' = 'kjx') {
     assert.equal(response.status, 200, await response.clone().text());
     return await response.json() as CommentSearchResponse;
   };
-  return { hub, db, drawing, member, request, search, close: async () => {
+  return { hub, db, dir, storage, drawing, member, request, search, close: async () => {
     await hub.close(); await rm(dir, { recursive: true, force: true });
     for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   } };
@@ -137,4 +137,97 @@ test('global search: term parsing and snippets', () => {
   const excerpt = searchSnippet(long, ['pump'])!;
   assert.match(excerpt, /^….*PUMP.*…$/);
   assert.ok(excerpt.length <= 222);
+});
+
+test('global search: snippet comes from the matching middle round', async () => {
+  const f = await fixture();
+  try {
+    await f.drawing(A, 'a1', 'A-100', documentData([
+      comment([round(1, 'First round general remark'), round(2, 'Middle round: Sea chest grating bars too thin', 'Agreed, grating revised'), round(3, 'Final round closing note')]),
+    ]));
+    f.member(A, 'reviewer');
+    const hit = (await f.search('grating thin', A)).projects[0].results[0];
+    assert.equal(hit.round, 3);
+    assert.equal(hit.field, 'owner');
+    assert.equal(hit.snippetRound, 2);
+    assert.match(hit.snippet, /Sea chest grating bars too thin/);
+    const reply = (await f.search('grating revised', A)).projects[0].results[0];
+    assert.deepEqual([reply.field, reply.snippetRound], ['reply', 2]);
+    // Match only in names: fallback text, field "other", no round.
+    const other = (await f.search('builder li', A)).projects[0].results[0];
+    assert.equal(other.field, 'other');
+    assert.equal(other.snippetRound, undefined);
+    // The Comments register does not expose the search-only round texts.
+    const register = await (await f.request('/api/projects/' + A + '/comments', 'admin')).json();
+    assert.equal('roundTexts' in register.comments[0], false);
+  } finally { await f.close(); }
+});
+
+test('global search: other-project search does not evict or reorder register caches', async () => {
+  const f = await fixture();
+  try {
+    const ids = Array.from({ length: 8 }, (_, i) => 'cache-' + i);
+    for (const [i, id] of ids.entries()) {
+      f.db.prepare('INSERT INTO projects(id,name) VALUES(?,?)').run(id, 'Cache ' + i);
+      await f.drawing(id, id + '-d', 'K-' + i, documentData([comment([round(1, 'Ballast pump note ' + i)])]));
+    }
+    const comments = new ProjectComments(f.storage);
+    const hot = await comments.query(ids[0]);
+    await comments.query(ids[1]);
+    const before = comments.cacheStats();
+    assert.deepEqual(before.projects, [ids[0], ids[1]]);
+    for (const id of ids.slice(2)) assert.equal((await comments.search(id, ['ballast'], 10, { shared: false })).total, 1);
+    const after = comments.cacheStats();
+    assert.deepEqual(after.projects, before.projects);
+    assert.deepEqual(after.files, before.files);
+    assert.equal(after.searchFiles, 6);
+    // The register snapshot survived: the same result object comes back without re-parsing.
+    assert.equal(await comments.query(ids[0]), hot);
+    // A repeated cross-project search reuses its own parse cache, and reuses register entries when present.
+    for (const id of ids) await comments.search(id, ['ballast'], 10, { shared: false });
+    assert.equal(comments.cacheStats().parsedTotal, after.parsedTotal);
+    // An aborted signal stops a non-shared load.
+    const controller = new AbortController(); controller.abort();
+    await assert.rejects(comments.search(ids[5], ['ballast'], 10, { shared: false, signal: controller.signal }), { name: 'AbortError' });
+    // Opening a project in the register promotes its search entry instead of parsing again.
+    await comments.query(ids[4]);
+    assert.equal(comments.cacheStats().parsedTotal, after.parsedTotal);
+    assert.equal(comments.cacheStats().searchFiles, 5);
+
+    // Through the route, scope=all still searches every project for an admin.
+    const all = await f.search('ballast pump', ids[0], 'all', 'admin');
+    assert.equal(all.searchedProjects, 11);
+    assert.equal(all.projects.length, 8);
+  } finally { await f.close(); }
+});
+
+test('global search: scope=all concurrency gate', async () => {
+  const gate = new SearchGate(2);
+  const first = gate.acquire('u1')!;
+  // A newer search by the same user supersedes the old one and takes its place.
+  const second = gate.acquire('u1')!;
+  assert.equal(first.signal.aborted, true);
+  assert.equal(second.signal.aborted, false);
+  assert.equal(gate.size, 1);
+  first.release(); // A superseded request releasing late must not free the newer slot.
+  assert.equal(gate.size, 1);
+  const other = gate.acquire('u2')!;
+  assert.ok(other);
+  // Global cap: a third user waits.
+  assert.equal(gate.acquire('u3'), undefined);
+  other.release();
+  const third = gate.acquire('u3')!;
+  assert.ok(third);
+  second.release(); third.release();
+  assert.equal(gate.size, 0);
+});
+
+test('global search: scope=all route releases its slot after each search', async () => {
+  const f = await fixture();
+  try {
+    await f.drawing(A, 'a1', 'A-100', documentData([comment([round(1, 'Ballast pump')])]));
+    f.member(A, 'reviewer'); f.member(B, 'reviewer');
+    // Sequential searches by one user never block each other.
+    for (let i = 0; i < 4; i++) assert.equal((await f.search('ballast', A, 'all')).projects.length, 1);
+  } finally { await f.close(); }
 });
