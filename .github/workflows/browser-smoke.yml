@@ -6,6 +6,11 @@ on:
       - '.github/workflows/browser-smoke.yml'
       - 'components/Settings.tsx'
       - 'components/TeamRosterPicker.tsx'
+      - 'components/GlobalSearch.tsx'
+      - 'services/api/searchApi.ts'
+      - 'types/search.ts'
+      - 'hub-server/src/search-routes.ts'
+      - 'hub-server/src/comments-register.ts'
       - 'hub-server/src/admin*'
       - 'hub-server/src/kjx-directory.ts'
       - 'hub-server/src/team-directory-routes.ts'
@@ -28,4 +33,4 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       # Pilot independently of deploy while the legacy visual snapshots are repaired.
-      - run: npm run hub:e2e -- admin-console-browser-smoke config-ui-browser-smoke
+      - run: npm run hub:e2e -- admin-console-browser-smoke config-ui-browser-smoke global-search-browser-smoke

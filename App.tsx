@@ -13,6 +13,7 @@ import { UnsavedChangesIndicator } from './components/UnsavedChangesIndicator';
 import { SaveStatusBar } from './components/SaveStatusBar';
 import { AdminLoginDialog } from './components/AdminLoginDialog';
 import { IdentityMenu, AuthNotice } from './components/IdentityMenu';
+import { GlobalSearch } from './components/GlobalSearch';
 import {
   FileStack,
   Settings as SettingsIcon,
@@ -578,6 +579,9 @@ const App: React.FC = () => {
         </div>
 
         <div className="paTopbarRight">
+          {session?.mode === 'kjx' && currentProject && !lobbyVisible && (
+            <GlobalSearch projectId={currentProject.id} projectName={currentProject.name} />
+          )}
           <IdentityMenu />
           {session?.mode !== 'kjx' && (
             <button
