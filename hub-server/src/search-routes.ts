@@ -79,6 +79,7 @@ export function registerSearchRoutes(router: Router, comments: ProjectComments, 
       }
     } finally { slot?.release(); }
     if (slot?.signal.aborted) return errorResponse('Replaced by a newer search', 409);
+    if (ctx.request.signal.aborted) return errorResponse('Search aborted', 499);
     const body: CommentSearchResponse = { query: parsed.query, terms: parsed.terms, scope, searchedProjects: targets.length, projects, failedProjects, ...(partialProjects.length ? { partialProjects } : {}), generatedAt: new Date().toISOString() };
     return Response.json(body, { headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   } });

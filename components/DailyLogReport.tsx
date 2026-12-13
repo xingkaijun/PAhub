@@ -165,8 +165,10 @@ export const DailyLogReport: React.FC = () => {
                         generation.current++;
                         setNextCursor(result.nextCursor);
                         setServerTruncated(result.truncated);
+                        setServerEntries(result.entries);
+                    } else {
+                        setServerEntries(entries => mergeNewest(entries, result.entries));
                     }
-                    setServerEntries(entries => mergeNewest(entries, result.entries));
                 }
             } else {
                 setServerEntries(result.entries);
@@ -176,7 +178,7 @@ export const DailyLogReport: React.FC = () => {
             }
             if (!result.error) newestId.current = result.entries[0]?.id;
             setServerError(result.error || null);
-            setServerLoading(false);
+            if (!merge || !loadingMore.current) setServerLoading(false);
         });
 
         return () => { cancelled = true; };

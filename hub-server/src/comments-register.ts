@@ -294,8 +294,8 @@ export class ProjectComments {
         const prior = [this.cache.get(file), this.searchCache.get(file)].find(item => item?.signature === signature);
         if (prior) entry = prior;
         else {
-          // Search over other projects yields between parse batches so it can be aborted and stays fair to other requests.
-          if (!shared && parsedFiles && parsedFiles % 64 === 0) { await new Promise(resolve => setImmediate(resolve)); checkAbort(); }
+          // Searches with a signal yield between parse batches so they can abort cleanly and stay fair to other requests.
+          if (signal && parsedFiles && parsedFiles % 64 === 0) { await new Promise(resolve => setImmediate(resolve)); checkAbort(); }
           parsedFiles++; this.parsedTotal++;
           entry = { signature, comments: this.derive(readDocument(file)) };
         }

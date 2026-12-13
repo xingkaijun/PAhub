@@ -46,6 +46,7 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
   const [result, setResult] = useState<CommentSearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [canRetry, setCanRetry] = useState(false);
   const submit = useRef<(() => void) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -59,24 +60,31 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
   }, [includeOthers]);
 
   useEffect(() => {
-    if (tooShort) { setResult(null); setError(null); setLoading(false); return; }
+    if (tooShort) { setResult(null); setError(null); setLoading(false); setCanRetry(false); return; }
     const controller = new AbortController();
     setLoading(true);
+    setError(null);
+    setCanRetry(false);
     // Enter can flush a pending debounce or retry a failure, never duplicate an in-flight read.
     const run = () => {
       clearTimeout(timer);
       submit.current = null;
+      setCanRetry(false);
       setLoading(true);
       setError(null);
       searchComments(trimmed, projectId, includeOthers, controller.signal)
         .then(data => {
           if (controller.signal.aborted) return;
           setResult(data);
-          if (data.failedProjects.length || data.partialProjects?.length) submit.current = run;
+          if (data.failedProjects.length || data.partialProjects?.length) {
+            submit.current = run;
+            setCanRetry(true);
+          }
         })
         .catch(reason => {
           if (controller.signal.aborted) return;
           submit.current = run;
+          setCanRetry(true);
           setResult(null);
           setError(reason instanceof Error ? reason.message : String(reason));
         })
@@ -86,6 +94,17 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
     submit.current = run;
     return () => { submit.current = null; clearTimeout(timer); controller.abort(); };
   }, [trimmed, tooShort, projectId, includeOthers]);
+
+  const retryButton = (
+    <button
+      type="button"
+      className="nbLinkButton"
+      onClick={() => submit.current?.()}
+      disabled={loading || !canRetry}
+    >
+      Retry
+    </button>
+  );
 
   const totalMatches = useMemo(() => result?.projects.reduce((sum, project) => sum + project.total, 0) ?? 0, [result]);
 
@@ -143,7 +162,10 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
           {tooShort ? (
             <p className="gsEmpty">Type at least {SEARCH_MIN_LENGTH} characters to search.</p>
           ) : error ? (
-            <p className="gsError" role="alert"><AlertTriangle size={14} aria-hidden="true" /> Search failed: {error}</p>
+            <p className="gsError" role="alert">
+              <AlertTriangle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
+              <span>Search failed: {error} — press Enter or {retryButton}.</span>
+            </p>
           ) : !result ? (
             <p className="gsEmpty"><Loader2 size={14} className="gsSpin" aria-hidden="true" /> Searching…</p>
           ) : (
@@ -155,15 +177,19 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
               </p>
               {result.failedProjects.length > 0 && (
                 <p className="gsError" role="alert">
-                  <AlertTriangle size={14} aria-hidden="true" /> Could not search: {result.failedProjects.map(project => project.projectName).join(', ')}
+                  <AlertTriangle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  <span>Could not search: {result.failedProjects.map(project => project.projectName).join(', ')} — press Enter or {retryButton}.</span>
                 </p>
               )}
               {!!result.partialProjects?.length && (
                 <p className="gsError" role="alert">
-                  <AlertTriangle size={14} aria-hidden="true" /> Search results are incomplete:{' '}
-                  {result.partialProjects.map(project =>
-                    project.projectName + ' has ' + project.unreadablePcfDrawings + ' unreadable PCF drawing' + (project.unreadablePcfDrawings === 1 ? '' : 's')
-                  ).join('; ')}
+                  <AlertTriangle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  <span>
+                    Search results are incomplete:{' '}
+                    {result.partialProjects.map(project =>
+                      project.projectName + ' has ' + project.unreadablePcfDrawings + ' unreadable PCF drawing' + (project.unreadablePcfDrawings === 1 ? '' : 's')
+                    ).join('; ')} — press Enter or {retryButton}.
+                  </span>
                 </p>
               )}
               {result.projects.length === 0 && (

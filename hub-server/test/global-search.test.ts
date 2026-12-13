@@ -55,7 +55,7 @@ async function fixture(mode: 'kjx' | 'legacy' = 'kjx') {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, '{"schemaVersion":"1.0","comments":');
   };
-  return { hub, db, dir, storage, drawing, brokenDrawing, member, request, search, close: async () => {
+  return { hub, db, dir, storage, signer, drawing, brokenDrawing, member, request, search, close: async () => {
     await hub.close(); await rm(dir, { recursive: true, force: true });
     for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   } };
@@ -269,5 +269,53 @@ test('global search: scope=all route releases its slot after each search', async
     f.member(A, 'reviewer'); f.member(B, 'reviewer');
     // Sequential searches by one user never block each other.
     for (let i = 0; i < 4; i++) assert.equal((await f.search('ballast', A, 'all')).projects.length, 1);
+  } finally { await f.close(); }
+});
+
+test('global search: shared current-project search yields and aborts mid-parse when signaled', async () => {
+  const f = await fixture();
+  try {
+    for (let i = 0; i < 70; i++) {
+      await f.drawing(A, 'd-' + i, 'A-' + i, documentData([comment([round(1, 'Ballast pump ' + i)])]));
+    }
+    const comments = new ProjectComments(f.storage);
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(comments.search(A, ['ballast'], 10, { shared: true, signal: preAborted.signal }), { name: 'AbortError' });
+    assert.equal(comments.cacheStats().parsedTotal, 0);
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setImmediate> | undefined;
+    const abortOnceParsingYields = () => {
+      if (comments.cacheStats().parsedTotal > 0) controller.abort();
+      else timer = setImmediate(abortOnceParsingYields);
+    };
+    timer = setImmediate(abortOnceParsingYields);
+    try {
+      await assert.rejects(comments.search(A, ['ballast'], 10, { shared: true, signal: controller.signal }), { name: 'AbortError' });
+    } finally {
+      if (timer) clearImmediate(timer);
+    }
+    assert.equal(comments.cacheStats().parsedTotal, 64);
+    assert.deepEqual(comments.cacheStats().projects, []);
+  } finally { await f.close(); }
+});
+
+test('global search: client-aborted request returns 499 instead of truncated 200', async () => {
+  const f = await fixture();
+  try {
+    await f.drawing(A, 'a1', 'A-100', documentData([comment([round(1, 'Ballast pump')])]));
+    f.member(A, 'reviewer');
+    const controller = new AbortController();
+    controller.abort();
+    const response = await f.hub.router.handle(new Request('http://127.0.0.1:' + f.hub.port + '/api/search/comments?q=ballast&project=' + A, {
+      headers: {
+        'X-Auth-Token': f.signer.signUser('pahub', { sub: 'reviewer', username: 'reviewer', name: 'Name reviewer', role: 'reviewer' }),
+        Origin: 'https://pahub.kjxing.com',
+      },
+      signal: controller.signal,
+    }));
+    assert.equal(response.status, 499);
+    assert.deepEqual(await response.json(), { error: 'Search aborted' });
   } finally { await f.close(); }
 });
