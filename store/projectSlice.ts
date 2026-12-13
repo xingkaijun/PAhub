@@ -3,7 +3,8 @@ import { applyConfigConflicts, buildConfigPatch, describeConfigConflicts, record
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
 import { mergeProjectPreservingDirty } from '../lib/merge-project';
 import { calculateDeadline, projectDateKey } from '../lib/deadline';
-import { buildDrawingPatch, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
+import { buildDrawingPatch, diffRemarks, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
+import { createClientUuid } from '../lib/client-uuid';
 import { describeDrawingConflicts } from '../lib/project-save';
 import { revertDuplicateCustomIds } from '../lib/drawing-id';
 import { noteOwnSave } from '../lib/own-saves';
@@ -137,7 +138,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         throw new Error('Save changes to the selected drawings before applying a bulk status.');
       return { id, rev: row.rev };
     });
-    const batchId = crypto.randomUUID();
+    const batchId = createClientUuid();
     const statusEdits = updates.map(({ id }) => ({ id, changes: Object.fromEntries(statusFields.map(key => [key, undefined])) }));
     const before = captureFields(drawings, statusEdits);
     set({ bulkBusy: true });
@@ -239,8 +240,15 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     const projectId = conflict.projectId;
     // Edit on top of the latest server copy so the next save carries its revision and does not conflict again.
     await get().refreshProjectPreservingDirty(projectId).catch(() => 0);
+    if (get().activeProjectId !== projectId || get().saveConflict !== conflict) return false;
+    const rows = indexDrawings(currentRows(projectId));
     const byDrawing = new Map<string, Record<string, unknown>>();
-    for (const value of conflict.mine) byDrawing.set(value.drawingId, { ...(byDrawing.get(value.drawingId) || {}), [value.field]: value.mine });
+    for (const value of conflict.mine) {
+      const row = rows.get(value.drawingId);
+      if (!row) continue;
+      const mine = value.remarkOps ? replayRemarkOps(row.remarks || [], value.remarkOps) : value.mine;
+      byDrawing.set(row.id, { ...byDrawing.get(row.id), [value.field]: mine });
+    }
     for (const [id, updates] of byDrawing) get().updateDrawing(id, updates as Partial<Drawing>);
     set({ saveConflict: null });
     return get().saveProject(projectId, { manual: true });
@@ -343,7 +351,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       projects: [
         ...state.data.projects,
         {
-          id: crypto.randomUUID(),
+          id: createClientUuid(),
           name,
           localOnly: true,
           drawings: [],
@@ -624,7 +632,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         const actual = state.session?.mode === 'kjx' && base ? new Set([...fields].filter(field => !Object.hasOwn(base.values,field) || !sameValue(d[field],base.values[field]))) : fields;
         return buildDrawingPatch(d,actual,base);
       }).filter(patch => state.session?.mode !== 'kjx' || Object.keys(patch.changes).length || Object.values(patch.remarkOps || {}).some(items => items.length));
-      const payload: DeltaPayload = { projectName: project.name, ...(state.session?.mode==='kjx'?{saveRequestId:crypto.randomUUID()}:{}) };
+      const payload: DeltaPayload = { projectName: project.name, ...(state.session?.mode==='kjx'?{saveRequestId:createClientUuid()}:{}) };
       if (deletedDrawingSnapshot.size) {
         payload.deletedDrawingIds = [...deletedDrawingSnapshot];
         payload.deletedDrawingRevisions = Object.fromEntries(Object.entries(deletedRevisionSnapshot).filter(([id]) => deletedDrawingSnapshot.has(id)));
@@ -784,6 +792,17 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       const failure=saveFailure(err),attempts=(previousStatus?.attempts || 0)+1;
       status({phase:'failed',lastSuccess:previousStatus?.lastSuccess,attempts,failure,reason:failureText(failure)+(err instanceof ApiError?' (HTTP '+err.status+')':''),...(retryable(failure)?{retryAt:Date.now()+retryDelay(attempts)}:{})});
       if(!retryable(failure) && failure!=='login' && failure!=='oversize')set(current=>{const pendingSaves={...current.pendingSaves};delete pendingSaves[projectId];return{pendingSaves};});
+      // A resolved 409 still returns false and shows its notice, but must not block future edits.
+      const settleConflict = (reason: string, unresolved = false) => {
+        if (get().activeProjectId !== projectId) return;
+        if (!unresolved && !get().hasUnsavedChanges()) {
+          status({ phase: 'saved', attempts: 0, lastSuccess: previousStatus?.lastSuccess });
+          editSnapshots.get(get)?.delete(projectId);
+          return;
+        }
+        status({ phase: 'failed', failure: 'conflict', reason, lastSuccess: previousStatus?.lastSuccess,
+          ...(unresolved ? { attempts } : { attempts: 0, retryAt: Date.now() + 3000 }) });
+      };
       if (err instanceof ApiError && err.status === 409 && err.data?.code === 'DUPLICATE_CUSTOM_ID') {
         const duplicates = Array.isArray(err.data.duplicates) ? err.data.duplicates as Array<{ id: string; customId?: string }> : [];
         const ids = [...new Set(duplicates.map(d => d.customId).filter(Boolean))];
@@ -812,8 +831,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         // 载入别人刚占用的 ID 等最新数据（不覆盖仍在编辑的字段）
         void get().refreshProjectPreservingDirty(projectId).catch(e => console.warn('[Save] Refresh after duplicate ID failed', e));
         // 还有无法退回的重复 ID 时不自动重试，否则会一直 409
-        const retry = !unresolved.length && get().hasUnsavedChanges();
-        status({phase:'failed',failure:'conflict',reason:message,attempts:retry?0:attempts,lastSuccess:previousStatus?.lastSuccess,...(retry?{retryAt:Date.now()+3000}:{})});
+        settleConflict(message, unresolved.length > 0);
         return false;
       }
       if (err instanceof ApiError && err.status === 409 && err.data?.code === 'DELETE_CONFLICT' && Array.isArray(err.data.conflicts)) {
@@ -831,8 +849,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
               ? {...p,drawings:[...p.drawings,...[...changed.values()].filter(d=>!p.drawings.some(row=>row.id===d.id))]} : p)},
           };
         });
-        const retry = get().activeProjectId === projectId && get().hasUnsavedChanges();
-        status({phase:'failed',failure:'conflict',reason:message,attempts:retry?0:attempts,lastSuccess:previousStatus?.lastSuccess,...(retry?{retryAt:Date.now()+3000}:{})});
+        settleConflict(message);
         return false;
       }
       if (err instanceof ApiError && err.status === 409 && (err.data?.code === 'DRAWING_CONFLICT' || err.data?.code === 'CONFIG_CONFLICT') && Array.isArray(err.data.conflicts)) {
@@ -860,8 +877,17 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             }
             const merged = { ...d } as Drawing;
             const discard = new Set(conflict.fields as (keyof Drawing)[]);
-            for (const field of discard) if (!sameValue((d as any)[field], (conflict.current as any)[field]))
-              mine.push({ drawingId: d.id, label: d.customId || d.drawingNo || d.id, field, mine: (d as any)[field], theirs: (conflict.current as any)[field] });
+            for (const field of discard) {
+              if (sameValue(d[field], conflict.current[field])) continue;
+              const value: SaveConflictValue = { drawingId: d.id, label: d.customId || d.drawingNo || d.id, field, mine: d[field], theirs: conflict.current[field] };
+              if (field === 'remarks') {
+                const before = nextBase[d.id]?.values.remarks;
+                if (!Array.isArray(before)) continue; // No baseline: never infer removals from a stale snapshot.
+                value.remarkOps = diffRemarks(before, d.remarks || []);
+                if (!Object.keys(value.remarkOps).length) continue;
+              }
+              mine.push(value);
+            }
             for (const field of discard) (merged as any)[field] = (conflict.current as any)[field];
             const remaining = new Set([...(nextFields[d.id] || [])].filter(f => !discard.has(f)));
             if (remaining.size) {
@@ -886,7 +912,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         });
         // 载入别人的其他改动（不覆盖仍在编辑的字段）
         void get().refreshProjectPreservingDirty(projectId).catch(e => console.warn('[Save] Refresh after conflict failed', e));
-        if(get().hasUnsavedChanges())status({phase:'failed',failure:'conflict',reason:failureText('conflict'),attempts:0,lastSuccess:previousStatus?.lastSuccess,retryAt:Date.now()+3000});
+        settleConflict(failureText('conflict'));
         return false;
       }
       if (get().session?.mode === 'kjx' && err instanceof ApiError && err.status === 403) {

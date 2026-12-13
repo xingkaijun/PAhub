@@ -46,13 +46,11 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
   const [result, setResult] = useState<CommentSearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submit = useRef<(() => void) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const trimmed = query.replace(/\s+/g, ' ').trim();
   const tooShort = Array.from(trimmed).length < SEARCH_MIN_LENGTH;
-  // Text the user confirmed with Enter; it runs without waiting for the debounce.
-  const [submitted, setSubmitted] = useState('');
-  const delay = submitted === trimmed ? 0 : includeOthers ? ALL_DEBOUNCE_MS : DEBOUNCE_MS;
 
   // The parent dialog's showModal() runs after this child's effects and moves focus; focus the input afterwards.
   useEffect(() => { const frame = requestAnimationFrame(() => inputRef.current?.focus()); return () => cancelAnimationFrame(frame); }, []);
@@ -64,18 +62,30 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
     if (tooShort) { setResult(null); setError(null); setLoading(false); return; }
     const controller = new AbortController();
     setLoading(true);
-    const timer = setTimeout(() => {
+    // Enter can flush a pending debounce or retry a failure, never duplicate an in-flight read.
+    const run = () => {
+      clearTimeout(timer);
+      submit.current = null;
+      setLoading(true);
+      setError(null);
       searchComments(trimmed, projectId, includeOthers, controller.signal)
-        .then(data => { setResult(data); setError(null); })
+        .then(data => {
+          if (controller.signal.aborted) return;
+          setResult(data);
+          if (data.failedProjects.length || data.partialProjects?.length) submit.current = run;
+        })
         .catch(reason => {
           if (controller.signal.aborted) return;
+          submit.current = run;
           setResult(null);
           setError(reason instanceof Error ? reason.message : String(reason));
         })
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    }, delay);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [trimmed, tooShort, projectId, includeOthers, delay]);
+    };
+    const timer = setTimeout(run, includeOthers ? ALL_DEBOUNCE_MS : DEBOUNCE_MS);
+    submit.current = run;
+    return () => { submit.current = null; clearTimeout(timer); controller.abort(); };
+  }, [trimmed, tooShort, projectId, includeOthers]);
 
   const totalMatches = useMemo(() => result?.projects.reduce((sum, project) => sum + project.total, 0) ?? 0, [result]);
 
@@ -106,9 +116,7 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
               onKeyDown={event => {
                 if (event.key !== 'Enter' || event.nativeEvent.isComposing || tooShort) return;
                 event.preventDefault();
-                // Already showing (or fetching) this text and scope: nothing to do.
-                if (submitted === trimmed || (!loading && result?.query === trimmed && (result.scope === 'all') === includeOthers)) return;
-                setSubmitted(trimmed);
+                submit.current?.();
               }}
               placeholder="Comment or reply text, drawing no., tag, person…"
               aria-label="Search technical comments"
@@ -150,7 +158,21 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
                   <AlertTriangle size={14} aria-hidden="true" /> Could not search: {result.failedProjects.map(project => project.projectName).join(', ')}
                 </p>
               )}
-              {result.projects.length === 0 && <p className="gsEmpty">No comments match “{result.query}”.</p>}
+              {!!result.partialProjects?.length && (
+                <p className="gsError" role="alert">
+                  <AlertTriangle size={14} aria-hidden="true" /> Search results are incomplete:{' '}
+                  {result.partialProjects.map(project =>
+                    project.projectName + ' has ' + project.unreadablePcfDrawings + ' unreadable PCF drawing' + (project.unreadablePcfDrawings === 1 ? '' : 's')
+                  ).join('; ')}
+                </p>
+              )}
+              {result.projects.length === 0 && (
+                <p className="gsEmpty">
+                  {result.failedProjects.length > 0 || (result.partialProjects?.length ?? 0) > 0
+                    ? 'No matches in the comments that could be read.'
+                    : <>No comments match “{result.query}”.</>}
+                </p>
+              )}
               {result.projects.map(project => (
                 <section key={project.projectId} className="gsGroup" aria-label={project.projectName}>
                   <header className="gsGroupHead">

@@ -49,7 +49,13 @@ async function fixture(mode: 'kjx' | 'legacy' = 'kjx') {
     assert.equal(response.status, 200, await response.clone().text());
     return await response.json() as CommentSearchResponse;
   };
-  return { hub, db, dir, storage, drawing, member, request, search, close: async () => {
+  const brokenDrawing = async (p: string, id: string, no: string) => {
+    db.prepare('INSERT INTO drawings(id,project_id,drawing_no,title,discipline,status,current_round) VALUES (?,?,?,?,?,?,?)').run(id, p, no, 'Title ' + no, 'Hull', 'Under Review', 'A');
+    const file = storage.file(p, id);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '{"schemaVersion":"1.0","comments":');
+  };
+  return { hub, db, dir, storage, drawing, brokenDrawing, member, request, search, close: async () => {
     await hub.close(); await rm(dir, { recursive: true, force: true });
     for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   } };
@@ -98,6 +104,40 @@ test('global search: current scope, all accessible projects, AND terms, earlier 
     // Administrators search every project.
     const admin = await f.search('ballast pump', A, 'all', 'admin');
     assert.deepEqual(admin.projects.map(p => p.projectId), [A, B, C]);
+  } finally { await f.close(); }
+});
+
+test('global search: unreadable PCFs yield partialProjects without dropping usable matches', async () => {
+  const f = await fixture();
+  try {
+    await f.drawing(A, 'a1', 'A-100', documentData([comment([round(1, 'Ballast pump location sketch')])]));
+    await f.drawing(A, 'a2', 'A-200', documentData([]));
+    await f.brokenDrawing(A, 'a-broken', 'A-300');
+    f.db.prepare('INSERT INTO drawings(id,project_id) VALUES (?,?)').run('a-no-pcf', A);
+    await f.drawing(B, 'b1', 'B-100', documentData([]));
+    await f.brokenDrawing(B, 'b-broken', 'B-200');
+    f.member(A, 'reviewer'); f.member(B, 'reviewer');
+
+    const current = await f.search('ballast pump', A);
+    assert.deepEqual(current.projects.map(p => [p.projectId, p.total]), [[A, 1]]);
+    assert.deepEqual(current.partialProjects, [{ projectId: A, projectName: 'Alpha Vessel', unreadablePcfDrawings: 1 }]);
+    assert.deepEqual(current.failedProjects, []);
+
+    const all = await f.search('ballast pump', A, 'all');
+    assert.equal(all.searchedProjects, 2);
+    // The matching project stays in `projects`; B has zero matches but still reports its broken PCF.
+    assert.deepEqual(all.projects.map(p => [p.projectId, p.projectName, p.total]), [[A, 'Alpha Vessel', 1]]);
+    assert.deepEqual(all.partialProjects, [
+      { projectId: A, projectName: 'Alpha Vessel', unreadablePcfDrawings: 1 },
+      { projectId: B, projectName: 'Bravo Vessel', unreadablePcfDrawings: 1 },
+    ]);
+
+    // Clean projects omit the optional field entirely.
+    await f.drawing(C, 'c1', 'C-100', documentData([comment([round(1, 'Ballast pump capacity')])]));
+    f.member(C, 'reviewer');
+    const clean = await f.search('ballast pump', C);
+    assert.equal(clean.projects[0].total, 1);
+    assert.equal('partialProjects' in clean, false);
   } finally { await f.close(); }
 });
 

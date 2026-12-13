@@ -91,6 +91,7 @@ export const DailyLogReport: React.FC = () => {
     const [nextCursor, setNextCursor] = useState<string>();
     const [refreshVersion, setRefreshVersion] = useState(0);
     const generation = useRef(0), loadingMore = useRef(false), queryKey = useRef(''), loadedOnce = useRef(false);
+    const newestId = useRef<string | undefined>(undefined);
 
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -157,13 +158,23 @@ export const DailyLogReport: React.FC = () => {
         loadAuditLog(activeProjectId, fromISO, toISO).then(result => {
             if (cancelled || version !== generation.current) return;
             if (merge) {
-                if (!result.error) setServerEntries(entries => mergeNewest(entries, result.entries));
+                if (!result.error) {
+                    // A full page of new events may leave a gap before the previously loaded rows.
+                    // Only restart pagination when the fresh page no longer reaches the old head.
+                    if (result.nextCursor && !result.entries.some(entry => entry.id === newestId.current)) {
+                        generation.current++;
+                        setNextCursor(result.nextCursor);
+                        setServerTruncated(result.truncated);
+                    }
+                    setServerEntries(entries => mergeNewest(entries, result.entries));
+                }
             } else {
                 setServerEntries(result.entries);
                 setServerTruncated(result.truncated);
                 setNextCursor(result.nextCursor);
                 loadedOnce.current = !result.error;
             }
+            if (!result.error) newestId.current = result.entries[0]?.id;
             setServerError(result.error || null);
             setServerLoading(false);
         });

@@ -40,6 +40,8 @@ export interface CommentSearchResponse {
   projects: CommentSearchProject[];
   /** Projects whose comments could not be read; names only, never paths or errors. */
   failedProjects: Array<{ projectId: string; projectName: string }>;
+  /** Projects with unreadable PCFs; omitted unless at least one drawing could not be parsed. */
+  partialProjects?: Array<{ projectId: string; projectName: string; unreadablePcfDrawings: number }>;
   generatedAt: string;
 }
 

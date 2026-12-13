@@ -46,6 +46,22 @@ export function diffRemarks(before: Remark[], after: Remark[]): RemarkOps {
   return ops;
 }
 
+// Rebase just the user's edits, not their old list, onto the latest drawing.
+export function replayRemarkOps(current: Remark[], ops: RemarkOps): Remark[] {
+  const rows = new Map(current.map(r => [r.id, r]));
+  for (const { id } of ops.remove || []) rows.delete(id);
+  for (const change of ops.update || []) {
+    const row = rows.get(change.id);
+    if (!row) continue;
+    const updated = { ...row };
+    if (change.content !== undefined && change.content !== change.base?.content) updated.content = change.content;
+    if (change.resolved !== undefined && change.resolved !== change.base?.resolved) updated.resolved = change.resolved;
+    rows.set(row.id, updated);
+  }
+  for (const added of ops.add || []) if (!rows.has(added.id)) rows.set(added.id, added);
+  return [...rows.values()];
+}
+
 // PATCH body for one dirty drawing: changed fields only, plus the revision and
 // pre-edit values the server checks them against. Remarks go as id-based ops.
 export function buildDrawingPatch(drawing: Drawing, fields: Set<keyof Drawing>, base?: DirtyDrawingBase[string]): DrawingPatch {

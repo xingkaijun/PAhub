@@ -19,6 +19,8 @@ try {
   const initial = read();
   browser = await chromium.launch({ headless:true, channel:process.env.PAHUB_BROWSER_CHANNEL || 'chromium' });
   const page = await browser.newPage();
+  // Non-localhost HTTP origins expose getRandomValues, but not randomUUID.
+  await page.addInitScript(() => Object.defineProperty(window.crypto, 'randomUUID', { value: undefined }));
   page.setDefaultTimeout(10000);
   page.on('dialog',dialog=>dialog.accept());
   await page.goto('http://127.0.0.1:'+hub.port+'/?project='+P);

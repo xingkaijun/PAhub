@@ -60,7 +60,7 @@ export function registerSearchRoutes(router: Router, comments: ProjectComments, 
     const slot = scope === 'all' ? gate.acquire(user?.id ?? '') : undefined;
     if (scope === 'all' && !slot) return errorResponse('Too many searches across projects are running. Try again in a few seconds.', 429, { 'Retry-After': '3' });
     const signal = slot ? AbortSignal.any([ctx.request.signal, slot.signal]) : ctx.request.signal;
-    const projects: CommentSearchProject[] = [], failedProjects: CommentSearchResponse['failedProjects'] = [];
+    const projects: CommentSearchProject[] = [], failedProjects: CommentSearchResponse['failedProjects'] = [], partialProjects: CommentSearchResponse['partialProjects'] = [];
     try {
       // Sequential on purpose: a cold project parses every PCF, so bound CPU and memory per request.
       for (const project of targets) {
@@ -70,6 +70,7 @@ export function registerSearchRoutes(router: Router, comments: ProjectComments, 
           // Only the project being viewed fills the shared Comments register caches.
           const found = await comments.search(project.id, parsed.terms, isCurrent ? CURRENT_LIMIT : OTHER_LIMIT, { shared: isCurrent, signal });
           if (found.total) projects.push({ projectId: project.id, projectName: project.name, current: isCurrent, total: found.total, results: found.results });
+          if (found.coverage.unreadablePcfDrawings > 0) partialProjects.push({ projectId: project.id, projectName: project.name, unreadablePcfDrawings: found.coverage.unreadablePcfDrawings });
         } catch (error) {
           if ((error as Error)?.name === 'AbortError') break;
           console.error('Global comment search failed for a project:', (error as Error)?.message);
@@ -78,7 +79,7 @@ export function registerSearchRoutes(router: Router, comments: ProjectComments, 
       }
     } finally { slot?.release(); }
     if (slot?.signal.aborted) return errorResponse('Replaced by a newer search', 409);
-    const body: CommentSearchResponse = { query: parsed.query, terms: parsed.terms, scope, searchedProjects: targets.length, projects, failedProjects, generatedAt: new Date().toISOString() };
+    const body: CommentSearchResponse = { query: parsed.query, terms: parsed.terms, scope, searchedProjects: targets.length, projects, failedProjects, ...(partialProjects.length ? { partialProjects } : {}), generatedAt: new Date().toISOString() };
     return Response.json(body, { headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   } });
 }

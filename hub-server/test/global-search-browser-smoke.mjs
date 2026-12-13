@@ -76,6 +76,39 @@ try {
   assert.equal(await dialog.getByText('SRCH-C-300').count(), 0);
   await dialog.screenshot({ path: 'hub-server/test/artifacts/global-search-all.png' });
 
+  // Enter failure and retry: a failed request must leave the same keyword searchable.
+  let attempts = 0;
+  await page.route('**/api/search/comments*', async route => {
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 429, json: { error: 'Too many searches' } });
+    if (attempts === 2) return route.abort('connectionrefused');
+    if (attempts === 3) return route.fulfill({ status: 409, json: { error: 'Replaced by a newer search' } });
+    return route.continue();
+  });
+  await input.fill('foundation');
+  await input.press('Enter');
+  await dialog.getByText('Search failed: Too many searches').waitFor();
+  await input.press('Enter');
+  await dialog.getByText(/Search failed: Failed to fetch/i).waitFor();
+  await input.press('Enter');
+  await dialog.getByText('Search failed: Replaced by a newer search').waitFor();
+  await input.press('Enter');
+  await dialog.getByText('1 comment found in 2 projects').waitFor();
+  assert.equal(attempts, 4);
+  await page.unroute('**/api/search/comments*');
+
+  // Corrupt and then repair a fixture PCF. Partial responses support retry too.
+  const file = storage.file(B, 'search-b1'), original = await readFile(file);
+  await writeFile(file, '{');
+  await input.fill('capacity');
+  await input.press('Enter');
+  await dialog.getByText(/Search results are incomplete: Bravo Vessel has 1 unreadable PCF drawing/).waitFor();
+  await dialog.getByText('No matches in the comments that could be read.').waitFor();
+  await writeFile(file, original);
+  await input.press('Enter');
+  await dialog.getByText('1 comment found in 2 projects').waitFor();
+  assert.equal(await dialog.getByRole('alert').count(), 0);
+
   // Arrow keys move from the input into the results.
   await input.focus(); await page.keyboard.press('ArrowDown');
   assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('gsHit')), true);

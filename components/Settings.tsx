@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { format } from 'date-fns';
+import { resolveAssignee } from '../lib/assignee-display';
 import { downloadProjectBackup, parseProjectBackup } from '../services/data/localProjectFile';
 import { calculateDeadline, reviewCycleDays } from '../lib/deadline';
 import { projectsApi } from '../services/api/projectsApi';
@@ -636,9 +637,8 @@ export const Settings: React.FC = () => {
                 <tbody>
                   {activeDisciplines.map(d => {
                     const stored = (activeSettings.disciplineDefaults || {})[d] || '';
-                    const selected = roster.find(
-                      person => (kjx ? person.id : person.name) === stored || person.id === stored || person.name === stored
-                    );
+                    const leadId = resolveAssignee(stored, roster).id;
+                    const selected = roster.find(person => person.id === leadId);
                     return (
                       <tr key={d}>
                         <th scope="row" className="paConfigLeadDisc">

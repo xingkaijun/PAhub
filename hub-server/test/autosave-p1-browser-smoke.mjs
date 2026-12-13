@@ -34,13 +34,21 @@ try{
  await page.locator('button[title="Daily Change Log"]').click();await page.getByRole('heading',{name:'Daily Logs',exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Local',exact:true}).count(),0);await page.getByRole('button',{name:'Raw entries',exact:true}).waitFor();
  // 505 real server audit rows establish Load more and export scope.
- const stamp=new Date().toISOString();const insert=hub.db.prepare("INSERT INTO audit_log(table_name,row_id,project_id,action,detail,created_at,actor_id,actor_name) VALUES('drawings',?,?,'COMMENTS',?,?,?,?)");
+ const stamp=await page.evaluate(()=>new Date().toISOString());const insert=hub.db.prepare("INSERT INTO audit_log(table_name,row_id,project_id,action,detail,created_at,actor_id,actor_name) VALUES('drawings',?,?,'COMMENTS',?,?,?,?)");
  for(let i=0;i<505;i++)insert.run(D,P,JSON.stringify({from:{total:i,open:i},to:{total:i+1,open:i+1},drawingNo:'P1-'+i,customId:'P1-'+i}),stamp,'manager','Manager');
- await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.getByRole('button',{name:'Load more',exact:true}).waitFor();await page.getByRole('button',{name:'Load more',exact:true}).click();await page.waitForFunction(()=>![...document.querySelectorAll('button')].some(b=>b.textContent==='Load more'));
+ const more=page.getByRole('button',{name:'Load more',exact:true});
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await more.click();
+ await page.getByText('505 Events',{exact:true}).waitFor();
+ assert.equal(await more.count(),0);
  let auditCalls=0;page.on('request',request=>{if(request.url().includes('/audit?'))auditCalls++;});
+ insert.run(D,P,JSON.stringify({from:{total:505,open:505},to:{total:506,open:506}}),stamp,'manager','Manager');
  hub.pcf.realtime.projectChanged(P,D,['project-data']);hub.pcf.realtime.projectChanged(P,D,['project-data']);
  // Allow the SSE frames to arrive, then advance only the throttle clock.
- await page.waitForTimeout(100);await page.clock.fastForward(1100);await page.getByRole('button',{name:'Load more',exact:true}).waitFor();assert.ok(auditCalls<=1,'SSE bursts cause at most one audit refresh');
+ await page.waitForTimeout(100);await page.clock.fastForward(1100);
+ await page.getByText('506 Events',{exact:true}).waitFor();
+ assert.equal(await more.count(),0,'live refresh keeps previously loaded pages');
+ assert.equal(auditCalls,1,'SSE bursts cause one audit refresh');
  await page.screenshot({path:'hub-server/test/artifacts/autosave-p1-daily-server.png',fullPage:true});
  await page.getByRole('button',{name:'Tracker',exact:true}).click();const mine=page.getByRole('button',{name:'Manager',exact:true}).first();await mine.waitFor();
  let trackerMode='fail',trackerCalls=0,trackerRelease;const trackerGate=new Promise(resolve=>trackerRelease=resolve);

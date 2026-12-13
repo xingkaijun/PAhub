@@ -1,12 +1,12 @@
 import type {SaveStatus,RetryOptions} from '../lib/save-control';
 import type { StateCreator } from 'zustand';
 import type { SessionStatus } from '../services/api/sessionApi';
-import type { AppData, Project, Drawing, AppSettings, ProjectConfig, ReviewTrackerData, AuditEntry } from '../types';
+import type { AppData, Project, Drawing, AppSettings, ProjectConfig, ReviewTrackerData, AuditEntry, RemarkOps } from '../types';
 import type { DirtyDrawingBase, DirtyDrawingFields } from '../lib/drawing-fields';
 import type { DirtyConfBase } from '../lib/project-config';
 import type { SentDrawingExpectation, SendVerification } from '../lib/review-tracker';
 /** One field the user lost in a save conflict: their value and the one that won. */
-export interface SaveConflictValue { drawingId: string; label: string; field: string; mine: unknown; theirs: unknown }
+export interface SaveConflictValue { drawingId: string; label: string; field: string; mine: unknown; theirs: unknown; remarkOps?: RemarkOps }
 
 export interface AuditLogResult {
   entries: AuditEntry[];
