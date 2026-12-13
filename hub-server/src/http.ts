@@ -3,7 +3,7 @@ import { stat, realpath, readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { Readable } from 'node:stream';
+import { Readable, Writable, type Transform } from 'node:stream';
 import { promisify } from 'node:util';
 import { brotliCompress, createBrotliCompress, createGzip, gzip, constants as zlib } from 'node:zlib';
 
@@ -57,6 +57,35 @@ function addVary(res: ServerResponse) {
   const current = String(res.getHeader('Vary') || '');
   if (!/(^|,)\s*accept-encoding\s*(,|$)/i.test(current)) res.setHeader('Vary', current ? current + ', Accept-Encoding' : 'Accept-Encoding');
 }
+// Pipe through a sink so upstream errors before first flush leave `res` intact for an error response.
+async function pipeToResponse(source: Readable, res: ServerResponse, transform?: Transform) {
+  let drainCb: (() => void) | undefined;
+  const sink = new Writable({
+    write(chunk, _encoding, callback) {
+      if (res.destroyed) { callback(new Error('Response destroyed')); return; }
+      if (res.write(chunk)) callback();
+      else {
+        drainCb = () => { drainCb = undefined; callback(); };
+        res.once('drain', drainCb);
+      }
+    },
+    final(callback) {
+      if (res.destroyed) callback();
+      else res.end(callback);
+    },
+  });
+  const onClose = () => {
+    if (drainCb) { res.off('drain', drainCb); drainCb = undefined; }
+    sink.destroy();
+  };
+  res.once('close', onClose);
+  try {
+    if (transform) await pipeline(source, transform, sink);
+    else await pipeline(source, sink);
+  } finally {
+    res.off('close', onClose);
+  }
+}
 export async function sendFetch(response: Response, req: IncomingMessage, res: ServerResponse) {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => res.setHeader(key, value));
@@ -72,7 +101,7 @@ export async function sendFetch(response: Response, req: IncomingMessage, res: S
         const compressor = encoding === 'br'
           ? createBrotliCompress({params:{[zlib.BROTLI_PARAM_QUALITY]:5}})
           : createGzip({level:6});
-        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), compressor, res);
+        await pipeToResponse(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), res, compressor);
         return;
       }
       const body = Buffer.from(await response.arrayBuffer());
@@ -86,7 +115,7 @@ export async function sendFetch(response: Response, req: IncomingMessage, res: S
       return;
     }
   }
-  await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), res);
+  await pipeToResponse(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), res);
 }
 const staticCache = new Map<string, { mtimeMs: number; size: number; body: Buffer }>();
 const STATIC_CACHE_LIMIT = 64;

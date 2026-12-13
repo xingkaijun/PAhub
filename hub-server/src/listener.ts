@@ -56,7 +56,10 @@ export async function listenHub(router: Router, config: ReturnType<typeof readCo
    }else await serveStatic(req,res,config.distDir,url.pathname);
   })().catch((error:unknown)=>{
    if(res.destroyed && (error as {code?:string})?.code==='ERR_STREAM_PREMATURE_CLOSE')return;
-   if(res.headersSent)res.destroy();else void sendFetch(caughtError(error),req,res);
+   if(res.headersSent)res.destroy();else{
+    for(const name of res.getHeaderNames())res.removeHeader(name);
+    void sendFetch(caughtError(error),req,res);
+   }
   });
  });
  await new Promise<void>((resolve,reject)=>{

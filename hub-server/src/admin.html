@@ -663,7 +663,18 @@
       }
     }
 
-    function exportFullDb() {
+    async function exportFullDb() {
+      try {
+        const res = await fetch('/api/session', { cache: 'no-store' });
+        if (!res.ok || !(await res.json()).admin) {
+          if (window.PAHUB_ADMIN_KJX) location.assign('/');
+          else showLogin();
+          return;
+        }
+      } catch (e) {
+        alert('Export failed: ' + e.message);
+        return;
+      }
       const link = document.createElement('a');
       link.href = '/api/admin/api/export';
       link.download = 'papc_db_export_' + new Date().toISOString().slice(0, 10) + '.json';
