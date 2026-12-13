@@ -82,8 +82,15 @@ export class AdminApi {
       }
     } finally {reader.close();}
   }
-  private async *exportProjects(reader: DatabaseSync, ids: RecordValue[], exportedAt: string) {
+  private async *exportProjects(exportedAt: string) {
+    // A dedicated read transaction keeps every project in the same snapshot across yields.
+    // Open and begin inside the generator so unconsumed Responses do not leak an open reader/lock,
+    // while pre-flush errors during streaming still fail before headers are sent.
+    const reader = new DatabaseSync(this.dbPath, {readOnly:true});
     try {
+      reader.exec('PRAGMA busy_timeout = 5000');
+      reader.exec('BEGIN');
+      const ids = reader.prepare('SELECT id FROM projects ORDER BY name COLLATE NOCASE ASC').all();
       yield Buffer.from(`{"exportedAt":${JSON.stringify(exportedAt)},"projectCount":${ids.length},"projects":[`);
       for (const [index, row] of ids.entries()) {
         await nextTurn();
@@ -217,30 +224,14 @@ export class AdminApi {
     }
     if (pathname==='/admin/api/export' && request.method==='GET') {
       const exportedAt = new Date().toISOString();
-      // A dedicated read transaction keeps every project in the same snapshot across yields.
-      // Open and begin synchronously so setup errors fail with HTTP 500 JSON before streaming starts.
-      const reader = new DatabaseSync(this.dbPath, {readOnly:true});
-      let ids: RecordValue[];
-      try {
-        reader.exec('PRAGMA busy_timeout = 5000');
-        reader.exec('BEGIN');
-        ids = reader.prepare('SELECT id FROM projects ORDER BY name COLLATE NOCASE ASC').all();
-      } catch (error) {
-        try { reader.close(); } catch { /* already closed */ }
-        throw error;
-      }
-      const projects = this.exportProjects(reader, ids, exportedAt);
+      const projects = this.exportProjects(exportedAt);
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           const chunk = await projects.next();
           if (chunk.done === true) controller.close();
           else controller.enqueue(chunk.value);
         },
-        async cancel() {
-          try { await projects.return(); } finally {
-            try { reader.close(); } catch { /* already closed */ }
-          }
-        },
+        async cancel() { await projects.return(); },
       }, {highWaterMark:0});
       return new Response(body, {headers:{
         'Content-Type':'application/json',

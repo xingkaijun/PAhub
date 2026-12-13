@@ -4,9 +4,14 @@ import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { createHub } from '../src/app.ts';
 import { AdminApi } from '../src/admin-api.ts';
+import { initializeSchema } from '../src/database.ts';
+import { PcfStorage } from '../src/pcf-storage.ts';
+import { PcfRealtime } from '../src/pcf-realtime.ts';
+import { ProjectWriter } from '../src/project-write.ts';
 
 const keys = ['PORT', 'PAHUB_DATA_DIR', 'PAPC_DB_PATH', 'PAPC_DIST_DIR', 'API_TOKEN', 'ADMIN_PASSWORD'];
 const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
@@ -92,13 +97,13 @@ test('/api/admin/api/export sets security/cache headers and streams valid JSON u
   }
 });
 
-test('export setup failure fails synchronously before streaming and pre-flush stream failure clears Content-Encoding', async () => {
+test('pre-flush export setup failure and streaming failure clear Content-Encoding and return clean 500 JSON', async () => {
   const hub = await createHub({ host: '127.0.0.1' });
   const base = 'http://127.0.0.1:' + hub.port;
   try {
     const cookie = await login(base, 'export-test-password');
 
-    // 1. Setup error (e.g. missing dbPath) fails before Response is returned -> clean 500 JSON.
+    // 1. Pre-flush setup error inside exportProjects (e.g. missing dbPath) fails before first yield -> clean 500 JSON without Content-Encoding.
     const brokenAdmin = new AdminApi(hub.db, path.join(dir, 'does-not-exist', 'missing.db'), { enabled: true, hasSession: () => true }, hub.writer);
     hub.router.add({
       pattern: /^\/api\/test-broken-export$/,
@@ -157,6 +162,27 @@ test('export setup failure fails synchronously before streaming and pre-flush st
     }
   } finally {
     await hub.close();
+  }
+});
+
+test('discarding /admin/api/export Response without consuming body does not hold a SQLite lock or block writes', async () => {
+  const nonWalDir = await mkdtemp(path.join(tmpdir(), 'pahub-export-nowal-'));
+  const nonWalPath = path.join(nonWalDir, 'papc.db');
+  const db = new DatabaseSync(nonWalPath);
+  const realtime = new PcfRealtime();
+  try {
+    initializeSchema(db);
+    const writer = new ProjectWriter(new PcfStorage(db, nonWalDir), realtime);
+    const admin = new AdminApi(db, nonWalPath, { enabled: true, hasSession: () => true }, writer);
+    const response = await admin.handle(new Request('http://pahub.local/api/admin/api/export'));
+    assert.equal(response.status, 200);
+    // Intentionally discard `response` without reading or cancelling `response.body`.
+    db.prepare('INSERT INTO reviewers (id, display_name) VALUES (?, ?)').run('rev-1', 'Reviewer 1');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM reviewers WHERE id = ?').get('rev-1')?.n, 1);
+  } finally {
+    realtime.close();
+    db.close();
+    await rm(nonWalDir, { recursive: true, force: true });
   }
 });
 
