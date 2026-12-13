@@ -147,3 +147,140 @@ test('ApiError keeps the parsed JSON body of a 409 response', async () => {
   const client = createApiClient({ origin: 'http://x', fetch: (async () => new Response(JSON.stringify({ code: 'DRAWING_CONFLICT', conflicts: [{ id: 'd' }], error: 'changed' }), { status: 409 })) as any });
   await assert.rejects(client.request('projects/p', { method: 'PATCH' }), (e: any) => e instanceof ApiError && e.status === 409 && e.message === 'changed' && e.data.conflicts[0].id === 'd');
 });
+
+test('Keep mine restores a remark edited locally after remote deletion', async t => {
+  const store = await storeFixture();
+  const db = openDatabase(':memory:');
+  const realtime = new PcfRealtime();
+  const writer = new ProjectWriter(new PcfStorage(db, ''), realtime);
+  t.after(() => { realtime.close(); db.close(); });
+  const project = () => getProjectDetail(db, 'p') as unknown as Project;
+  await writer.patch('p', { updatedDrawings: [{ id: 'd', changes: { remarks: [remark] } }] });
+  store.setState({
+    data: { ...store.getState().data, projects: [project()] },
+    refreshProjectPreservingDirty: store.getInitialState().refreshProjectPreservingDirty,
+  });
+  t.mock.method(projectsApi, 'loadProjectIfChanged', async () => project());
+  t.mock.method(projectsApi, 'loadReviewTrackerIfChanged', async () => null);
+  t.mock.method(projectsApi, 'saveDelta', async (id: string, payload: object) => {
+    try { return await writer.patch(id, payload); }
+    catch (e: any) { throw new ApiError(e.message, e.status, e.body); }
+  });
+  store.getState().updateDrawing('d', { remarks: [{ ...remark, content: 'local edited remark', resolved: true }] });
+  await writer.patch('p', { updatedDrawings: [{ id: 'd', remarkOps: { remove: [{ id: 'r1' }] } }] });
+  assert.equal(await store.getState().saveProject('p'), false);
+  assert.ok(store.getState().saveConflict?.mine?.[0].remarkOps);
+  assert.equal(await store.getState().keepMyConflictValues(), true);
+  const saved = project().drawings[0].remarks;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].id, 'r1');
+  assert.equal(saved[0].content, 'local edited remark');
+  assert.equal(saved[0].createdAt, remark.createdAt);
+  assert.equal(Boolean(saved[0].resolved), true);
+  assert.equal(store.getState().hasUnsavedChanges(), false);
+});
+
+test('Keep mine returns false and retains saveConflict if refresh fails', async t => {
+  const store = await storeFixture();
+  store.setState({
+    refreshProjectPreservingDirty: async () => { throw new Error('network error'); },
+  } as any);
+  const current = { ...initial, title: 'B title', rev: 'rev-b' };
+  t.mock.method(projectsApi, 'saveDelta', async () => {
+    throw new ApiError('conflict', 409, { code: 'DRAWING_CONFLICT', conflicts: [{ id: 'd', customId: '001', fields: ['title'], current }] });
+  });
+  store.getState().updateDrawing('d', { title: 'A title' });
+  assert.equal(await store.getState().saveProject('p'), false);
+  const conflictBefore = store.getState().saveConflict;
+  assert.ok(conflictBefore?.mine?.length);
+  assert.equal(await store.getState().keepMyConflictValues(), false);
+  assert.equal(store.getState().saveConflict, conflictBefore);
+});
+
+test('toggleRemarkStatus records field-level dirty state and baseline and sends remarkOps', async t => {
+  const store = await storeFixture();
+  let payload: any;
+  t.mock.method(projectsApi, 'saveDelta', async (_id: string, input: any) => {
+    payload = input;
+    return { success: true, verification: { ok: true, checked: 1, mismatched: [] }, drawings: [{ ...initial, remarks: [{ ...remark, resolved: true }], rev: 'rev-2' }] } as any;
+  });
+  store.getState().toggleRemarkStatus('d', 'r1');
+  const state = store.getState();
+  assert.ok(state._dirtyDrawingIds.has('d'));
+  assert.deepEqual([...state._dirtyDrawingFields.d], ['remarks']);
+  assert.deepEqual(state._dirtyDrawingBase.d, { rev: 'rev-1', values: { remarks: [remark] } });
+  assert.equal(await store.getState().saveProject('p'), true);
+  const sent = payload.updatedDrawings[0];
+  assert.deepEqual(sent.changes, {});
+  assert.equal(sent.baseRev, 'rev-1');
+  assert.deepEqual(sent.remarkOps, {
+    update: [{ id: 'r1', content: 'seed remark', resolved: true, base: { content: 'seed remark', resolved: false } }],
+  });
+});
+
+test('late 409 after switching activeProjectId does not corrupt new project dirty state or leave previous project stuck in conflict', async t => {
+  const store = await storeFixture();
+  const d1 = { ...initial, id: 'd1', customId: '001', title: 'p1 orig', rev: 'rev-1' } as Drawing;
+  const d2 = { ...initial, id: 'd2', customId: '002', title: 'p2 orig', rev: 'rev-2' } as Drawing;
+  const conf = { reviewers: [], disciplineDefaults: {}, roundACycle: 14, otherRoundsCycle: 7, holidays: [] };
+  store.setState({
+    activeProjectId: 'p1',
+    data: {
+      ...store.getState().data,
+      projects: [
+        { id: 'p1', name: 'P1', conf: { ...conf }, drawings: [d1] } as Project,
+        { id: 'p2', name: 'P2', conf: { ...conf }, drawings: [d2] } as Project,
+      ],
+    },
+  });
+  let releaseSave!: () => void;
+  const saveBlocked = new Promise<void>(resolve => { releaseSave = resolve; });
+  t.mock.method(projectsApi, 'saveDelta', async () => {
+    await saveBlocked;
+    throw new ApiError('conflict', 409, {
+      code: 'DRAWING_CONFLICT',
+      conflicts: [{ id: 'd1', customId: '001', fields: ['title'], current: { ...d1, title: 'p1 server', rev: 'rev-1b' } }],
+      confConflicts: [{ key: 'roundACycle', current: 10 }],
+    });
+  });
+
+  store.getState().updateDrawing('d1', { title: 'p1 mine' });
+  store.getState().updateProjectConfig('p1', { roundACycle: 20 });
+  const pendingSave = store.getState().saveProject('p1');
+
+  store.setState({
+    activeProjectId: 'p2',
+    _dirtyDrawingIds: new Set(),
+    _dirtyDrawingFields: {},
+    _dirtyDrawingBase: {},
+    _dirtyConf: false,
+    _dirtyConfKeys: new Set(),
+    _dirtyConfBase: {},
+    saveConflict: null,
+    error: null,
+  });
+  store.getState().updateDrawing('d2', { title: 'p2 mine' });
+  store.getState().updateProjectConfig('p2', { roundACycle: 30 });
+  const p2Before = store.getState();
+  const p2DirtyIds = [...p2Before._dirtyDrawingIds];
+  const p2DirtyFields = [...p2Before._dirtyDrawingFields.d2];
+  const p2DirtyBase = p2Before._dirtyDrawingBase.d2;
+
+  releaseSave();
+  assert.equal(await pendingSave, false);
+
+  const state = store.getState();
+  assert.deepEqual([...state._dirtyDrawingIds], p2DirtyIds);
+  assert.deepEqual([...state._dirtyDrawingFields.d2], p2DirtyFields);
+  assert.deepEqual(state._dirtyDrawingBase.d2, p2DirtyBase);
+  assert.equal(state._dirtyConf, true);
+  assert.deepEqual([...state._dirtyConfKeys], ['roundACycle']);
+  assert.deepEqual(state._dirtyConfBase, { roundACycle: 14 });
+  assert.equal(state.saveConflict, null);
+  assert.equal(state.error, null);
+  const p1 = state.data.projects.find(p => p.id === 'p1')!;
+  assert.equal(p1.drawings[0].title, 'p1 server');
+  assert.equal(p1.conf.roundACycle, 10);
+  assert.equal(state.saveStatuses.p1.phase, 'saved');
+  assert.equal(state.saveStatuses.p1.failure, undefined);
+});

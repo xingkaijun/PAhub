@@ -47,16 +47,17 @@ export function diffRemarks(before: Remark[], after: Remark[]): RemarkOps {
 }
 
 // Rebase just the user's edits, not their old list, onto the latest drawing.
-export function replayRemarkOps(current: Remark[], ops: RemarkOps): Remark[] {
+export function replayRemarkOps(current: Remark[], ops: RemarkOps, mineSnapshot?: Remark[]): Remark[] {
   const rows = new Map(current.map(r => [r.id, r]));
   for (const { id } of ops.remove || []) rows.delete(id);
   for (const change of ops.update || []) {
-    const row = rows.get(change.id);
-    if (!row) continue;
+    const row = rows.get(change.id)
+      ?? mineSnapshot?.find(r => r.id === change.id)
+      ?? { id: change.id, content: change.content ?? '', createdAt: new Date().toISOString(), resolved: !!change.resolved };
     const updated = { ...row };
     if (change.content !== undefined && change.content !== change.base?.content) updated.content = change.content;
     if (change.resolved !== undefined && change.resolved !== change.base?.resolved) updated.resolved = change.resolved;
-    rows.set(row.id, updated);
+    rows.set(updated.id, updated);
   }
   for (const added of ops.add || []) if (!rows.has(added.id)) rows.set(added.id, added);
   return [...rows.values()];

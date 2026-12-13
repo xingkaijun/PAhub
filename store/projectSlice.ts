@@ -1,9 +1,9 @@
-import type { AppData, ConfigConflict, Drawing, DrawingConflict, Project, ProjectConfig, ReviewTrackerData, DeltaPayload } from '../types';
+import type { AppData, ConfigConflict, Drawing, DrawingConflict, Project, ProjectConfig, Remark, ReviewTrackerData, DeltaPayload } from '../types';
 import { applyConfigConflicts, buildConfigPatch, describeConfigConflicts, recordConfigEdit, sameValue, type DirtyConfBase } from '../lib/project-config';
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
 import { mergeProjectPreservingDirty } from '../lib/merge-project';
 import { calculateDeadline, projectDateKey } from '../lib/deadline';
-import { buildDrawingPatch, diffRemarks, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
+import { buildDrawingPatch, diffRemarks, recordDrawingBase, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
 import { createClientUuid } from '../lib/client-uuid';
 import { describeDrawingConflicts } from '../lib/project-save';
 import { revertDuplicateCustomIds } from '../lib/drawing-id';
@@ -239,14 +239,20 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     if (!conflict?.mine?.length || !conflict.projectId || get().activeProjectId !== conflict.projectId) return false;
     const projectId = conflict.projectId;
     // Edit on top of the latest server copy so the next save carries its revision and does not conflict again.
-    await get().refreshProjectPreservingDirty(projectId).catch(() => 0);
+    try {
+      await get().refreshProjectPreservingDirty(projectId);
+    } catch {
+      return false;
+    }
     if (get().activeProjectId !== projectId || get().saveConflict !== conflict) return false;
     const rows = indexDrawings(currentRows(projectId));
     const byDrawing = new Map<string, Record<string, unknown>>();
     for (const value of conflict.mine) {
       const row = rows.get(value.drawingId);
       if (!row) continue;
-      const mine = value.remarkOps ? replayRemarkOps(row.remarks || [], value.remarkOps) : value.mine;
+      const mine = value.remarkOps
+        ? replayRemarkOps(row.remarks || [], value.remarkOps, Array.isArray(value.mine) ? (value.mine as Remark[]) : undefined)
+        : value.mine;
       byDrawing.set(row.id, { ...byDrawing.get(row.id), [value.field]: mine });
     }
     for (const [id, updates] of byDrawing) get().updateDrawing(id, updates as Partial<Drawing>);
@@ -794,7 +800,13 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
       if(!retryable(failure) && failure!=='login' && failure!=='oversize')set(current=>{const pendingSaves={...current.pendingSaves};delete pendingSaves[projectId];return{pendingSaves};});
       // A resolved 409 still returns false and shows its notice, but must not block future edits.
       const settleConflict = (reason: string, unresolved = false) => {
-        if (get().activeProjectId !== projectId) return;
+        if (get().activeProjectId !== projectId) {
+          if (!unresolved) {
+            status({ phase: 'saved', attempts: 0, lastSuccess: previousStatus?.lastSuccess });
+            editSnapshots.get(get)?.delete(projectId);
+          }
+          return;
+        }
         if (!unresolved && !get().hasUnsavedChanges()) {
           status({ phase: 'saved', attempts: 0, lastSuccess: previousStatus?.lastSuccess });
           editSnapshots.get(get)?.delete(projectId);
@@ -815,16 +827,25 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         const sentIds = new Map(project.drawings.filter(d => duplicateIds.includes(d.id)).map(d => [d.id, d.customId]));
         let unresolved: string[] = [];
         set(state => {
-          const project = state.data.projects.find(p => p.id === projectId);
-          const stillRejected = new Set((project?.drawings || []).filter(d => sentIds.has(d.id) && d.customId === sentIds.get(d.id)).map(d => d.id));
-          const result = revertDuplicateCustomIds(project?.drawings || [], state._dirtyDrawingIds, state._dirtyDrawingFields, state._dirtyDrawingBase, duplicateIds.filter(id => stillRejected.has(id)));
+          const isCurrent = state.activeProjectId === projectId;
+          const targetProject = state.data.projects.find(p => p.id === projectId);
+          const stillRejected = new Set((targetProject?.drawings || []).filter(d => sentIds.has(d.id) && d.customId === sentIds.get(d.id)).map(d => d.id));
+          const result = revertDuplicateCustomIds(
+            targetProject?.drawings || [],
+            isCurrent ? state._dirtyDrawingIds : dirtyDrawingSnapshot,
+            isCurrent ? state._dirtyDrawingFields : fieldSnapshot,
+            isCurrent ? state._dirtyDrawingBase : _dirtyDrawingBase,
+            duplicateIds.filter(id => stillRejected.has(id)),
+          );
           unresolved = result.unresolved;
           return {
-            error: message,
-            saveConflict: { message, drawingIds: duplicateIds, at: Date.now() },
-            _dirtyDrawingIds: result.dirtyIds,
-            _dirtyDrawingFields: result.dirtyFields,
-            _dirtyDrawingBase: result.dirtyBase,
+            ...(isCurrent ? {
+              error: message,
+              saveConflict: { message, drawingIds: duplicateIds, at: Date.now() },
+              _dirtyDrawingIds: result.dirtyIds,
+              _dirtyDrawingFields: result.dirtyFields,
+              _dirtyDrawingBase: result.dirtyBase,
+            } : {}),
             data: result.reverted.length ? { ...state.data, projects: state.data.projects.map(p => p.id === projectId ? { ...p, drawings: result.drawings } : p) } : state.data,
           };
         });
@@ -863,10 +884,11 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         console.warn(`[Save] ${message}`);
         const mine: SaveConflictValue[] = [];
         set(state => {
+          const isCurrent = state.activeProjectId === projectId;
           const byId = new Map(conflicts.map(c => [c.id, c]));
-          const nextDirtyDrawingIds = new Set(state._dirtyDrawingIds);
-          const nextFields = { ...state._dirtyDrawingFields };
-          const nextBase: DirtyDrawingBase = { ...state._dirtyDrawingBase };
+          const nextDirtyDrawingIds = new Set(isCurrent ? state._dirtyDrawingIds : dirtyDrawingSnapshot);
+          const nextFields = { ...(isCurrent ? state._dirtyDrawingFields : fieldSnapshot) };
+          const nextBase: DirtyDrawingBase = { ...(isCurrent ? state._dirtyDrawingBase : _dirtyDrawingBase) };
           const drawings: Drawing[] = [];
           for (const d of state.data.projects.find(p => p.id === projectId)?.drawings || []) {
             const conflict = byId.get(d.id);
@@ -899,14 +921,18 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             drawings.push(merged);
           }
           const currentConf = state.data.projects.find(p => p.id === projectId)?.conf;
-          const conf = confConflicts.length && currentConf ? applyConfigConflicts(currentConf, confConflicts, state._dirtyConfKeys, state._dirtyConfBase) : null;
+          const conf = confConflicts.length && currentConf
+            ? applyConfigConflicts(currentConf, confConflicts, isCurrent ? state._dirtyConfKeys : confKeySnapshot, isCurrent ? state._dirtyConfBase : _dirtyConfBase)
+            : null;
           return {
-            error: message,
-            saveConflict: { message, drawingIds: conflicts.map(c => c.id), at: Date.now(), projectId, mine },
-            _dirtyDrawingIds: nextDirtyDrawingIds,
-            _dirtyDrawingFields: nextFields,
-            _dirtyDrawingBase: nextBase,
-            ...(conf ? { _dirtyConfKeys: conf.keys, _dirtyConfBase: conf.base, _dirtyConf: conf.keys.size > 0 } : {}),
+            ...(isCurrent ? {
+              error: message,
+              saveConflict: { message, drawingIds: conflicts.map(c => c.id), at: Date.now(), projectId, mine },
+              _dirtyDrawingIds: nextDirtyDrawingIds,
+              _dirtyDrawingFields: nextFields,
+              _dirtyDrawingBase: nextBase,
+              ...(conf ? { _dirtyConfKeys: conf.keys, _dirtyConfBase: conf.base, _dirtyConf: conf.keys.size > 0 } : {}),
+            } : {}),
             data: { ...state.data, projects: state.data.projects.map(p => p.id === projectId ? { ...p, drawings, ...(conf ? { conf: conf.conf } : {}) } : p) },
           };
         });
@@ -1156,10 +1182,25 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     const { activeProjectId } = state;
     if (!activeProjectId)
       return state;
+    const before = state.data.projects.find(p => p.id === activeProjectId)?.drawings.find(d => d.id === drawingId);
+    if (!before || !before.remarks?.some(r => r.id === remarkId))
+      return state;
     const newDirty = new Set(state._dirtyDrawingIds);
     newDirty.add(drawingId);
+    const nextFields = {
+      ...state._dirtyDrawingFields,
+      [drawingId]: new Set([...(state._dirtyDrawingFields[drawingId] || []), 'remarks' as keyof Drawing]),
+    };
+    let nextBase = state._dirtyDrawingBase;
+    if (!state._dirtyDrawingFields[drawingId]?.size && nextBase[drawingId]) {
+      nextBase = { ...nextBase };
+      delete nextBase[drawingId];
+    }
+    nextBase = recordDrawingBase(nextBase, before, ['remarks']);
     return {
       _dirtyDrawingIds: newDirty,
+      _dirtyDrawingFields: nextFields,
+      _dirtyDrawingBase: nextBase,
       data: {
         ...state.data,
         projects: state.data.projects.map(p => {
@@ -1172,7 +1213,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
                 return d;
               return {
                 ...d,
-                remarks: d.remarks.map(r => r.id === remarkId ? { ...r, resolved: !r.resolved } : r)
+                remarks: (d.remarks || []).map(r => r.id === remarkId ? { ...r, resolved: !r.resolved } : r)
               };
             })
           };
