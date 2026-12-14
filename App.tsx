@@ -462,6 +462,7 @@ const App: React.FC = () => {
           <button
             type="button"
             className="topbarBrandLink"
+            aria-label="Plan Approval Platform: Inventory"
             onClick={() => setActiveTab('drawings')}
           >
             <div className="topbarLogo">
@@ -579,51 +580,58 @@ const App: React.FC = () => {
         </div>
 
         <div className="paTopbarRight">
-          {session?.mode === 'kjx' && currentProject && !lobbyVisible && (
-            <GlobalSearch projectId={currentProject.id} projectName={currentProject.name} />
-          )}
-          <IdentityMenu />
-          {session?.mode !== 'kjx' && (
-            <button
-              type="button"
-              onClick={() => isEditMode ? void logoutAdmin() : setShowAdminLogin(true)}
-              title={isEditMode ? 'Sign out of the administrator session' : 'Administrator permission required'}
-              aria-pressed={isEditMode}
-              data-admin-session={isEditMode ? 'admin' : 'reviewer'}
-              className={`pill topbarAction${isEditMode ? ' paTopbarAction--admin' : ''}`}
-            >
-              {isEditMode ? <Unlock size={14} strokeWidth={2.5} className="pillIcon" /> : <Lock size={14} strokeWidth={2.5} className="pillIcon" />}
-              <span className="pillLabel">{isEditMode ? 'Administrator' : 'Reviewer'}</span>
-            </button>
-          )}
-          {/* Phones have no tab bar: the manual opens as its own page */}
-          <a
-            href="/manual/"
-            target="_blank"
-            rel="noopener"
-            title="Guide"
-            aria-label="Guide"
-            data-testid="mobile-manual-link"
-            className="md:hidden inline-flex items-center justify-center p-2 rounded-full border border-white/15 bg-white/10 text-white/85 hover:bg-white hover:text-teal-700 transition-all shrink-0"
-          >
-            <BookOpen size={14} strokeWidth={2.5} />
-          </a>
           <button
             type="button"
             onClick={() => { setHallReturnName(currentProject?.name || null); setShowProjectSelector(true); }}
             className="paVesselBtn"
-            title={currentProject?.name || 'Select Ship'}
+            title={currentProject?.name || 'Select Project'}
+            aria-label={(currentProject ? `Switch project: ${currentProject.name}` : 'Select Project') +
+              (hasUnsavedChanges ? `, ${getUnsavedChangesCount} unsaved changes` : '')}
           >
             {/* Unsaved changes badge */}
             {hasUnsavedChanges && (
-              <span className="paUnsavedBadge" aria-label={`${getUnsavedChangesCount} unsaved changes`}>
+              <span className="paUnsavedBadge" aria-hidden="true">
                 {getUnsavedChangesCount}
               </span>
             )}
-            <Layers size={14} strokeWidth={2.5} />
-            <span className="paVesselName">{currentProject?.name || 'Select Ship'}</span>
-            <ChevronDown size={14} />
+            <Layers size={16} strokeWidth={2.1} aria-hidden="true" />
+            <span className="paVesselCopy">
+              <span className="paVesselLabel">Project</span>
+              <span className="paVesselName">{currentProject?.name || 'Select Project'}</span>
+            </span>
+            <ChevronDown size={14} aria-hidden="true" />
           </button>
+          <div className="paTopbarUtilities">
+            {session?.mode === 'kjx' && currentProject && !lobbyVisible && (
+              <GlobalSearch projectId={currentProject.id} projectName={currentProject.name} />
+            )}
+            {session?.mode !== 'kjx' && (
+              <button
+                type="button"
+                onClick={() => isEditMode ? void logoutAdmin() : setShowAdminLogin(true)}
+                title={isEditMode ? 'Sign out of the administrator session' : 'Administrator permission required'}
+                aria-pressed={isEditMode}
+                data-admin-session={isEditMode ? 'admin' : 'reviewer'}
+                className={`pill topbarAction${isEditMode ? ' paTopbarAction--admin' : ''}`}
+              >
+                {isEditMode ? <Unlock size={14} strokeWidth={2.5} className="pillIcon" /> : <Lock size={14} strokeWidth={2.5} className="pillIcon" />}
+                <span className="pillLabel">{isEditMode ? 'Administrator' : 'Reviewer'}</span>
+              </button>
+            )}
+            {/* The mobile shortcut opens the manual as its own page. */}
+            <a
+              href="/manual/"
+              target="_blank"
+              rel="noopener"
+              title="Guide"
+              aria-label="Guide"
+              data-testid="mobile-manual-link"
+              className="paToolbarIcon paMobileGuide"
+            >
+              <BookOpen size={16} strokeWidth={2.2} aria-hidden="true" />
+            </a>
+            <IdentityMenu />
+          </div>
         </div>
       </header>
 

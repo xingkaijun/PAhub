@@ -42,13 +42,75 @@ try {
   await drawing(C, 'search-c1', 'SRCH-C-300', ['Ballast pump note hidden from the reviewer']);
   for (const p of [P, B]) db.prepare('INSERT OR IGNORE INTO project_team_reviewers VALUES(?,?)').run(p, 'reviewer');
 
-  browser = await chromium.launch({ headless: true, channel: process.env.PAHUB_BROWSER_CHANNEL || 'chromium' });
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PAHUB_CHROMIUM_PATH
+      ? { executablePath: process.env.PAHUB_CHROMIUM_PATH, args: ['--no-sandbox', '--disable-crash-reporter', '--disable-crashpad-for-testing'] }
+      : { channel: process.env.PAHUB_BROWSER_CHANNEL || 'chromium' }),
+  });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: { 'X-Auth-Token': signer.signUser('pahub', { sub: 'reviewer', username: 'reviewer', name: 'Search Reviewer', role: 'reviewer' }) } });
   const page = await context.newPage(), errors = [];
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin + '/?project=' + P);
   await page.locator('[data-drawing-list-root]').waitFor();
+
+  // The project is the leading action; search remains reachable without a text label.
+  const toolbar = page.locator('.paTopbarRight');
+  const project = toolbar.getByRole('button', { name: /Switch project: PG-VLEC-H2684/ });
+  const search = toolbar.getByRole('button', { name: 'Search technical comments' });
+  const account = toolbar.getByRole('button', { name: /^Account: Search Reviewer · reviewer$/ });
+  const menu = page.getByRole('menu', { name: 'Account actions' });
+  const narrowWidths = [1920, 1440, 1024, 950, 768, 550, 390, 340, 320];
+  await mkdir('hub-server/test/artifacts', { recursive: true });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (const width of narrowWidths) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await search.innerText(), '');
+    const [p, s, a, bar] = await Promise.all([project.boundingBox(), search.boundingBox(), account.boundingBox(), page.locator('header.topbar').boundingBox()]);
+    assert.ok(p && s && a && bar, `missing toolbar control at ${width}px`);
+    assert.ok(p.x + p.width <= s.x && s.x + s.width <= a.x && a.x + a.width <= bar.x + bar.width,
+      `toolbar overflows or overlaps at ${width}px: ${JSON.stringify({ p, s, a, bar })}`);
+    await account.click();
+    await menu.waitFor();
+    const m = await menu.boundingBox();
+    assert.ok(m && m.x >= 0 && m.x + m.width <= width, `account menu overflows at ${width}px`);
+    if (width === 1440) {
+      await menu.screenshot({ path: 'hub-server/test/artifacts/pahub-account-menu.png' });
+    }
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    assert.ok(await account.evaluate(el => document.activeElement === el));
+    if (width <= 550) {
+      const brand = await page.locator('.topbarBrand').boundingBox();
+      assert.ok(brand && p.y < brand.y + brand.height && p.y + p.height > brand.y, `mobile toolbar wraps below the logo at ${width}px`);
+    }
+    if (width === 1440 || width === 390) {
+      await account.evaluate(el => el.blur());
+      await page.locator('header.topbar').screenshot({ path: `hub-server/test/artifacts/pahub-topbar-${width}.png` });
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await account.focus();
+  await page.keyboard.press('ArrowDown');
+  const changePassword = menu.getByRole('menuitem', { name: 'Change password' });
+  const myApps = menu.getByRole('menuitem', { name: 'My apps' });
+  const signOut = menu.getByRole('menuitem', { name: 'Sign out' });
+  assert.ok(await changePassword.evaluate(el => document.activeElement === el));
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await myApps.evaluate(el => document.activeElement === el));
+  await page.keyboard.press('End');
+  assert.ok(await signOut.evaluate(el => document.activeElement === el));
+  assert.equal(await signOut.evaluate(el => el.closest('form').method), 'post');
+  assert.deepEqual(await signOut.evaluate(el => [...new FormData(el.closest('form'))]), [['app', 'pahub'], ['path', '/']]);
+  await page.keyboard.press('Home');
+  assert.ok(await changePassword.evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Tab');
+  await menu.waitFor({ state: 'hidden' });
+  await account.click();
+  await page.mouse.click(4, 4);
+  await menu.waitFor({ state: 'hidden' });
+  console.log(`Toolbar fits ${narrowWidths.length} widths; account keyboard controls and sign-out form passed`);
 
   // Open with the top-bar button; the input is focused.
   await page.getByTestId('global-search-button').click();
@@ -129,6 +191,12 @@ try {
   await pcf.waitForLoadState();
   assert.match(pcf.url(), new RegExp('/pcf/' + B + '/search-b1#comment='));
   await pcf.locator('[data-comment-focus="true"]').waitFor({ timeout: 15000 });
+  if (await dialog.isVisible()) {
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  await project.click();
+  await page.getByRole('dialog', { name: 'Project Access Hall', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Global search browser smoke passed');
 } finally {

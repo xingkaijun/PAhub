@@ -257,15 +257,14 @@ export function GlobalSearch({ projectId, projectName }: { projectId: string; pr
     <>
       <button
         type="button"
-        className="pill topbarAction"
+        className="paToolbarIcon"
         onClick={() => setOpen(true)}
         title="Search technical comments (Ctrl+K)"
         aria-label="Search technical comments"
         aria-keyshortcuts="Control+K Meta+K"
         data-testid="global-search-button"
       >
-        <Search size={14} strokeWidth={2.5} className="pillIcon" />
-        <span className="pillLabel">Search</span>
+        <Search size={18} strokeWidth={2.25} aria-hidden="true" focusable="false" />
       </button>
       {open && <SearchDialog projectId={projectId} projectName={projectName} onClose={() => setOpen(false)} />}
     </>

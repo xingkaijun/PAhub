@@ -32,20 +32,62 @@
   padding-inline: 9px;
 }
 
-.paTopbarRight {
+.paTopbarRight,
+.paTopbarUtilities {
   display: flex;
   align-items: center;
+  min-width: 0;
+}
+.paTopbarRight {
   gap: 10px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  margin-left: auto;
   z-index: 1;
 }
+.paTopbarUtilities {
+  flex: 0 0 auto;
+  gap: 4px;
+  padding-left: 9px;
+  border-left: 1px solid rgba(227, 255, 250, 0.24);
+}
+
+.paToolbarIcon,
+.paVesselBtn,
+.paIdentityBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.paToolbarIcon {
+  flex: 0 0 38px;
+  width: 38px;
+  padding: 0;
+}
+.paToolbarIcon:hover,
+.paIdentityBtn:hover,
+.paIdentityBtn[aria-expanded="true"] {
+  background: rgba(234, 255, 250, 0.11);
+}
+.paToolbarIcon:focus-visible,
+.paVesselBtn:focus-visible,
+.paIdentityBtn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+.paMobileGuide { display: none; }
 
 .paTopbarAction--admin {
   background: rgba(254, 243, 199, 0.95);
   color: #92400e;
   border-color: rgba(253, 230, 138, 0.9);
 }
-
 .paTopbarAction--admin:hover {
   background: #fde68a;
   color: #78350f;
@@ -53,36 +95,66 @@
 
 .paVesselBtn {
   position: relative;
-  display: inline-flex;
-  align-items: center;
+  min-width: 0;
   gap: 8px;
-  padding: 6px 14px;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.16s ease, transform 0.12s ease;
+  padding: 4px 9px;
+  border-color: rgba(230, 255, 250, 0.24);
+  background: rgba(230, 255, 250, 0.12);
+  text-align: left;
 }
-
 .paVesselBtn:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(230, 255, 250, 0.2);
+  border-color: rgba(230, 255, 250, 0.42);
 }
-
-.paVesselBtn:active {
-  transform: scale(0.98);
+.paVesselBtn > svg { flex: none; }
+.paVesselCopy, .paIdentityText {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
-
-.paVesselName {
-  max-width: 160px;
+.paVesselLabel {
+  color: #c4f3eb;
+  font-size: 8px;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.paVesselName, .paIdentityName {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.paVesselName {
+  max-width: 152px;
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+@media (max-width: 950px) {
+  .paShell > .topbar { flex-wrap: wrap; row-gap: 8px; }
+  .paShell > .topbar > .topbarNavSlot {
+    order: 2;
+    flex: 1 0 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+@media (max-width: 767px) {
+  .paMobileGuide { display: inline-flex; }
+  .paTopbarRight { gap: 6px; }
+  .paTopbarUtilities { gap: 2px; padding-left: 5px; }
+}
+@media (max-width: 550px) {
+  .paShell > .topbar { padding-inline: 8px; column-gap: 6px; }
+  .paTopbarRight { flex: 1 1 0; justify-content: flex-end; }
+  .paShell > .topbar .topbarBrandText,
+  .paTopbarRight .paIdentityText,
+  .paTopbarRight .paIdentityChevron { display: none; }
+  .paTopbarRight .paIdentityBtn { padding-inline: 4px; }
+  .paVesselName { max-width: 104px; }
 }
 
 .paUnsavedBadge {
@@ -907,53 +979,44 @@
 }
 
 /* ---------- Header Identity Menu \u0026 Auth Notice ---------- */
-.paIdentity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 12px;
+.paIdentity { flex: none; }
+.paIdentityBtn { gap: 7px; padding: 3px 5px; text-align: left; }
+.paIdentityAvatar {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 8px;
+  background: #d8f3ed;
+  color: #124b45;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
 }
-
 .paIdentityName {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.35;
+  max-width: 120px;
+  font-size: 11px;
+  font-weight: 720;
+  line-height: 1.2;
 }
-
 .paIdentityRole {
-  display: inline-block;
-  margin-left: 2px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-  color: rgba(204, 251, 241, 0.9);
-  font-family: var(--nb-mono);
+  color: #c4f3eb;
   font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  vertical-align: 1px;
+  font-weight: 600;
+  line-height: 1.15;
+  text-transform: capitalize;
 }
-
-.paIdentityBtn {
-  gap: 6px;
-}
-
-.paIdentityChevron {
-  transition: transform 0.18s var(--nb-ease);
-}
-
-.paIdentityChevron.isOpen {
-  transform: rotate(180deg);
-}
+.paIdentityChevron { flex: none; color: #c4f3eb; }
+.paIdentityBtn[aria-expanded="true"] .paIdentityChevron { transform: rotate(180deg); }
 
 .paIdentityMenu {
+  position: fixed;
   z-index: 200;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 176px;
+  width: min(216px, calc(100vw - 16px));
   padding: 6px;
   background: var(--nb-card);
   border: 1px solid var(--nb-line);
@@ -964,30 +1027,34 @@
   font-size: 12px;
   text-align: left;
 }
-
-.paIdentityMenuForm {
-  display: block;
-  margin: 0;
+.paIdentityMenuCaption {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px 9px;
+  border-bottom: 1px solid var(--nb-line-1);
+  margin-bottom: 2px;
+  overflow-wrap: anywhere;
 }
+.paIdentityMenuCaption > span { color: var(--nb-muted-1); text-transform: capitalize; }
+.paIdentityMenuDivider { border-top: 1px solid var(--nb-line-1); margin: 3px 4px; }
 
+.paIdentityMenuForm { display: block; margin: 0; }
 .paIdentityMenuItem {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   width: 100%;
   padding: 7px 10px;
   border: 0;
   border-radius: var(--nb-radius-sm);
   background: transparent;
   color: var(--nb-ink-1);
-  font-family: var(--nb-sans);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
+  font: 600 12px/1.4 var(--nb-sans);
   text-align: left;
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
 }
-
+.paIdentityMenuItem > svg { flex: none; color: var(--nb-accent); }
 .paIdentityMenuItem:hover,
 .paIdentityMenuItem:focus-visible {
   outline: none;
