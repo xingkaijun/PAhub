@@ -238,12 +238,16 @@ function SearchDialog({ projectId, projectName, onClose }: { projectId: string; 
   );
 }
 
-/** Top-bar trigger plus Ctrl/⌘+K shortcut. Render only in KJX mode with an open project. */
+/** Top-bar trigger plus "/" and Ctrl/⌘+K shortcuts. Render only in KJX mode with an open project. */
 export function GlobalSearch({ projectId, projectName }: { projectId: string; projectName: string }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k' && !event.defaultPrevented && !isEditableTarget(event.target)) {
+      if (event.defaultPrevented || event.isComposing || isEditableTarget(event.target)) return;
+      const ctrlK = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k';
+      // A bare "/" opens search too, as on GitHub; ignored while typing in a field.
+      const slash = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (ctrlK || slash) {
         event.preventDefault();
         setOpen(true);
       }
@@ -259,9 +263,9 @@ export function GlobalSearch({ projectId, projectName }: { projectId: string; pr
         type="button"
         className="paToolbarIcon"
         onClick={() => setOpen(true)}
-        title="Search technical comments (Ctrl+K)"
+        title="Search technical comments (/ or Ctrl+K)"
         aria-label="Search technical comments"
-        aria-keyshortcuts="Control+K Meta+K"
+        aria-keyshortcuts="/ Control+K Meta+K"
         data-testid="global-search-button"
       >
         <Search size={18} strokeWidth={2.25} aria-hidden="true" focusable="false" />
