@@ -242,7 +242,7 @@
   overflow: hidden;
   --mini: var(--nb-st-neutral);
   box-shadow: var(--nb-sh-1);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.45s var(--nb-ease), border-color 0.3s ease, box-shadow 0.3s ease;
 }
 
 .paMiniStat::before {
@@ -256,6 +256,7 @@
   background: radial-gradient(circle, color-mix(in srgb, var(--mini) 14%, transparent) 0%, transparent 70%);
   opacity: 0.7;
   pointer-events: none;
+  transition: opacity 0.3s ease, transform 0.45s var(--nb-ease);
 }
 
 .paMiniStat--orange { --mini: var(--nb-st-warn); }
@@ -263,9 +264,30 @@
 .paMiniStat--success { --mini: var(--nb-st-success); }
 .paMiniStat--danger { --mini: var(--nb-st-danger); }
 
-.paMiniStat:hover {
-  border-color: color-mix(in srgb, var(--mini) 45%, var(--nb-line-1));
-  box-shadow: var(--nb-sh-2);
+/* Same lift as the .nbLift workbench cards next to it. */
+@media (hover: hover) and (pointer: fine) {
+  .paMiniStat:hover {
+    transform: translateY(-3px);
+    border-color: color-mix(in srgb, var(--mini) 55%, var(--nb-line-1));
+    box-shadow: var(--nb-sh-2);
+  }
+  .paMiniStat:hover::before {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+.paMiniStat:active {
+  transform: translateY(-1px) scale(0.99);
+  transition-duration: 0.12s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paMiniStat,
+  .paMiniStat::before { transition: none; }
+  .paMiniStat:hover,
+  .paMiniStat:active,
+  .paMiniStat:hover::before { transform: none; }
 }
 
 .paMiniStat:focus-visible {

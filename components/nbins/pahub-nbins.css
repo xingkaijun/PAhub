@@ -38,17 +38,24 @@
   align-items: center;
   min-width: 0;
 }
+/* The right-hand toolbar sits in the same recessed capsule as the centre nav (.navPills). */
 .paTopbarRight {
-  gap: 10px;
+  gap: 2px;
   flex: 0 1 auto;
   margin-left: auto;
   z-index: 1;
+  padding: 4px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.15);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 .paTopbarUtilities {
   flex: 0 0 auto;
-  gap: 4px;
-  padding-left: 9px;
-  border-left: 1px solid rgba(227, 255, 250, 0.24);
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 4px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .paToolbarIcon,
@@ -57,23 +64,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 38px;
-  border-radius: 9px;
-  border: 1px solid transparent;
+  min-height: 28px;
+  border-radius: 9999px;
+  border: 0;
   background: transparent;
-  color: inherit;
+  color: rgba(204, 251, 241, 0.85);
   cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
+  transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .paToolbarIcon {
-  flex: 0 0 38px;
-  width: 38px;
+  flex: 0 0 28px;
+  width: 28px;
   padding: 0;
 }
 .paToolbarIcon:hover,
+.paToolbarIcon[aria-expanded="true"],
+.paVesselBtn:hover,
 .paIdentityBtn:hover,
 .paIdentityBtn[aria-expanded="true"] {
-  background: rgba(234, 255, 250, 0.11);
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
 }
 .paToolbarIcon:focus-visible,
 .paVesselBtn:focus-visible,
@@ -96,15 +106,9 @@
 .paVesselBtn {
   position: relative;
   min-width: 0;
-  gap: 8px;
-  padding: 4px 9px;
-  border-color: rgba(230, 255, 250, 0.24);
-  background: rgba(230, 255, 250, 0.12);
+  gap: 7px;
+  padding: 0 10px 0 9px;
   text-align: left;
-}
-.paVesselBtn:hover {
-  background: rgba(230, 255, 250, 0.2);
-  border-color: rgba(230, 255, 250, 0.42);
 }
 .paVesselBtn > svg { flex: none; }
 .paVesselCopy, .paIdentityText {
@@ -127,9 +131,10 @@
 }
 .paVesselName {
   max-width: 152px;
-  font-size: 12px;
-  font-weight: 750;
-  line-height: 1.25;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.04em;
 }
 
 @media (max-width: 950px) {
@@ -249,30 +254,35 @@
 }
 
 /* ---------- Hero Progress & Actions ---------- */
+/* Same height, border and radius as .nbButton so it reads as one row with Print List / Bulk Load. */
 .paHeroRulerWrap {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 170px;
-  padding: 8px 12px;
-  border: 1px solid var(--nb-line-1);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-radius-sm);
+  background: #fff;
 }
 
 .paHeroRulerHead {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
 }
 
 .paHeroRulerPct {
-  font-family: var(--nb-serif);
-  font-size: 18px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 700;
   color: var(--nb-accent-ink);
   line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.paHeroRulerWrap > .nbRuler {
+  width: 96px;
+  margin-top: 0;
 }
 
 /* ---------- Command Terminal ---------- */
@@ -980,14 +990,14 @@
 
 /* ---------- Header Identity Menu \u0026 Auth Notice ---------- */
 .paIdentity { flex: none; }
-.paIdentityBtn { gap: 7px; padding: 3px 5px; text-align: left; }
+.paIdentityBtn { gap: 7px; padding: 0 9px 0 2px; text-align: left; }
 .paIdentityAvatar {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex: none;
-  border-radius: 8px;
+  border-radius: 9999px;
   background: #d8f3ed;
   color: #124b45;
   font-size: 10px;
