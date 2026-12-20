@@ -13,9 +13,10 @@ import { changedProjectPatch } from './project-patch-changes.ts';
 import type { RequestUser } from './identity.ts';
 import { afterCommit, coordinatedTransaction, type CommitHooks } from './commit-hooks.ts';
 import {saveReceiptKey,replaySave,recordSave} from './project-save-receipts.ts';
-import type { NbwShips } from './nbw-ships.ts';
+import type { NbwShips, LinkFailure, ShipLinkWarning } from './nbw-ships.ts';
+import { hasPermission } from './capabilities.ts';
 import {auditTracker} from './tracker-auth.ts';
-import {requireProjectAccess,saveProjectRoster,projectRoster} from './project-membership.ts';
+import {requireProjectAccess,saveProjectRoster,projectRoster,canAccessProject} from './project-membership.ts';
 
 export type RecordValue = Record<string, any>;
 export type Verification = { ok: boolean; checked: number; mismatched: { id: string; customId?: string; fields: string[] }[]; error?: string };
@@ -266,6 +267,12 @@ export class ProjectWriter {
       return { ...drawing, id: safeId(drawing.id ? String(drawing.id) : randomUUID()) };
     });
     if (updates.some(d => deleted.includes(d.id))) fail('A drawing cannot be updated and deleted in the same save');
+    // New ship links whose search result expired (or a restarted hub) are re-checked upstream
+    // here, outside the transaction; only editors of this project trigger the lookup.
+    let linkFailures: Map<string, LinkFailure> | undefined;
+    const incomingSummary = body.conf && typeof body.conf === 'object' ? body.conf.projectSummary : undefined;
+    if (user && this.ships && incomingSummary && hasPermission(user, 'project.settings') && canAccessProject(db, projectId, user))
+      linkFailures = await this.ships.prepareLinks(projectId, user.id, incomingSummary);
     // Lock every touched drawing, then check revisions and write everything in
     // one SQLite transaction: a conflict on any drawing rolls back the batch.
     return this.storage.serialMany(projectId, [...deleted, ...updates.map(d => String(d.id))], () => coordinatedTransaction(db, 'project_patch', hooks => {
@@ -306,13 +313,14 @@ export class ProjectWriter {
       // Legacy delta response counted only the final tracker/timestamp group:
       // configuration/deletions were drained before native drawing writes.
       let statements = 0;
+      let shipLinkWarnings: ShipLinkWarning[] = [];
       if (config) {
         if (this.storage.calendar && !creating && Object.hasOwn(config.conf, 'holidays')) fail('Company holidays are managed in NB Workbench', 422);
         if (Object.hasOwn(config.conf, 'projectSummary')) {
           const summary = config.conf.projectSummary;
           if (user && this.ships) {
             if (!summary || !Array.isArray(summary.ships)) fail('Invalid project summary');
-            this.ships.checkChanges(projectId, user.id, summary, Object.hasOwn(body.confBase || {}, 'projectSummary'));
+            shipLinkWarnings = this.ships.checkChanges(projectId, user.id, summary, Object.hasOwn(body.confBase || {}, 'projectSummary'), linkFailures);
           } else if (Array.isArray(summary?.ships) && summary.ships.some((s: any) => s?.nbwShipId)) {
             // Disabled deployments may retain links, but never manufacture new ones.
             const saved = getProjectConfiguration(db, projectId).projectSummary;
@@ -327,10 +335,12 @@ export class ProjectWriter {
         saveProjectRoster(db,projectId,creating ? [...roster.filter((person:any)=>person.id!==user.id),{id:user.id,name:user.name}] : roster);
       }
       if(user) afterCommit(hooks, () => this.realtime.recheckProject(projectId));
-      const written: RecordValue[] = updates.map(drawing => writeDrawingLocked(this.storage,this.realtime,projectId,drawing,'app',hooks));
+      const writeAll = () => updates.map(drawing => writeDrawingLocked(this.storage,this.realtime,projectId,drawing,'app',hooks));
+      const collected = this.storage.calendar ? this.storage.calendar.collect(writeAll) : { result: writeAll(), warning: null };
+      const written: RecordValue[] = collected.result;
       if (body.reviewTracker && typeof body.reviewTracker === 'object') { statements += writeTracker(db,projectId,body.reviewTracker,!user,this.realtime,hooks); if(user)auditTracker(db,projectId,body.reviewTracker,user); }
       db.prepare("UPDATE projects SET last_updated=datetime('now') WHERE id=?").run(projectId); statements++;
-      const result = { success: true, mode: 'delta', statements, verification: verifyProjectWrite(db,projectId,written,body.reviewTracker || null), drawings: written.map(({ __expected, ...drawing }) => drawing), ...(config || user && creating ? { conf: user ? {...getProjectConfiguration(db,projectId),reviewers:projectRoster(db,projectId),passwordSet:false} : getProjectConfiguration(db,projectId) } : {}) };
+      const result = { success: true, mode: 'delta', statements, verification: verifyProjectWrite(db,projectId,written,body.reviewTracker || null), drawings: written.map(({ __expected, ...drawing }) => drawing), ...(config || user && creating ? { conf: user ? {...getProjectConfiguration(db,projectId),reviewers:projectRoster(db,projectId),passwordSet:false} : getProjectConfiguration(db,projectId) } : {}), ...(collected.warning ? { calendarWarning: collected.warning } : {}), ...(shipLinkWarnings.length ? { shipLinkWarnings } : {}) };
       if(user && receipt)recordSave(db,projectId,user.id,receipt,result);
       return result;
     }));

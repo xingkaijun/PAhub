@@ -152,10 +152,10 @@ export function ShipScheduleReport({ projectName, summary, ships, totalPages, wa
           <table className="paReportShipTable">
             <thead><tr><th scope="col">Hull No.</th>{SHIP_MILESTONE_FIELDS.map(key => <th key={key} scope="col">
               {key === 'contractDelivery' ? 'Ctr. Delivery' : SHIP_MILESTONE_LABELS[key]}</th>)}</tr></thead>
-            <tbody>{rows.map(({ ship, linked, scheduleAvailable, scheduleStale }, i) => <tr key={i}>
+            <tbody>{rows.map(({ ship, linked, scheduleAvailable, scheduleStale, scheduleMissing }, i) => <tr key={i}>
               <td title={ship.hullNumber}><strong>{ship.hullNumber || `Ship ${offset + i + 1}`}</strong>
                 {linked && <span className={`paReportLinkedMeta${!scheduleAvailable || scheduleStale ? ' isWarning' : ''}`}>
-                  {!scheduleAvailable ? 'NBW · Unavailable' : scheduleStale ? 'NBW · Stale' : 'NBW'}
+                  {scheduleMissing ? 'NBW · Deleted' : !scheduleAvailable ? 'NBW · Unavailable' : scheduleStale ? 'NBW · Stale' : 'NBW'}
                 </span>}
               </td>
               {SHIP_MILESTONE_FIELDS.map(key => <td key={key}>{formatShipDate(ship[key])}</td>)}

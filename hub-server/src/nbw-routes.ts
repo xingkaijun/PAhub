@@ -25,6 +25,7 @@ export function registerNbwRoutes(router: Router, calendar?: NbwCalendar, ships?
         return router.options.projectAccess?.(ctx.request) || reply(result);
       } catch (error) {
         if ((error as { status?: number }).status === 400) return errorResponse('Invalid hull number', 400);
+        console.warn(`[nbw] ship search failed: ${error instanceof Error ? error.message : String(error)}`);
         return errorResponse('Ship lookup unavailable. Try again later.', 502);
       }
     } });

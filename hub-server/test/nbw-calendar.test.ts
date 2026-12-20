@@ -74,7 +74,7 @@ test('failed or invalid refreshes keep the last successful snapshot, mark stale 
   assert.equal(new NbwCalendar(db, async () => assert.fail('recovered snapshot should be cached')).current().revision, 5);
 });
 
-test('readCalendar validates revision, entry limits, ids, names and real dates', () => {
+test('readCalendar rejects a malformed envelope but only skips (and logs) malformed rows', () => {
   assert.deepEqual(readCalendar(rawCalendar()), {
     ...rawCalendar(),
     syncedAt: null,
@@ -95,14 +95,57 @@ test('readCalendar validates revision, entry limits, ids, names and real dates',
     { ...rawCalendar(), revision: 1.5 },
     { ...rawCalendar(), holidays: tooMany },
     { ...rawCalendar(), workingDays: tooMany.map((row, index) => ({ id: `w-${index}`, name: row.name, date: '2026-01-01' })) },
-    { ...rawCalendar(), holidays: [{ ...rawCalendar().holidays[0], id: ' ' }] },
-    { ...rawCalendar(), holidays: [{ ...rawCalendar().holidays[0], name: 'bad\nname' }] },
-    { ...rawCalendar(), holidays: [{ ...rawCalendar().holidays[0], startDate: '2026-02-30' }] },
-    { ...rawCalendar(), holidays: [{ ...rawCalendar().holidays[0], startDate: '2026-02-24', endDate: '2026-02-23' }] },
-    { ...rawCalendar(), workingDays: [{ ...rawCalendar().workingDays[0], date: '2026-2-3' }] },
-    { ...rawCalendar(), workingDays: [rawCalendar().workingDays[0], rawCalendar().workingDays[0]] },
   ];
-  for (const value of invalid) assert.throws(() => readCalendar(value), /Invalid company calendar/);
+  for (const value of invalid) assert.throws(() => readCalendar(value, () => {}), /Invalid company calendar/);
+
+  const good = rawCalendar();
+  const badRows: [unknown, 'holidays' | 'workingDays'][] = [
+    [{ ...good.holidays[0], id: ' ' }, 'holidays'],
+    [{ ...good.holidays[0], id: 'invalid-day', startDate: '2026-02-30' }, 'holidays'],
+    [{ ...good.holidays[0], id: 'reversed', startDate: '2026-02-24', endDate: '2026-02-23' }, 'holidays'],
+    [null, 'holidays'],
+    [{ ...good.workingDays[0], id: 'short-date', date: '2026-2-3' }, 'workingDays'],
+    [good.workingDays[0], 'workingDays'], // duplicate id
+  ];
+  for (const [row, key] of badRows) {
+    const logs: string[] = [];
+    const parsed = readCalendar({ ...good, [key]: [...good[key], row] }, message => logs.push(message));
+    assert.deepEqual(parsed.holidays, good.holidays);
+    assert.deepEqual(parsed.workingDays, good.workingDays);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], new RegExp(`skipped 1 invalid row\\(s\\): ${key}\\[1\\]`));
+  }
+});
+
+test('M3: control characters in NB Workbench names are cleaned instead of rejecting the calendar', async () => {
+  const db = new DatabaseSync(':memory:');
+  const logs: string[] = [];
+  const raw = {
+    ...rawCalendar(),
+    holidays: [{ ...rawCalendar().holidays[0], name: 'Spring\tFestival\n' }],
+    workingDays: [{ ...rawCalendar().workingDays[0], name: '\u0007Make-up' }],
+  };
+  assert.deepEqual(readCalendar(raw, message => logs.push(message)).holidays[0].name, 'Spring Festival');
+  assert.deepEqual(logs, []);
+  const calendar = new NbwCalendar(db, async () => raw);
+  const refreshed = await calendar.refresh();
+  assert.equal(refreshed.stale, false);
+  assert.equal(refreshed.holidays[0].name, 'Spring Festival');
+  assert.equal(refreshed.workingDays[0].name, 'Make-up');
+});
+
+test('M1: collect reports deadlines computed without company calendar data', () => {
+  const calendar = new NbwCalendar(new DatabaseSync(':memory:'), async () => rawCalendar());
+  const outside = calendar.note; // no collector active: ignored
+  outside({ deadline: new Date(), calendarUnavailable: true, missingYears: [2027] });
+  const { result, warning } = calendar.collect(() => {
+    calendar.note({ deadline: new Date(), calendarUnavailable: false, missingYears: [2028, 2027] });
+    calendar.note({ deadline: new Date(), calendarUnavailable: false, missingYears: [2027] });
+    return 7;
+  });
+  assert.equal(result, 7);
+  assert.deepEqual(warning, { calendarUnavailable: false, missingYears: [2027, 2028] });
+  assert.equal(calendar.collect(() => null).warning, null);
 });
 
 test('concurrent refresh calls share one upstream request', async () => {

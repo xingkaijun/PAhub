@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createHub } from '../src/app.ts';
 import { createKjxTestSigner, createKjxVerifier } from '../src/kjx-auth-client.ts';
-import { createNbwClient, type NbwClient } from '../src/nbw-client.ts';
+import { createNbwClient, NbwRequestError, NBW_SCOPES, type NbwClient } from '../src/nbw-client.ts';
+import { NbwShips } from '../src/nbw-ships.ts';
 import { projectDateKey } from '../../lib/deadline.ts';
 import { updateBuilderReplyPapcStatus } from '../src/pcf-builder-replies.ts';
 
@@ -16,7 +17,7 @@ const remote = { shipId: 'ship-1', hullNumber: 'H2401', startDate: '2026-01-01',
 const manual = { hullNumber: 'H-2401', contractDelivery: '2026-04-18' };
 const linked = { ships: [{ ...manual, nbwShipId: remote.shipId }] };
 
-async function fixture(nbw: NbwClient) {
+async function fixture(nbw: NbwClient, nbwShips: ConstructorParameters<typeof NbwShips>[2] = { cacheMs: 0, log: () => {} }) {
   const dir = await mkdtemp(join(tmpdir(), 'pahub-nbw-test-'));
   const env = { PORT: '0', AUTH_MODE: 'kjx', PAHUB_DATA_DIR: dir, PAPC_DB_PATH: join(dir, 'papc.db'),
     PAHUB_PUBLIC_ORIGIN: 'https://hub.test', KJX_PUBLIC_URL: 'https://auth.test', PCF_GRANT_SECRET: '' };
@@ -25,7 +26,7 @@ async function fixture(nbw: NbwClient) {
   delete process.env.PCF_GRANT_SECRET;
   const signer = createKjxTestSigner();
   const verifier = createKjxVerifier({ issuer: 'https://auth.kjxing.com', audience: 'pahub', jwksUrl: 'http://test/keys', fetch: signer.fetch });
-  const hub = await createHub({ host: '127.0.0.1', nbw, verifier });
+  const hub = await createHub({ host: '127.0.0.1', nbw, verifier, nbwShips });
   hub.db.exec(await readFile('hub-server/test/fixtures/seed-test-data.sql', 'utf8'));
   for (const role of ['viewer', 'manager', 'reviewer']) hub.db.prepare('INSERT INTO project_team_reviewers VALUES(?,?)').run(project, role);
   const request = (url: string, role = 'manager', body?: unknown, method = body ? 'PATCH' : 'GET', id = role) =>
@@ -75,36 +76,56 @@ test('schedule links: scoped lookup, conflict-safe PATCH, offline cache, no rebi
   } });
   const candidates = base + '/ship-candidates?hull=h-2401';
   const snapshots = async () => (await f.request(base + '/ship-schedules?shipId=unrelated', 'viewer')).json();
+  const linkedIds = (body: any) => body.conf.projectSummary.ships.map((s: any) => s.nbwShipId);
   try {
     assert.equal((await f.request(candidates, 'reviewer')).status, 403);
     assert.equal((await f.request(candidates, 'manager', undefined, 'GET', 'outsider')).status, 403);
     assert.equal((await f.patch(linked, null, 'viewer')).status, 403);
-    assert.equal((await f.patch(linked)).status, 422);
     assert.deepEqual(await snapshots(), []);
-    assert.deepEqual(queries, []);
+    assert.deepEqual(queries, [], 'no upstream lookup for users who cannot link');
+    // Indistinguishable twins are never linked, even when the save re-runs the search.
     ships = [remote, { ...remote, hullNumber: 'h-2401', shipId: 'duplicate' }];
     assert.equal((await (await f.request(candidates)).json()).length, 2);
-    assert.equal((await f.patch(linked)).status, 422);
+    const twins = await f.patch(linked);
+    assert.equal(twins.status, 200);
+    const twinBody = await twins.json();
+    assert.deepEqual(linkedIds(twinBody), [undefined]);
+    assert.equal(twinBody.shipLinkWarnings[0].reason, 'mismatch');
     ships = [remote, { ...remote, shipId: 'other', trialDate: '' }];
     const found = await (await f.request(candidates)).json();
     assert.equal(found[0].seaTrial, remote.trialDate);
-    assert.equal((await f.patch(linked, null, 'admin')).status, 422);
-    assert.equal((await f.patch(linked)).status, 200);
-    assert.equal((await f.patch({ ships: [{ ...linked.ships[0], delivery: '2026-05-01' }] }, linked)).status, 400);
+    const before = queries.length;
+    const ok = await f.patch(linked, twinBody.conf.projectSummary);
+    assert.equal(ok.status, 200);
+    const okBody = await ok.json();
+    assert.deepEqual(linkedIds(okBody), ['ship-1']);
+    assert.equal(okBody.shipLinkWarnings, undefined);
+    assert.equal(queries.length, before, 'a fresh search result links without another upstream call');
+    // Manual dates of a linked row are server-owned: a stale client's edit is ignored, not fatal.
+    const locked = await f.patch({ ships: [{ ...linked.ships[0], delivery: '2026-05-01' }] }, linked);
+    assert.equal(locked.status, 200);
+    const lockedBody = await locked.json();
+    assert.equal(lockedBody.conf.projectSummary.ships[0].delivery, undefined);
+    assert.equal(lockedBody.shipLinkWarnings[0].reason, 'locked');
     assert.equal((await f.patch({ ships: [] }, null)).status, 409);
     offline = true;
     const cached = (await snapshots())[0];
     assert.equal(cached.stale, true);
+    assert.equal(cached.status, 'stale');
     assert.deepEqual(cached.ship, found[0]);
     offline = false;
     ships = [{ ...remote, hullNumber: 'H9999', trialDate: '', contractDeliveryDate: '' }];
     const fresh = (await snapshots())[0];
     assert.equal(fresh.stale, false);
+    assert.equal(fresh.status, 'ok');
     assert.deepEqual(fresh.ship, { ...found[0], hullNumber: 'H9999', seaTrial: '', contractDelivery: '' });
-    for (const broken of [[], [{ ...remote, shipId: 'recreated' }], [{ ...remote, dockOutDate: '2026-02-30' }]]) {
+    // M4: an empty answer means NB Workbench deleted the ship; bad data or another ship is only stale.
+    ships = [];
+    assert.deepEqual((await snapshots())[0], { ...fresh, stale: true, status: 'not_found' });
+    for (const broken of [[{ ...remote, shipId: 'recreated' }], [{ ...remote, dockOutDate: '2026-02-30' }]]) {
       ships = broken;
       const item = (await snapshots())[0];
-      assert.deepEqual(item, { ...fresh, stale: true });
+      assert.deepEqual(item, { ...fresh, stale: true, status: 'stale' });
       assert.deepEqual(queries.at(-1), { shipId: 'ship-1' });
     }
     const unlinked = await f.patch({ ships: [manual] }, linked);
@@ -113,6 +134,208 @@ test('schedule links: scoped lookup, conflict-safe PATCH, offline cache, no rebi
     assert.equal(f.hub.db.prepare('SELECT COUNT(*) AS n FROM nbw_ship_snapshots').get()?.n, 0);
     assert.deepEqual(f.hub.db.prepare("SELECT action FROM audit_log WHERE action LIKE 'NBW_SHIP_%' ORDER BY rowid").all().map(r => r.action), ['NBW_SHIP_LINK', 'NBW_SHIP_UNLINK']);
   } finally { await f.close(); }
+});
+
+test('M5: an expired or lost search result is re-checked on save, and a failed link never fails the drawings saved with it', async () => {
+  let ships = [remote], offline = false, now = Date.parse('2026-12-01T00:00:00Z');
+  const queries: unknown[] = [];
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async query => {
+    queries.push(query);
+    if (offline) throw new NbwRequestError('NB Workbench unreachable: timeout', 'network');
+    return { ships };
+  } }, { cacheMs: 0, log: () => {}, now: () => now });
+  const candidates = base + '/ship-candidates?hull=h-2401';
+  const drawingEdit = (title: string) => ({ id: 'dwg-001', changes: { title } });
+  let saved: unknown = null;
+  const save = async (title: string) => {
+    const response = await f.request(base, 'manager', { conf: { projectSummary: linked }, confBase: { projectSummary: saved }, updatedDrawings: [drawingEdit(title)] });
+    const body = await response.clone().json();
+    if (body.conf) saved = body.conf.projectSummary;
+    return response;
+  };
+  const title = () => f.hub.db.prepare("SELECT title FROM drawings WHERE id='dwg-001'").get()?.title;
+  try {
+    assert.equal((await f.request(candidates)).status, 200);
+    now += 11 * 60 * 1000; // the 10-minute search window has passed
+    // NB Workbench is down: the drawing edit is saved, the ship stays unlinked with a clear reason.
+    offline = true;
+    const down = await save('Saved while NBW down');
+    assert.equal(down.status, 200);
+    const downBody = await down.json();
+    assert.equal(title(), 'Saved while NBW down');
+    assert.equal(downBody.conf.projectSummary.ships[0].nbwShipId, undefined);
+    assert.equal(downBody.conf.projectSummary.ships[0].contractDelivery, manual.contractDelivery);
+    assert.equal(downBody.shipLinkWarnings[0].reason, 'unavailable');
+    assert.match(downBody.shipLinkWarnings[0].message, /unavailable/);
+    // Upstream deleted the hull: reported as not found.
+    offline = false;
+    ships = [];
+    const gone = await (await save('Saved after delete')).json();
+    assert.equal(title(), 'Saved after delete');
+    assert.equal(gone.shipLinkWarnings[0].reason, 'not_found');
+    // Upstream back: the expired selection is confirmed by repeating the hull search.
+    ships = [remote];
+    const recovered = await (await save('Linked late')).json();
+    assert.equal(recovered.shipLinkWarnings, undefined);
+    assert.equal(recovered.conf.projectSummary.ships[0].nbwShipId, 'ship-1');
+    assert.deepEqual(queries.at(-1), { hull: 'H-2401' });
+    assert.equal(f.hub.db.prepare('SELECT COUNT(*) AS n FROM nbw_ship_snapshots').get()?.n, 1);
+  } finally { await f.close(); }
+});
+
+test('M2: ship schedules are cached per project and one outage stops further upstream calls in that refresh', async () => {
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: [] }) });
+  try {
+    const logs: string[] = [];
+    let now = 1_000_000, calls = 0, down = true;
+    const client: NbwClient = {
+      calendar: async () => ({}),
+      schedules: async query => {
+        calls++;
+        await new Promise(resolve => setTimeout(resolve, 5));
+        if (down) throw new NbwRequestError('NB Workbench unreachable: timeout', 'network');
+        const id = (query as { shipId: string }).shipId;
+        return { ships: [{ ...remote, shipId: id }] };
+      },
+    };
+    const ids = Array.from({ length: 10 }, (_, i) => `ship-${i}`);
+    f.hub.db.prepare("INSERT INTO project_settings(project_id,setting_key,setting_value) VALUES(?, 'projectSummary', ?) ON CONFLICT(project_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value")
+      .run(project, JSON.stringify({ ships: ids.map(id => ({ hullNumber: 'H2401', nbwShipId: id })) }));
+    const ships = new NbwShips(f.hub.db, client, { now: () => now, log: message => logs.push(message) });
+    const first = await ships.refresh(project);
+    assert.equal(first.length, 10);
+    assert.ok(first.every(item => item.stale && item.status === 'stale'));
+    assert.ok(calls <= 4, `stopped after the first failure wave, made ${calls} calls`);
+    assert.ok(logs.some(line => /stopped early/.test(line)));
+    const afterOutage = calls;
+    await ships.refresh(project);
+    assert.equal(calls, afterOutage, 'served from the 30 s cache');
+    down = false;
+    now += 31_000;
+    const fresh = await ships.refresh(project);
+    assert.ok(fresh.every(item => !item.stale && item.status === 'ok'));
+    assert.equal(calls, afterOutage + 10);
+    // Cached copies are not shared mutable state.
+    fresh[0].ship!.hullNumber = 'mutated';
+    assert.equal((await ships.refresh(project))[0].ship!.hullNumber, 'H2401');
+    assert.equal(calls, afterOutage + 10);
+  } finally { await f.close(); }
+});
+
+test('M2: a token failure is requested once per refresh, not once per ship', async () => {
+  let tokenCalls = 0, resourceCalls = 0;
+  const client = createNbwClient({ NBW_SERVICE_URL: 'http://127.0.0.1:8791', KJX_CLIENT_ID: 'hub-test', KJX_CLIENT_SECRET: 'test-secret' }, async url => {
+    if (String(url).endsWith('/oauth/token')) {
+      tokenCalls++;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return new Response('down', { status: 503 });
+    }
+    resourceCalls++;
+    return Response.json({ ships: [] });
+  }, { log: () => {} })!;
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: [] }) });
+  try {
+    f.hub.db.prepare("INSERT INTO project_settings(project_id,setting_key,setting_value) VALUES(?, 'projectSummary', ?) ON CONFLICT(project_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value")
+      .run(project, JSON.stringify({ ships: Array.from({ length: 9 }, (_, i) => ({ hullNumber: 'H1', nbwShipId: `s${i}` })) }));
+    const result = await new NbwShips(f.hub.db, client, { log: () => {} }).refresh(project);
+    assert.equal(result.length, 9);
+    assert.equal(tokenCalls, 1);
+    assert.equal(resourceCalls, 0);
+  } finally { await f.close(); }
+});
+
+test('M3: one ship row with control characters is skipped or cleaned instead of failing the hull search', async () => {
+  const logs: string[] = [];
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: [
+    { ...remote, hullNumber: 'H2401\t' },
+    { ...remote, shipId: 'bad\nid', hullNumber: 'H2401', startDate: '2025-01-01' },
+    { ...remote, shipId: 'ship-2', startDate: 'not-a-date' },
+  ] }) }, { cacheMs: 0, log: message => logs.push(message) });
+  try {
+    const response = await f.request(base + '/ship-candidates?hull=H2401');
+    assert.equal(response.status, 200);
+    const found = await response.json();
+    assert.deepEqual(found.map((s: any) => [s.nbwShipId, s.hullNumber]), [['ship-1', 'H2401']]);
+    assert.ok(logs.some(line => /skipped 2 invalid ship row\(s\) at index 1, 2/.test(line)));
+  } finally { await f.close(); }
+});
+
+test('interface: explicit scopes, HTTP status on errors, 401 re-grants once, 403 is logged and drops the cached token', async () => {
+  const env = { NBW_SERVICE_URL: 'http://127.0.0.1:8791', KJX_CLIENT_ID: 'hub-test', KJX_CLIENT_SECRET: 'test-secret' };
+  const logs: string[] = [];
+  let tokens = 0;
+  const answers: number[] = [];
+  const client = createNbwClient(env, async (url, init) => {
+    if (String(url).endsWith('/oauth/token')) {
+      tokens++;
+      const form = new URLSearchParams(String(init?.body));
+      assert.equal(form.get('scope'), NBW_SCOPES);
+      assert.equal(NBW_SCOPES, 'calendar:read ship-schedules:read');
+      return Response.json({ access_token: `token-${tokens}`, expires_in: 600 });
+    }
+    const status = answers.shift() ?? 200;
+    return status === 200 ? Response.json({ ok: new Headers(init?.headers).get('Authorization') }) : new Response('no', { status });
+  }, { log: message => logs.push(message), maxBytes: 200 })!;
+  // 401: the token is dropped and the request retried once with a fresh grant.
+  answers.push(401);
+  assert.deepEqual(await client.calendar(), { ok: 'Bearer token-2' });
+  assert.equal(tokens, 2);
+  assert.match(logs[0], /HTTP 401/);
+  // 403: logged, not retried, error carries the status; the next call re-grants.
+  answers.push(403);
+  await assert.rejects(client.calendar(), (error: any) => error instanceof NbwRequestError && error.status === 403 && error.kind === 'http');
+  assert.match(logs.at(-1)!, /HTTP 403.*calendar:read ship-schedules:read/);
+  assert.deepEqual(await client.calendar(), { ok: 'Bearer token-3' });
+  // 400 keeps its status so the route can answer 400 instead of 502.
+  answers.push(400);
+  await assert.rejects(client.schedules({ hull: 'x' }), (error: any) => error.status === 400);
+  // 500 is an outage, not an auth problem: no extra log line.
+  const before = logs.length;
+  answers.push(500);
+  await assert.rejects(client.calendar(), (error: any) => error.status === 500);
+  assert.equal(logs.length, before);
+});
+
+test('L6: upstream bodies above the byte cap are rejected without parsing', async () => {
+  const env = { NBW_SERVICE_URL: 'http://127.0.0.1:8791', KJX_CLIENT_ID: 'hub-test', KJX_CLIENT_SECRET: 'test-secret' };
+  const big = JSON.stringify({ ships: Array.from({ length: 50 }, () => remote) });
+  for (const declare of [true, false]) {
+    const client = createNbwClient(env, async url => String(url).endsWith('/oauth/token')
+      ? Response.json({ access_token: 't', expires_in: 600 })
+      : new Response(declare ? big : new Blob([big]).stream(), { headers: declare ? { 'content-length': String(big.length) } : {} }),
+    { maxBytes: 1000, log: () => {} })!;
+    await assert.rejects(client.schedules({ hull: 'H' }), /too large/);
+  }
+});
+
+test('ship search maps an upstream 400 to 400 and an outage to 502', async () => {
+  let failure: Error = new NbwRequestError('NB Workbench request failed: HTTP 400', 'http', 400);
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => { throw failure; } });
+  try {
+    assert.equal((await f.request(base + '/ship-candidates?hull=H2401')).status, 400);
+    failure = new NbwRequestError('NB Workbench unreachable', 'network');
+    assert.equal((await f.request(base + '/ship-candidates?hull=H2401')).status, 502);
+  } finally { await f.close(); }
+});
+
+test('M1: a never-synced calendar keeps project holidays for server deadlines and the save says so; L3: startup does not wait for NBW', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture({ schedules: async () => ({ ships: [] }), calendar: async () => { await gate; throw new Error('offline'); } });
+  try {
+    // createHub resolved while the calendar request is still pending (L3).
+    const { db } = f.hub;
+    // Project holiday on Monday 2027-03-08; received Friday 2027-03-05, a 1-day cycle.
+    db.prepare("UPDATE project_settings SET setting_value='[\"2027-03-08\"]' WHERE project_id=? AND setting_key='holidays'").run(project);
+    const response = await f.request(base, 'manager', { conf: { roundACycle: 1, otherRoundsCycle: 1 }, updatedDrawings: [
+      { id: 'new-m1', changes: { discipline: 'Piping', category: 'A', receivedDate: '2027-03-05', deadline: '2001-01-01' } },
+    ] });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.drawings[0].deadline, '2027-03-09');
+    assert.deepEqual(body.calendarWarning, { calendarUnavailable: true, missingYears: [] });
+    release();
+  } finally { release(); await f.close(); }
 });
 
 test('calendar refresh never rewrites deadlines; new, single and bulk transitions use server calendar; undo restores dates', async () => {

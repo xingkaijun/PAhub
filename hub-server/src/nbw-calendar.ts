@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { CompanyCalendar } from '../../types.ts';
+import type { DeadlineCalendarInfo } from '../../lib/deadline.ts';
 
 const MAX_ENTRIES = 2000;
 const MAX_ID_LENGTH = 200;
 const MAX_NAME_LENGTH = 200;
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
-const CONTROL_CHARACTERS = /[\x00-\x1f\x7f]/;
+const CONTROL_CHARACTERS = /[\x00-\x1f\x7f]/g;
 const TABLE = 'nbw_calendar_snapshot';
 
 type CalendarHoliday = CompanyCalendar['holidays'][number];
@@ -20,50 +21,67 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function text(value: unknown, maxLength: number): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength &&
-    !CONTROL_CHARACTERS.test(value);
+/** NB Workbench accepts control characters in names; keep the row and replace them with spaces. */
+export function cleanText(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(CONTROL_CHARACTERS, ' ').trim();
+  return cleaned && cleaned.length <= maxLength ? cleaned : null;
 }
 
-function calendarDate(value: unknown): string {
-  if (typeof value !== 'string' || !DATE_KEY.test(value)) invalidCalendar();
+function calendarDate(value: unknown): string | null {
+  if (typeof value !== 'string' || !DATE_KEY.test(value)) return null;
   const [year, month, day] = value.split('-').map(Number);
   const parsed = new Date(0);
   parsed.setUTCFullYear(year, month - 1, day);
-  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day)
-    invalidCalendar();
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) return null;
   return value;
 }
 
-function readHoliday(value: unknown, ids: Set<string>): CalendarHoliday {
-  const row = record(value);
-  if (!text(row.id, MAX_ID_LENGTH) || ids.has(row.id) || !text(row.name, MAX_NAME_LENGTH)) invalidCalendar();
-  const startDate = calendarDate(row.startDate);
-  const endDate = calendarDate(row.endDate);
-  if (startDate > endDate) invalidCalendar();
-  ids.add(row.id);
-  return { id: row.id, name: row.name, startDate, endDate };
+function readHoliday(value: unknown, ids: Set<string>): CalendarHoliday | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const id = cleanText(row.id, MAX_ID_LENGTH), name = cleanText(row.name, MAX_NAME_LENGTH);
+  const startDate = calendarDate(row.startDate), endDate = calendarDate(row.endDate);
+  if (!id || ids.has(id) || !name || !startDate || !endDate || startDate > endDate) return null;
+  ids.add(id);
+  return { id, name, startDate, endDate };
 }
 
-function readWorkingDay(value: unknown, ids: Set<string>): CalendarWorkingDay {
-  const row = record(value);
-  if (!text(row.id, MAX_ID_LENGTH) || ids.has(row.id) || !text(row.name, MAX_NAME_LENGTH)) invalidCalendar();
-  ids.add(row.id);
-  return { id: row.id, name: row.name, date: calendarDate(row.date) };
+function readWorkingDay(value: unknown, ids: Set<string>): CalendarWorkingDay | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const id = cleanText(row.id, MAX_ID_LENGTH), name = cleanText(row.name, MAX_NAME_LENGTH), date = calendarDate(row.date);
+  if (!id || ids.has(id) || !name || !date) return null;
+  ids.add(id);
+  return { id, name, date };
 }
 
-/** Validate and copy the NB Workbench work-calendar response. */
-export function readCalendar(value: unknown): CompanyCalendar {
+/**
+ * Validate and copy the NB Workbench work-calendar response. A malformed envelope is
+ * rejected; a single malformed row is skipped (and logged) so one bad entry cannot
+ * keep the whole company calendar stale.
+ */
+export function readCalendar(value: unknown, log: (message: string) => void = message => console.warn(message)): CompanyCalendar {
   const input = record(value);
   const revision = input.revision;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) invalidCalendar();
   if (!Array.isArray(input.holidays) || input.holidays.length > MAX_ENTRIES ||
       !Array.isArray(input.workingDays) || input.workingDays.length > MAX_ENTRIES) invalidCalendar();
 
+  const skipped: string[] = [];
   const holidayIds = new Set<string>();
-  const holidays = input.holidays.map(row => readHoliday(row, holidayIds));
+  const holidays = input.holidays.flatMap((row, index) => {
+    const item = readHoliday(row, holidayIds);
+    if (!item) skipped.push(`holidays[${index}]`);
+    return item ? [item] : [];
+  });
   const workingIds = new Set<string>();
-  const workingDays = input.workingDays.map(row => readWorkingDay(row, workingIds));
+  const workingDays = input.workingDays.flatMap((row, index) => {
+    const item = readWorkingDay(row, workingIds);
+    if (!item) skipped.push(`workingDays[${index}]`);
+    return item ? [item] : [];
+  });
+  if (skipped.length) log(`[nbw] company calendar revision ${revision}: skipped ${skipped.length} invalid row(s): ${skipped.slice(0, 20).join(', ')}`);
   return { revision, holidays, workingDays, syncedAt: null, stale: false };
 }
 
@@ -99,6 +117,29 @@ export class NbwCalendar {
     return copyCalendar(this.snapshot);
   }
 
+  private collectors: { missing: Set<number>; unavailable: boolean }[] = [];
+
+  /** Pass to calculateDeadline: records deadlines that could not use the company calendar. */
+  readonly note = (info: DeadlineCalendarInfo) => {
+    const top = this.collectors[this.collectors.length - 1];
+    if (!top) return;
+    if (info.calendarUnavailable) top.unavailable = true;
+    for (const year of info.missingYears) top.missing.add(year);
+  };
+
+  /** Run synchronous work and return what its deadline calculations could not cover. */
+  collect<T>(work: () => T): { result: T; warning: { calendarUnavailable: boolean; missingYears: number[] } | null } {
+    const collector = { missing: new Set<number>(), unavailable: false };
+    this.collectors.push(collector);
+    try {
+      const result = work();
+      const missingYears = [...collector.missing].sort((a, b) => a - b);
+      return { result, warning: collector.unavailable || missingYears.length ? { calendarUnavailable: collector.unavailable, missingYears } : null };
+    } finally {
+      this.collectors.pop();
+    }
+  }
+
   refresh(): Promise<CompanyCalendar> {
     if (this.pending) return this.pending;
     const request = this.refreshOnce();
@@ -117,7 +158,8 @@ export class NbwCalendar {
       this.persist(fresh);
       this.snapshot = fresh;
       return copyCalendar(fresh);
-    } catch {
+    } catch (error) {
+      console.warn(`[nbw] company calendar refresh failed: ${error instanceof Error ? error.message : String(error)}`);
       return this.markStale();
     }
   }

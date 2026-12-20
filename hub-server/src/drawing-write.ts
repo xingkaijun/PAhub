@@ -123,7 +123,7 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
       if (config.disciplineDefaults[changes.discipline]) {
         if (!Number.isFinite(Date.parse(changes.receivedDate))) fail('Invalid received date');
         const days = reviewCycleDays(changes.category, config);
-        changes.deadline = projectDateKey(calculateDeadline(changes.receivedDate, days, [], undefined, storage.calendar.current()));
+        changes.deadline = projectDateKey(calculateDeadline(changes.receivedDate, days, config.holidays || [], undefined, storage.calendar.current(), storage.calendar.note));
       }
     }
     if (changes.status !== undefined && !['Pending', 'Reviewing', 'Waiting Reply', 'Approved'].includes(changes.status)) fail('Invalid drawing status');

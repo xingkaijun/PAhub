@@ -2,7 +2,7 @@ import type { AppData, ConfigConflict, Drawing, DrawingConflict, Project, Projec
 import { applyConfigConflicts, buildConfigPatch, describeConfigConflicts, recordConfigEdit, sameValue, type DirtyConfBase } from '../lib/project-config';
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
 import { mergeProjectPreservingDirty } from '../lib/merge-project';
-import { calculateDeadline, projectDateKey } from '../lib/deadline';
+import { calculateDeadline, deadlineCalendarWarning, projectDateKey } from '../lib/deadline';
 import { buildDrawingPatch, diffRemarks, recordDrawingBase, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
 import { createClientUuid } from '../lib/client-uuid';
 import { describeDrawingConflicts } from '../lib/project-save';
@@ -793,6 +793,12 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           _dirtyTrackerDrawingIds: nextDirtyTrackerDrawingIds,
         };
       });
+      // Parts of the save the server could not apply as sent; everything else was saved.
+      const saveNotes = [
+        ...(saveResult?.shipLinkWarnings || []).map(item => item.message),
+        deadlineCalendarWarning(saveResult?.calendarWarning),
+      ].filter(Boolean);
+      if (saveNotes.length) set({ projectNotice: { message: saveNotes.join(' '), projectId, at: Date.now() } });
       // The PATCH created the project row on the server: from now on a 404 means it was deleted.
       if (get().data.projects.find(p => p.id === projectId)?.localOnly)
         set(state => ({ data: { ...state.data, projects: state.data.projects.map(p => {

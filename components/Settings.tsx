@@ -459,8 +459,11 @@ export const Settings: React.FC = () => {
 
   const missingScheduleCount = schedules.loading
     ? 0
-    : resolvedShips.filter(item => item.linked && !item.scheduleAvailable).length;
-  const scheduleWarning = schedules.error
+    : resolvedShips.filter(item => item.linked && !item.scheduleAvailable && !item.scheduleMissing).length;
+  const deletedShipCount = resolvedShips.filter(item => item.linked && item.scheduleMissing).length;
+  const scheduleWarning = deletedShipCount > 0
+    ? `${deletedShipCount} linked ship${deletedShipCount === 1 ? ' was' : 's were'} deleted in NB Workbench. Unlink ${deletedShipCount === 1 ? 'it' : 'them'} to use local dates, or link the replacement ship.`
+    : schedules.error
     ? `${schedules.snapshots.length ? 'Showing cached schedule data.' : 'No cached schedule data is available.'} ${schedules.error}`
     : schedules.stale
       ? 'One or more ship schedules are marked stale. Cached values remain visible until a successful refresh.'
@@ -1100,7 +1103,9 @@ export const Settings: React.FC = () => {
                               <span>{display.hullNumber || '—'}</span>
                               <small>
                                 NBW {ship.nbwShipId}
-                                {resolved.scheduleStale
+                                {resolved.scheduleMissing
+                                  ? ' · Deleted in NBW — unlink'
+                                  : resolved.scheduleStale
                                   ? ' · Stale'
                                   : !resolved.scheduleAvailable
                                     ? schedules.loading ? ' · Loading' : ' · Unavailable'

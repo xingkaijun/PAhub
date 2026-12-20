@@ -4,6 +4,8 @@ import { createStore } from 'zustand/vanilla';
 import {
   PROJECT_TIME_ZONE,
   calculateDeadline,
+  calculateDeadlineDetails,
+  deadlineCalendarWarning,
   normalizeHolidays,
   projectDateKey,
   projectMidnight,
@@ -113,9 +115,45 @@ test('company calendar handles Spring Festival ranges, make-up days and ignores 
   assert.equal(projectDateKey(calculateDeadline(isoAt('2026-02-13', '09:00:00'), 1, [], undefined, springFestival)), '2026-02-14');
   assert.equal(projectDateKey(calculateDeadline(isoAt('2026-02-14', '09:00:00'), 1, [], undefined, springFestival)), '2026-02-24');
 
+  // A calendar covering 2026 replaces project holidays in 2026.
+  const covering = companyCalendar([], [{ id: 'makeup-jan', name: 'Make-up workday', date: '2026-01-04' }]);
+  assert.equal(projectDateKey(calculateDeadline(isoAt('2026-02-13', '09:00:00'), 1, ['2026-02-16'], undefined, covering)), '2026-02-16');
+  // A synced calendar with no 2026 entries falls back to project holidays for 2026 and reports the gap.
   const emptyCalendar = companyCalendar();
-  assert.equal(projectDateKey(calculateDeadline(isoAt('2026-02-13', '09:00:00'), 1, ['2026-02-16'], undefined, emptyCalendar)), '2026-02-16');
+  const gap = calculateDeadlineDetails(isoAt('2026-02-13', '09:00:00'), 1, ['2026-02-16'], undefined, emptyCalendar);
+  assert.equal(projectDateKey(gap.deadline), '2026-02-17');
+  assert.deepEqual(gap.missingYears, [2026]);
+  assert.equal(gap.calendarUnavailable, false);
   assert.equal(projectDateKey(calculateDeadline(isoAt('2026-02-13', '09:00:00'), 1, ['2026-02-16'])), '2026-02-17');
+});
+
+test('M1: a never-synced company calendar keeps project holidays and says so', () => {
+  const unsynced: CompanyCalendar = { revision: null, holidays: [], workingDays: [], syncedAt: null, stale: true };
+  const info = calculateDeadlineDetails(isoAt('2026-02-13', '09:00:00'), 1, ['2026-02-16'], undefined, unsynced);
+  assert.equal(projectDateKey(info.deadline), '2026-02-17');
+  assert.equal(info.calendarUnavailable, true);
+  assert.deepEqual(info.missingYears, []);
+  assert.match(deadlineCalendarWarning(info), /never synced/);
+  // The convenience wrapper reports the same information.
+  let reported: unknown;
+  assert.equal(projectDateKey(calculateDeadline(isoAt('2026-02-13', '09:00:00'), 1, ['2026-02-16'], undefined, unsynced, i => { reported = i; })), '2026-02-17');
+  assert.deepEqual(reported, info);
+});
+
+test('M1: a period running into a year the company calendar lacks uses project holidays there and reports it', () => {
+  // 2026 is covered (Christmas off), 2027 has no entries yet; the project marks 2027-01-04 as a holiday.
+  const calendar = companyCalendar([{ id: 'xmas', name: 'Christmas', startDate: '2026-12-25', endDate: '2026-12-25' }]);
+  const info = calculateDeadlineDetails(isoAt('2026-12-23', '09:00:00'), 4, ['2026-12-28', '2027-01-04'], undefined, calendar);
+  // 12-24 (1), 12-25 company holiday, 12-28 counted (project holiday ignored in a covered year) (2),
+  // 12-29 (3), 12-30 (4)  -> no crossing yet
+  assert.equal(projectDateKey(info.deadline), '2026-12-30');
+  assert.deepEqual(info.missingYears, []);
+  const crossing = calculateDeadlineDetails(isoAt('2026-12-30', '09:00:00'), 3, ['2027-01-04'], undefined, calendar);
+  // 12-31 (1), 2027-01-01 Fri (2), 01-04 project holiday skipped, 01-05 (3)
+  assert.equal(projectDateKey(crossing.deadline), '2027-01-05');
+  assert.deepEqual(crossing.missingYears, [2027]);
+  assert.match(deadlineCalendarWarning(crossing), /No company calendar entries for 2027/);
+  assert.equal(deadlineCalendarWarning(info), '');
 });
 
 test('company calendar crosses years with range holidays and weekend make-up days', () => {

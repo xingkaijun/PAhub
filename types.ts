@@ -112,6 +112,20 @@ export interface ScheduleSnapshot {
   ship: ShipMilestone | null;
   syncedAt: string | null;
   stale: boolean;
+  /** not_found: NB Workbench answered that this ship no longer exists; the link should be removed. */
+  status?: 'ok' | 'stale' | 'not_found';
+}
+
+export interface DeadlineCalendarWarning {
+  calendarUnavailable: boolean;
+  missingYears: number[];
+}
+
+export interface ShipLinkWarning {
+  nbwShipId: string;
+  hullNumber: string;
+  reason: 'unavailable' | 'not_found' | 'mismatch' | 'locked';
+  message: string;
 }
 
 export interface AppSettings {
@@ -197,6 +211,10 @@ export interface SaveResult {
   verification?: WriteVerification;
   drawings?: Drawing[];
   conf?: ProjectConfig;
+  /** Deadlines in this save that could not use the company calendar (see deadlineCalendarWarning). */
+  calendarWarning?: DeadlineCalendarWarning;
+  /** Ship links in this save that were not applied; the rest of the save succeeded. */
+  shipLinkWarnings?: ShipLinkWarning[];
 }
 
 // 服务端写入日志条目（audit_log 里 action 为 STATUS / COMMENTS 的行）

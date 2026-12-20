@@ -315,11 +315,14 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
   );
   const hasLinkedShips = resolvedShips.some(item => item.linked);
   const missingScheduleCount = !schedules.loading
-    ? resolvedShips.filter(item => item.linked && !item.scheduleAvailable).length
+    ? resolvedShips.filter(item => item.linked && !item.scheduleAvailable && !item.scheduleMissing).length
     : 0;
+  const deletedShipCount = resolvedShips.filter(item => item.linked && item.scheduleMissing).length;
   const shipScheduleWarning = !hasLinkedShips
     ? ''
-    : schedules.error
+    : deletedShipCount > 0
+      ? `${deletedShipCount} linked ship${deletedShipCount === 1 ? ' was' : 's were'} deleted in NB Workbench; ${deletedShipCount === 1 ? 'its' : 'their'} dates are not shown. Unlink ${deletedShipCount === 1 ? 'it' : 'them'} in Config.`
+      : schedules.error
       ? `${schedules.snapshots.length ? 'Showing cached ship schedule data.' : 'No cached ship schedule data is available.'} ${schedules.error}`
       : schedules.stale
         ? 'One or more linked ship schedules are marked stale. Cached NBW values remain in this report.'

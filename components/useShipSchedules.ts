@@ -40,6 +40,7 @@ function sanitizeSnapshots(value: unknown): ScheduleSnapshot[] {
       ship: entry.ship ? { ...entry.ship } : null,
       syncedAt: entry.syncedAt ?? null,
       stale: Boolean(entry.stale),
+      ...(entry.status === 'ok' || entry.status === 'stale' || entry.status === 'not_found' ? { status: entry.status } : {}),
     }));
 }
 
@@ -68,6 +69,8 @@ export interface ShipScheduleState {
   loadedAt: number | null;
   latestSyncedAt: string | null;
   stale: boolean;
+  /** Linked ships NB Workbench no longer has; the user should unlink them. */
+  missingCount: number;
   refresh: () => void;
 }
 
@@ -187,7 +190,8 @@ export function useShipSchedules(projectId: string | null): ShipScheduleState {
     error: visibleState.error,
     loadedAt: visibleState.loadedAt,
     latestSyncedAt,
-    stale: visibleState.snapshots.some(snapshot => snapshot.stale),
+    stale: visibleState.snapshots.some(snapshot => snapshot.stale && snapshot.status !== 'not_found'),
+    missingCount: visibleState.snapshots.filter(snapshot => snapshot.status === 'not_found').length,
     refresh,
   };
 }
@@ -228,6 +232,8 @@ export interface ResolvedShipMilestone {
   scheduleAvailable: boolean;
   scheduleStale: boolean;
   scheduleSyncedAt: string | null;
+  /** NB Workbench reports this ship deleted: dates are hidden and the row should be unlinked. */
+  scheduleMissing: boolean;
 }
 
 export function resolveShipMilestone(
@@ -244,11 +250,13 @@ export function resolveShipMilestone(
       scheduleAvailable: true,
       scheduleStale: false,
       scheduleSyncedAt: null,
+      scheduleMissing: false,
     };
   }
 
   const schedule = byShipId.get(nbwShipId);
-  if (schedule?.ship) {
+  const scheduleMissing = schedule?.status === 'not_found';
+  if (schedule?.ship && !scheduleMissing) {
     return {
       local,
       ship: {
@@ -260,20 +268,22 @@ export function resolveShipMilestone(
       scheduleAvailable: true,
       scheduleStale: Boolean(schedule.stale),
       scheduleSyncedAt: schedule.syncedAt ?? null,
+      scheduleMissing: false,
     };
   }
 
-  // Linked rows never fall back to manually entered dates. The local hull is
-  // retained only as the row label so the user can identify the binding.
-  const unavailable: ShipMilestone = { hullNumber: local.hullNumber, nbwShipId };
+  // Linked rows never fall back to manually entered dates, and a ship NB Workbench
+  // deleted never shows its last known dates. The hull labels the row.
+  const unavailable: ShipMilestone = { hullNumber: schedule?.ship?.hullNumber || local.hullNumber, nbwShipId };
   for (const field of SHIP_MILESTONE_FIELDS) unavailable[field] = '';
   return {
     local,
     ship: unavailable,
     linked: true,
     scheduleAvailable: false,
-    scheduleStale: Boolean(schedule?.stale),
+    scheduleStale: Boolean(schedule?.stale) && !scheduleMissing,
     scheduleSyncedAt: schedule?.syncedAt ?? null,
+    scheduleMissing,
   };
 }
 

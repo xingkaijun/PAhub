@@ -338,6 +338,18 @@ test('a linked ship never falls back to local manual dates when its snapshot is 
   assert.equal(remote.scheduleStale, true);
 });
 
+test('M4: a ship NB Workbench deleted shows no stale dates and asks to unlink', () => {
+  const local = { hullNumber: 'LOCAL-H1', nbwShipId: 'nbw-1', delivery: '2026-05-01' };
+  const deleted = ui.resolveShipMilestone(local, new Map([['nbw-1', { ...remoteSnapshot, status: 'not_found' }]]));
+  assert.equal(deleted.scheduleMissing, true);
+  assert.equal(deleted.scheduleAvailable, false);
+  assert.equal(deleted.scheduleStale, false);
+  assert.equal(deleted.ship.hullNumber, 'NBW-REMOTE-100');
+  assert.equal(deleted.ship.delivery, '');
+  assert.equal(deleted.ship.seaTrial, '');
+  assert.equal(ui.resolveShipMilestone(local, new Map([['nbw-1', remoteSnapshot]])).scheduleMissing, false);
+});
+
 test('candidate validation blocks indefinite matches, duplicate bindings, and expired searches', () => {
   const local = {
     hullNumber: 'H300',
@@ -472,6 +484,25 @@ test('Activity Report uses linked schedules, adds Sea Trial to the table, and ke
   );
   assert.ok(scheduleButton);
   assert.match(scheduleButton.getAttribute('title') || '', /ship schedule/i);
+});
+
+test('M4: Activity Report marks a deleted NBW ship and hides its last known dates', () => {
+  ui.clearShipScheduleCache();
+  ui.cacheShipScheduleSnapshots('p', [{ ...remoteSnapshot, status: 'not_found' }]);
+  const project = makeProject({
+    conf: {
+      ...(makeProject().conf as Record<string, unknown>),
+      projectSummary: { shipOwner: 'Owner', ships: [{ hullNumber: 'LOCAL-H100', nbwShipId: 'nbw-1', delivery: '2026-06-01' }] },
+    },
+  });
+  const doc = renderActivity({ mode: 'kjx', role: 'admin', project, companyCalendar: emptyCompanyCalendar });
+  const text = doc.body.textContent || '';
+  assert.match(text, /NBW · Deleted/);
+  assert.match(text, /deleted in NB Workbench/);
+  assert.doesNotMatch(text, /17 May 2026/);
+  assert.doesNotMatch(text, /01 Jun 2026/);
+  assert.doesNotMatch(text, /marked stale/i);
+  ui.clearShipScheduleCache();
 });
 
 const hookUrl = await bundle(`

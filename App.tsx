@@ -34,22 +34,17 @@ import { toLobbyCards } from './components/lobby/lobbyModel';
 import { SaveConflictNotice } from './components/SaveConflictNotice';
 import { isOwnChange } from './lib/own-saves';
 import { readCompanyCalendar } from './services/api/nbw';
-import { calculateDeadline, projectDateKey } from './lib/deadline';
+import { calculateDeadlineDetails, deadlineCalendarWarning } from './lib/deadline';
 import type { CompanyCalendar } from './types';
 
-function CalendarNotice({ calendar, days }: { calendar: CompanyCalendar; days: number }) {
-  const now = new Date();
-  const year = Number(projectDateKey(now).slice(0, 4));
-  const through = Number(projectDateKey(calculateDeadline(now, days, [], undefined, calendar)).slice(0, 4));
-  const missing: number[] = [];
-  for (let y = year; y <= through; y++) {
-    if (!calendar.holidays.some(h => h.startDate <= `${y}-12-31` && h.endDate >= `${y}-01-01`) &&
-        !calendar.workingDays.some(d => d.date.startsWith(`${y}-`))) missing.push(y);
-  }
-  if (!calendar.stale && !missing.length) return null;
+function CalendarNotice({ calendar, days, holidays }: { calendar: CompanyCalendar; days: number; holidays: string[] }) {
+  // Same calculation the server uses: uncovered years fall back to this project's holidays.
+  const info = calculateDeadlineDetails(new Date(), days, holidays, undefined, calendar);
+  const gap = deadlineCalendarWarning(info);
+  if (!calendar.stale && !gap) return null;
   return <div role="status" className="paNoticeBar paNoticeBar--warn">
-    <span>{calendar.stale && (calendar.syncedAt ? 'Company calendar offline. Using the last successful sync. ' : 'Company calendar unavailable. ')}
-      {missing.length > 0 && `No calendar entries for ${missing.join(', ')}. Deadlines use Monday to Friday for those years.`}</span>
+    <span>{calendar.stale && !info.calendarUnavailable && (calendar.syncedAt ? 'Company calendar offline. Using the last successful sync. ' : 'Company calendar unavailable. ')}
+      {gap}</span>
   </div>;
 }
 
@@ -667,7 +662,7 @@ const App: React.FC = () => {
       {isNbinsTab ? (
         <main className="nb-scope paMainScroll">
           {sharedCalendar && currentProject && ['drawings', 'tracker'].includes(activeTab) && (
-            <CalendarNotice calendar={sharedCalendar} days={Math.max(currentProject.conf.roundACycle, currentProject.conf.otherRoundsCycle)} />
+            <CalendarNotice calendar={sharedCalendar} days={Math.max(currentProject.conf.roundACycle, currentProject.conf.otherRoundsCycle)} holidays={currentProject.conf.holidays || []} />
           )}
           {remoteUpdateCount > 0 && ['drawings', 'tracker'].includes(activeTab) && (
             <div className="paNoticeBar paNoticeBar--info">

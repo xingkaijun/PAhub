@@ -170,41 +170,114 @@ export function normalizeHolidays(holidays: readonly (string | null | undefined)
   return result;
 }
 
+/** Years (YYYY) that the company calendar has at least one holiday or make-up working day in. */
+export function companyCalendarCoveredYears(calendar: Pick<CompanyCalendar, 'holidays' | 'workingDays'>): Set<number> {
+  const years = new Set<number>();
+  for (const item of calendar.holidays || []) {
+    if (!DAY_KEY.test(item.startDate) || !DAY_KEY.test(item.endDate) || item.startDate > item.endDate) continue;
+    const first = Number(item.startDate.slice(0, 4)), last = Number(item.endDate.slice(0, 4));
+    for (let year = first; year <= last && year - first <= 5; year++) years.add(year);
+  }
+  for (const item of calendar.workingDays || []) if (DAY_KEY.test(item.date)) years.add(Number(item.date.slice(0, 4)));
+  return years;
+}
+
+/** Whether the company calendar has any entry in a year (a holiday range covers every year it spans). */
+export function companyCalendarCovers(calendar: Pick<CompanyCalendar, 'holidays' | 'workingDays'>): (year: number) => boolean {
+  const years = new Set<number>();
+  const spans: [number, number][] = [];
+  for (const item of calendar.holidays || []) {
+    if (!DAY_KEY.test(item.startDate) || !DAY_KEY.test(item.endDate) || item.startDate > item.endDate) continue;
+    spans.push([Number(item.startDate.slice(0, 4)), Number(item.endDate.slice(0, 4))]);
+  }
+  for (const item of calendar.workingDays || []) if (DAY_KEY.test(item.date)) years.add(Number(item.date.slice(0, 4)));
+  return year => years.has(year) || spans.some(([first, last]) => first <= year && year <= last);
+}
+
+/** A company calendar that never synced (no revision, no entries) carries no information. */
+export function usableCompanyCalendar(calendar?: CompanyCalendar | null): CompanyCalendar | undefined {
+  if (!calendar) return undefined;
+  return calendar.revision !== null || calendar.holidays.length || calendar.workingDays.length ? calendar : undefined;
+}
+
+export interface DeadlineCalendarInfo {
+  deadline: Date;
+  /** A company calendar was supplied but has never synced, so project holidays were used. */
+  calendarUnavailable: boolean;
+  /** Years the counted period crossed for which the company calendar has no entries; project holidays were used. */
+  missingYears: number[];
+}
+
 /**
  * Add working days to the project calendar day containing `start`, skipping weekends
- * and holidays. A company calendar, when present, replaces project holidays and is
- * evaluated on the Shanghai calendar with make-up working days taking priority.
+ * and holidays. A company calendar, when present, replaces project holidays for the
+ * years it covers and is evaluated on the Shanghai calendar with make-up working days
+ * taking priority. Years it does not cover (and a calendar that never synced) fall back
+ * to the project's own holidays, and are reported so callers can warn the user.
  * The result is midnight of the deadline day in the project time zone.
  */
-export function calculateDeadline(
+export function calculateDeadlineDetails(
   start: DateInput,
   workingDays: number,
   holidays: readonly (string | null | undefined)[] = [],
   timeZone = PROJECT_TIME_ZONE,
-  calendar?: CompanyCalendar,
-): Date {
+  calendar?: CompanyCalendar | null,
+): DeadlineCalendarInfo {
+  const company = usableCompanyCalendar(calendar);
+  const calendarUnavailable = !!calendar && !company;
   const effectiveTimeZone = calendar ? PROJECT_TIME_ZONE : timeZone;
   const startKey = projectDateKey(start, effectiveTimeZone);
   const requested = Number(workingDays);
   const days = Number.isFinite(requested) ? Math.max(0, Math.trunc(requested)) : 0;
-  if (days === 0) return projectMidnight(startKey, effectiveTimeZone);
+  if (days === 0) return { deadline: projectMidnight(startKey, effectiveTimeZone), calendarUnavailable, missingYears: [] };
 
-  const holidaySet = calendar ? null : normalizeHolidays(holidays, effectiveTimeZone);
-  const companyRules = calendar ? companyCalendarRules(calendar) : null;
+  const holidaySet = normalizeHolidays(holidays, effectiveTimeZone);
+  const companyRules = company ? companyCalendarRules(company) : null;
+  const covers = company ? companyCalendarCovers(company) : null;
+  const missing = new Set<number>();
   let dayKey = startKey;
   let counted = 0;
   let guard = 0;
   while (counted < days && guard++ < 3660) {
     dayKey = shiftDayKey(dayKey, 1);
-    if (companyRules) {
+    const year = Number(dayKey.slice(0, 4));
+    if (companyRules && covers!(year)) {
       const working = companyRules.workingDays.has(dayKey) ||
         (!isCompanyHoliday(dayKey, companyRules.ranges) && !isWeekendDayKey(dayKey));
       if (working) counted++;
-    } else if (!isWeekendDayKey(dayKey) && !holidaySet!.has(dayKey)) {
-      counted++;
+    } else {
+      if (companyRules) missing.add(year);
+      if (!isWeekendDayKey(dayKey) && !holidaySet.has(dayKey)) counted++;
     }
   }
-  return projectMidnight(dayKey, effectiveTimeZone);
+  return {
+    deadline: projectMidnight(dayKey, effectiveTimeZone),
+    calendarUnavailable,
+    missingYears: [...missing].sort((a, b) => a - b),
+  };
+}
+
+export function calculateDeadline(
+  start: DateInput,
+  workingDays: number,
+  holidays: readonly (string | null | undefined)[] = [],
+  timeZone = PROJECT_TIME_ZONE,
+  calendar?: CompanyCalendar | null,
+  report?: (info: DeadlineCalendarInfo) => void,
+): Date {
+  const info = calculateDeadlineDetails(start, workingDays, holidays, timeZone, calendar);
+  report?.(info);
+  return info.deadline;
+}
+
+/** One line for the UI; empty when the deadline used the company calendar throughout. */
+export function deadlineCalendarWarning(info: { calendarUnavailable?: boolean; missingYears?: readonly number[] } | null | undefined): string {
+  if (!info) return '';
+  if (info.calendarUnavailable)
+    return 'Company calendar has never synced: deadlines use Monday to Friday and this project\'s own holidays. Check them once the calendar is available.';
+  if (info.missingYears?.length)
+    return `No company calendar entries for ${info.missingYears.join(', ')}: deadlines in ${info.missingYears.length === 1 ? 'that year' : 'those years'} use Monday to Friday and this project's own holidays. Check them once NB Workbench has the calendar.`;
+  return '';
 }
 
 export type ReviewCycleConfig = { roundACycle?: number | null; otherRoundsCycle?: number | null };

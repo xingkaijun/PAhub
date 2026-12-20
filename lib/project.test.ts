@@ -54,7 +54,7 @@ test('drawing status edit shares round and calendar rules and logs at the suppli
 });
 
 test('review transitions, drawing edits and recalculation accept a company calendar', () => {
-  const calendar: CompanyCalendar = { revision: 3, holidays: [], workingDays: [], syncedAt: at.toISOString(), stale: false };
+  const calendar: CompanyCalendar = { revision: 3, holidays: [], workingDays: [{ id: 'makeup', name: 'Make-up', date: '2026-01-04' }], syncedAt: at.toISOString(), stale: false };
   const predicted = transitionReviewState({ status: 'Pending', currentRound: 'A' }, 'Reviewing', conf, at, calendar);
   assert.equal(predicted.reviewDeadline, '2026-11-09T16:00:00.000Z');
 
