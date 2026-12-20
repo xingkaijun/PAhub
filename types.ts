@@ -49,9 +49,12 @@ export interface Reviewer {
 
 export interface ShipMilestone {
   hullNumber: string;
+  /** Only the link is saved here. The manual fields survive linking and unlinking. */
+  nbwShipId?: string;
   steelCutting?: string;  // ISO date
   keelLaying?: string;    // ISO date (入坞/Dock Entry)
   launching?: string;     // ISO date (下水)
+  seaTrial?: string;
   delivery?: string;      // ISO date (交船)
   contractDelivery?: string; // ISO date (合同交船期)
 }
@@ -96,7 +99,23 @@ export interface Project {
 
 
 
+export interface CompanyCalendar {
+  revision: number | null;
+  holidays: { id: string; name: string; startDate: string; endDate: string }[];
+  workingDays: { id: string; name: string; date: string }[];
+  syncedAt: string | null;
+  stale: boolean;
+}
+
+export interface ScheduleSnapshot {
+  nbwShipId: string;
+  ship: ShipMilestone | null;
+  syncedAt: string | null;
+  stale: boolean;
+}
+
 export interface AppSettings {
+  companyCalendar?: CompanyCalendar;
   reviewers: Reviewer[];
   disciplineDefaults: Record<string, string>;
   holidays: string[];

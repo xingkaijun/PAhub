@@ -1,4 +1,6 @@
 // Shared by the browser and the hub server. This module must not import Node-only APIs.
+import type { CompanyCalendar } from '../types';
+
 export const PROJECT_TIME_ZONE = 'Asia/Shanghai';
 
 type DateInput = Date | string | number;
@@ -59,6 +61,43 @@ function isWeekendDayKey(dayKey: string): boolean {
   const { year, month, day } = parseDayKey(dayKey);
   const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
   return weekday === 0 || weekday === 6;
+}
+
+type CalendarRange = [start: string, end: string];
+
+function companyCalendarRules(calendar: CompanyCalendar) {
+  const workingDays = new Set<string>();
+  for (const item of calendar.workingDays) {
+    if (DAY_KEY.test(item.date)) workingDays.add(item.date);
+  }
+
+  const intervals: CalendarRange[] = calendar.holidays
+    .filter(item => DAY_KEY.test(item.startDate) && DAY_KEY.test(item.endDate) && item.startDate <= item.endDate)
+    .map(item => [item.startDate, item.endDate] as CalendarRange)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const ranges: CalendarRange[] = [];
+  for (const [start, end] of intervals) {
+    const previous = ranges[ranges.length - 1];
+    if (previous && start <= previous[1]) {
+      if (end > previous[1]) previous[1] = end;
+    } else {
+      ranges.push([start, end]);
+    }
+  }
+  return { workingDays, ranges };
+}
+
+function isCompanyHoliday(dayKey: string, ranges: readonly CalendarRange[]): boolean {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const [start, end] = ranges[middle];
+    if (dayKey < start) high = middle - 1;
+    else if (dayKey > end) low = middle + 1;
+    else return true;
+  }
+  return false;
 }
 
 /** Calendar date (YYYY-MM-DD) of an instant in the project time zone. */
@@ -133,28 +172,39 @@ export function normalizeHolidays(holidays: readonly (string | null | undefined)
 
 /**
  * Add working days to the project calendar day containing `start`, skipping weekends
- * and holidays. The result is midnight of the deadline day in the project time zone.
+ * and holidays. A company calendar, when present, replaces project holidays and is
+ * evaluated on the Shanghai calendar with make-up working days taking priority.
+ * The result is midnight of the deadline day in the project time zone.
  */
 export function calculateDeadline(
   start: DateInput,
   workingDays: number,
   holidays: readonly (string | null | undefined)[] = [],
   timeZone = PROJECT_TIME_ZONE,
+  calendar?: CompanyCalendar,
 ): Date {
-  const startKey = projectDateKey(start, timeZone);
+  const effectiveTimeZone = calendar ? PROJECT_TIME_ZONE : timeZone;
+  const startKey = projectDateKey(start, effectiveTimeZone);
   const requested = Number(workingDays);
   const days = Number.isFinite(requested) ? Math.max(0, Math.trunc(requested)) : 0;
-  if (days === 0) return projectMidnight(startKey, timeZone);
+  if (days === 0) return projectMidnight(startKey, effectiveTimeZone);
 
-  const holidaySet = normalizeHolidays(holidays, timeZone);
+  const holidaySet = calendar ? null : normalizeHolidays(holidays, effectiveTimeZone);
+  const companyRules = calendar ? companyCalendarRules(calendar) : null;
   let dayKey = startKey;
   let counted = 0;
   let guard = 0;
   while (counted < days && guard++ < 3660) {
     dayKey = shiftDayKey(dayKey, 1);
-    if (!isWeekendDayKey(dayKey) && !holidaySet.has(dayKey)) counted++;
+    if (companyRules) {
+      const working = companyRules.workingDays.has(dayKey) ||
+        (!isCompanyHoliday(dayKey, companyRules.ranges) && !isWeekendDayKey(dayKey));
+      if (working) counted++;
+    } else if (!isWeekendDayKey(dayKey) && !holidaySet!.has(dayKey)) {
+      counted++;
+    }
   }
-  return projectMidnight(dayKey, timeZone);
+  return projectMidnight(dayKey, effectiveTimeZone);
 }
 
 export type ReviewCycleConfig = { roundACycle?: number | null; otherRoundsCycle?: number | null };

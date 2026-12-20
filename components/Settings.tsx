@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
 import {
   Activity,
+  AlertTriangle,
   Calendar,
   CalendarDays,
   CheckCircle,
@@ -10,6 +11,7 @@ import {
   Download,
   HeartPulse,
   Info,
+  Link2,
   Lock,
   Plus,
   RefreshCw,
@@ -17,6 +19,7 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  Unlink,
   Upload,
   UserCheck,
   Users,
@@ -27,9 +30,20 @@ import { downloadProjectBackup, parseProjectBackup } from '../services/data/loca
 import { calculateDeadline, reviewCycleDays } from '../lib/deadline';
 import { projectsApi } from '../services/api/projectsApi';
 import { TeamRosterPicker } from './TeamRosterPicker';
+import { CompanyCalendarCard } from './CompanyCalendarCard';
+import { ShipLinkDialog } from './ShipLinkDialog';
 import { useToast } from './nbins/Toast';
 import { riseIndex } from './nbins/motion';
-import type { Reviewer } from '../types';
+import {
+  formatShipDate,
+  formatSyncTime,
+  hullNumberForBinding,
+  resolveShipMilestones,
+  SHIP_MILESTONE_FIELDS,
+  SHIP_MILESTONE_LABELS,
+  useShipSchedules,
+} from './useShipSchedules';
+import type { Reviewer, ShipMilestone } from '../types';
 
 export const Settings: React.FC = () => {
   const {
@@ -53,10 +67,45 @@ export const Settings: React.FC = () => {
   const [passwordDraft, setPasswordDraft] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState('');
+  const [shipLinkIndex, setShipLinkIndex] = useState<number | null>(null);
+  const [linkedPreviews, setLinkedPreviews] = useState<Record<string, { projectId: string; ship: ShipMilestone; syncedAt: string }>>({});
 
   const isAdmin = useStore(state => state.can('settings.write'));
   const kjx = useStore(state => state.session?.mode === 'kjx');
   const canSetupTeam = useStore(state => state.can('team.setup'));
+  const canManageProjectSettings = useStore(state => state.can('project.settings'));
+  const companyCalendar = data.settings.companyCalendar;
+  const companyCalendarEnabled = kjx && Boolean(companyCalendar);
+  const shipSyncEnabled = kjx && Boolean(data.settings.companyCalendar);
+  const canManageShips = shipSyncEnabled && canManageProjectSettings;
+  const schedules = useShipSchedules(shipSyncEnabled && project ? project.id : null);
+
+  useEffect(() => {
+    setShipLinkIndex(null);
+    setLinkedPreviews({});
+  }, [project?.id]);
+
+  const scheduleMap = useMemo(() => {
+    const merged = new Map(schedules.byShipId);
+    for (const nbwShipId in linkedPreviews) {
+      if (!Object.prototype.hasOwnProperty.call(linkedPreviews, nbwShipId)) continue;
+      const preview = linkedPreviews[nbwShipId];
+      if (preview.projectId === project?.id && !merged.get(nbwShipId)?.ship) {
+        merged.set(nbwShipId, {
+          nbwShipId,
+          ship: preview.ship,
+          syncedAt: preview.syncedAt,
+          stale: false,
+        });
+      }
+    }
+    return merged;
+  }, [schedules.byShipId, linkedPreviews, project?.id]);
+
+  const resolvedShips = useMemo(
+    () => resolveShipMilestones(project?.conf?.projectSummary?.ships || [], scheduleMap, shipSyncEnabled),
+    [project?.conf?.projectSummary?.ships, scheduleMap, shipSyncEnabled]
+  );
 
   const roster = (activeSettings.reviewers || []).map(person =>
     typeof person === 'string' ? { id: person, name: person } : person
@@ -212,6 +261,66 @@ export const Settings: React.FC = () => {
     else updateSettings({ [key]: val });
   };
 
+  const updateSummaryShips = (ships: ShipMilestone[]) => {
+    if (!project) return;
+    updateProjectConfig(project.id, {
+      projectSummary: {
+        ...project.conf.projectSummary,
+        ships,
+      },
+    });
+  };
+
+  const linkShip = (candidate: ShipMilestone) => {
+    if (!project || shipLinkIndex === null || !candidate.nbwShipId) return;
+    const ships = [...(project.conf.projectSummary?.ships || [])];
+    const current = ships[shipLinkIndex];
+    if (!current) {
+      setShipLinkIndex(null);
+      return;
+    }
+    if (ships.some((ship, index) => index !== shipLinkIndex && ship.nbwShipId === candidate.nbwShipId)) {
+      toast.error('This NBW ship is already linked to another ship in this project.');
+      setShipLinkIndex(null);
+      return;
+    }
+    ships[shipLinkIndex] = {
+      ...current,
+      hullNumber: hullNumberForBinding(current, candidate),
+      nbwShipId: candidate.nbwShipId,
+    };
+    updateSummaryShips(ships);
+    setLinkedPreviews(previous => ({
+      ...previous,
+      [candidate.nbwShipId!]: {
+        projectId: project.id,
+        ship: { ...candidate },
+        syncedAt: new Date().toISOString(),
+      },
+    }));
+    setShipLinkIndex(null);
+    toast.success(`Ship ${current.hullNumber || shipLinkIndex + 1} linked to NBW ${candidate.nbwShipId}.`);
+  };
+
+  const unlinkShip = (index: number) => {
+    if (!project) return;
+    const ships = [...(project.conf.projectSummary?.ships || [])];
+    const linked = ships[index];
+    if (!linked?.nbwShipId) return;
+    const nbwShipId = linked.nbwShipId;
+    const next = { ...linked };
+    delete next.nbwShipId;
+    ships[index] = next;
+    updateSummaryShips(ships);
+    setLinkedPreviews(previous => {
+      if (!(nbwShipId in previous)) return previous;
+      const copy = { ...previous };
+      delete copy[nbwShipId];
+      return copy;
+    });
+    toast.info(`Ship ${linked.hullNumber || index + 1} unlinked. Local manual dates restored.`);
+  };
+
   const handleLocalBackup = () => {
     if (!project) {
       toast.error('No active project to backup.');
@@ -302,7 +411,13 @@ export const Settings: React.FC = () => {
         if (latestReviewingLog) {
           const startDate = new Date(latestReviewingLog.createdAt);
           const cycleDays = reviewCycleDays(drawing.currentRound || 'A', conf);
-          const newDeadline = calculateDeadline(startDate, cycleDays, conf.holidays || []);
+          const newDeadline = calculateDeadline(
+            startDate,
+            cycleDays,
+            conf.holidays || [],
+            undefined,
+            companyCalendarEnabled ? companyCalendar : undefined
+          );
           useStore.getState().updateDrawing(drawing.id, {
             reviewDeadline: newDeadline.toISOString(),
           });
@@ -329,7 +444,9 @@ export const Settings: React.FC = () => {
     const assignmentCoverage =
       activeDisciplines.length > 0 ? (assignedDisciplines.length / activeDisciplines.length) * 100 : 0;
     const hasPassword = !!project?.conf.passwordSet;
-    const hasHolidays = activeSettings.holidays.length > 0;
+    const hasHolidays = companyCalendarEnabled && companyCalendar
+      ? companyCalendar.holidays.length > 0 || companyCalendar.workingDays.length > 0
+      : activeSettings.holidays.length > 0;
 
     return {
       roster: totalReviewers > 0,
@@ -338,7 +455,26 @@ export const Settings: React.FC = () => {
       holidays: hasHolidays,
       score: [totalReviewers > 0, assignmentCoverage === 100, hasPassword, hasHolidays].filter(Boolean).length,
     };
-  }, [activeSettings, activeDisciplines, project?.conf.passwordSet]);
+  }, [activeSettings, activeDisciplines, project?.conf.passwordSet, companyCalendarEnabled, companyCalendar]);
+
+  const missingScheduleCount = schedules.loading
+    ? 0
+    : resolvedShips.filter(item => item.linked && !item.scheduleAvailable).length;
+  const scheduleWarning = schedules.error
+    ? `${schedules.snapshots.length ? 'Showing cached schedule data.' : 'No cached schedule data is available.'} ${schedules.error}`
+    : schedules.stale
+      ? 'One or more ship schedules are marked stale. Cached values remain visible until a successful refresh.'
+      : missingScheduleCount > 0
+        ? `${missingScheduleCount} linked ship${missingScheduleCount === 1 ? '' : 's'} have no schedule snapshot. Local manual dates are not used while linked.`
+        : '';
+  const scheduleStatus = schedules.loading
+    ? 'Refreshing schedules…'
+    : schedules.latestSyncedAt
+      ? `Schedules synced ${formatSyncTime(schedules.latestSyncedAt)}`
+      : schedules.error
+        ? 'Schedule refresh failed'
+        : 'No schedule snapshot loaded';
+  const shipLinkTarget = shipLinkIndex !== null ? resolvedShips[shipLinkIndex]?.local : undefined;
 
   return (
     <div data-testid="settings-page" className="paConfigPage">
@@ -728,62 +864,70 @@ export const Settings: React.FC = () => {
 
             <div className="paConfigCallout">
               <Info size={14} className="paConfigCalloutIcon" aria-hidden="true" />
-              <span>Deadlines exclude weekends and configured public holidays.</span>
-            </div>
-          </div>
-        </section>
-
-        {/* 5. Public Holidays */}
-        <section className="nbCard paConfigCard nbRise" style={riseIndex(4)}>
-          <div className="paConfigCardHead">
-            <div className="paConfigCardTitleGroup">
-              <span className="paConfigCardIcon paConfigCardIcon--danger" aria-hidden="true">
-                <CalendarDays size={15} />
+              <span>
+                {companyCalendarEnabled
+                  ? 'Deadlines use weekends and the centrally managed Company Work Calendar, including company holidays and adjusted working days.'
+                  : 'Deadlines exclude weekends and configured public holidays.'}
               </span>
-              <h2 className="paConfigCardHeading">Public Holidays</h2>
-            </div>
-            <span className="nbTag nbTag--muted">{(activeSettings.holidays || []).length}</span>
-          </div>
-
-          <div className="paConfigCardBody">
-            <div className="paConfigInputRow">
-              <input
-                aria-label="New public holiday"
-                type="date"
-                value={newHoliday}
-                onChange={e => setNewHoliday(e.target.value)}
-                className="paConfigControl"
-              />
-              <button
-                type="button"
-                aria-label="Add holiday"
-                onClick={() => addItem('holidays', newHoliday, setNewHoliday)}
-                className="nbButton nbButton--primary paConfigAddBtn"
-              >
-                <Plus size={14} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="paConfigHolidayList">
-              {[...(activeSettings.holidays || [])].sort().map(h => (
-                <div key={h} className="paConfigHolidayItem">
-                  <span className="paConfigHolidayDate">{format(new Date(h), 'yyyy-MM-dd')}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove holiday ${h}`}
-                    onClick={() => removeHoliday(h)}
-                    className="paConfigIconDanger"
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-              {(activeSettings.holidays || []).length === 0 && (
-                <div className="paConfigEmptyBox">No Holidays Logged</div>
-              )}
             </div>
           </div>
         </section>
+
+        {/* 5. Company Work Calendar (KJX configured) or Public Holidays (legacy) */}
+        {companyCalendarEnabled && companyCalendar ? (
+          <CompanyCalendarCard calendar={companyCalendar} />
+        ) : (
+          <section className="nbCard paConfigCard nbRise" style={riseIndex(4)}>
+            <div className="paConfigCardHead">
+              <div className="paConfigCardTitleGroup">
+                <span className="paConfigCardIcon paConfigCardIcon--danger" aria-hidden="true">
+                  <CalendarDays size={15} />
+                </span>
+                <h2 className="paConfigCardHeading">Public Holidays</h2>
+              </div>
+              <span className="nbTag nbTag--muted">{(activeSettings.holidays || []).length}</span>
+            </div>
+
+            <div className="paConfigCardBody">
+              <div className="paConfigInputRow">
+                <input
+                  aria-label="New public holiday"
+                  type="date"
+                  value={newHoliday}
+                  onChange={e => setNewHoliday(e.target.value)}
+                  className="paConfigControl"
+                />
+                <button
+                  type="button"
+                  aria-label="Add holiday"
+                  onClick={() => addItem('holidays', newHoliday, setNewHoliday)}
+                  className="nbButton nbButton--primary paConfigAddBtn"
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="paConfigHolidayList">
+                {[...(activeSettings.holidays || [])].sort().map(h => (
+                  <div key={h} className="paConfigHolidayItem">
+                    <span className="paConfigHolidayDate">{format(new Date(h), 'yyyy-MM-dd')}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove holiday ${h}`}
+                      onClick={() => removeHoliday(h)}
+                      className="paConfigIconDanger"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+                {(activeSettings.holidays || []).length === 0 && (
+                  <div className="paConfigEmptyBox">No Holidays Logged</div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* 6. Platform Health */}
         <section className="nbCard paConfigCard nbRise" style={riseIndex(5)}>
@@ -824,7 +968,13 @@ export const Settings: React.FC = () => {
                 label="Holiday Policy"
                 active={healthStats.holidays}
                 subText={
-                  healthStats.holidays ? `${activeSettings.holidays.length} Dates Configured` : 'Using Standard Calendar'
+                  companyCalendarEnabled && companyCalendar
+                    ? healthStats.holidays
+                      ? `${companyCalendar.holidays.length + companyCalendar.workingDays.length} Company Calendar Entries`
+                      : 'Company Calendar Empty'
+                    : healthStats.holidays
+                      ? `${activeSettings.holidays.length} Dates Configured`
+                      : 'Using Standard Calendar'
                 }
               />
             </div>
@@ -901,80 +1051,154 @@ export const Settings: React.FC = () => {
               </div>
             </div>
 
+            {shipSyncEnabled && project && (
+              <div className="paScheduleToolbar">
+                <div className="paScheduleStatus" role="status" aria-live="polite">
+                  <span className={schedules.stale || schedules.error ? 'paScheduleDot isWarning' : 'paScheduleDot'} />
+                  <span>{scheduleStatus}</span>
+                  {schedules.stale && <span className="paScheduleBadge">Stale</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={schedules.refresh}
+                  disabled={schedules.loading}
+                  className="nbButton"
+                >
+                  <RefreshCw size={13} className={schedules.loading ? 'paSpin' : ''} aria-hidden="true" />
+                  {schedules.loading ? 'Refreshing…' : 'Refresh schedules'}
+                </button>
+              </div>
+            )}
+
+            {scheduleWarning && (
+              <div role={schedules.error ? 'alert' : 'status'} className="paConfigInlineWarning">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>{scheduleWarning}</span>
+              </div>
+            )}
+
             <div className="tableWrap">
               <table className="paConfigShipTable">
                 <thead>
                   <tr>
                     <th>Hull No.</th>
-                    <th>Steel Cutting</th>
-                    <th>Keel Laying</th>
-                    <th>Launching</th>
-                    <th>Delivery</th>
-                    <th>Contract Delivery</th>
+                    {SHIP_MILESTONE_FIELDS.map(field => (
+                      <th key={field}>{SHIP_MILESTONE_LABELS[field]}</th>
+                    ))}
                     <th className="paConfigShipActionCol" aria-label="Actions" />
                   </tr>
                 </thead>
                 <tbody>
-                  {(project?.conf?.projectSummary?.ships || []).map((ship, idx) => (
-                    <tr key={idx}>
-                      <td>
-                        <input
-                          aria-label={'Ship ' + (idx + 1) + ' hull number'}
-                          type="text"
-                          value={ship.hullNumber}
-                          placeholder="H1234"
-                          onChange={e => {
-                            if (!project) return;
-                            const ships = [...(project.conf.projectSummary?.ships || [])];
-                            ships[idx] = { ...ships[idx], hullNumber: e.target.value };
-                            updateProjectConfig(project.id, {
-                              projectSummary: { ...project.conf.projectSummary, ships },
-                            });
-                          }}
-                          className="paConfigControl"
-                        />
-                      </td>
-                      {(['steelCutting', 'keelLaying', 'launching', 'delivery', 'contractDelivery'] as const).map(
-                        field => (
+                  {resolvedShips.map((resolved, idx) => {
+                    const ship = resolved.local;
+                    const display = resolved.ship;
+                    if (resolved.linked) {
+                      return (
+                        <tr key={idx} className="paShipRow isLinked">
+                          <td>
+                            <div className="paShipReadOnlyHull">
+                              <span>{display.hullNumber || '—'}</span>
+                              <small>
+                                NBW {ship.nbwShipId}
+                                {resolved.scheduleStale
+                                  ? ' · Stale'
+                                  : !resolved.scheduleAvailable
+                                    ? schedules.loading ? ' · Loading' : ' · Unavailable'
+                                    : ''}
+                              </small>
+                            </div>
+                          </td>
+                          {SHIP_MILESTONE_FIELDS.map(field => (
+                            <td key={field}>
+                              <span className={resolved.scheduleAvailable ? 'paShipReadOnlyValue' : 'paShipReadOnlyValue isUnavailable'}>
+                                {formatShipDate(display[field], 'iso')}
+                              </span>
+                            </td>
+                          ))}
+                          <td className="paConfigShipActionCol">
+                            {canManageShips ? (
+                              <button
+                                type="button"
+                                aria-label={`Unlink ship ${idx + 1}`}
+                                title="Unlink NBW ship and restore local dates"
+                                onClick={() => unlinkShip(idx)}
+                                className="paConfigIconButton"
+                              >
+                                <Unlink size={13} aria-hidden="true" />
+                              </button>
+                            ) : (
+                              <span className="paShipLinkedBadge">Linked</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    }
+                    return (
+                      <tr key={idx} className="paShipRow">
+                        <td>
+                          <input
+                            aria-label={'Ship ' + (idx + 1) + ' hull number'}
+                            type="text"
+                            value={ship.hullNumber}
+                            placeholder="H1234"
+                            onChange={e => {
+                              if (!project) return;
+                              const ships = [...(project.conf.projectSummary?.ships || [])];
+                              ships[idx] = { ...ships[idx], hullNumber: e.target.value };
+                              updateSummaryShips(ships);
+                            }}
+                            className="paConfigControl"
+                          />
+                        </td>
+                        {SHIP_MILESTONE_FIELDS.map(field => (
                           <td key={field}>
                             <input
-                              aria-label={'Ship ' + (idx + 1) + ' ' + field}
+                              aria-label={'Ship ' + (idx + 1) + ' ' + SHIP_MILESTONE_LABELS[field]}
                               type="date"
                               value={ship[field] || ''}
                               onChange={e => {
                                 if (!project) return;
                                 const ships = [...(project.conf.projectSummary?.ships || [])];
                                 ships[idx] = { ...ships[idx], [field]: e.target.value };
-                                updateProjectConfig(project.id, {
-                                  projectSummary: { ...project.conf.projectSummary, ships },
-                                });
+                                updateSummaryShips(ships);
                               }}
                               className="paConfigControl"
                             />
                           </td>
-                        )
-                      )}
-                      <td className="paConfigShipActionCol">
-                        <button
-                          type="button"
-                          aria-label={`Remove ship ${idx + 1}`}
-                          onClick={() => {
-                            if (!project) return;
-                            const ships = (project.conf.projectSummary?.ships || []).filter((_, i) => i !== idx);
-                            updateProjectConfig(project.id, {
-                              projectSummary: { ...project.conf.projectSummary, ships },
-                            });
-                          }}
-                          className="paConfigIconDanger"
-                        >
-                          <Trash2 size={13} aria-hidden="true" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {(project?.conf?.projectSummary?.ships || []).length === 0 && (
+                        ))}
+                        <td className="paConfigShipActionCol">
+                          <div className="paShipRowActions">
+                            {canManageShips && (
+                              <button
+                                type="button"
+                                aria-label={`Link ship ${idx + 1} to NBW`}
+                                title="Search NBW by hull number"
+                                onClick={() => setShipLinkIndex(idx)}
+                                className="paConfigIconButton"
+                              >
+                                <Link2 size={13} aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Remove ship ${idx + 1}`}
+                              onClick={() => {
+                                if (!project) return;
+                                const ships = (project.conf.projectSummary?.ships || []).filter((_, i) => i !== idx);
+                                updateSummaryShips(ships);
+                              }}
+                              className="paConfigIconDanger"
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {resolvedShips.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="paConfigEmptyCell">
+                      <td colSpan={8} className="paConfigEmptyCell">
                         No ships configured
                       </td>
                     </tr>
@@ -989,9 +1213,7 @@ export const Settings: React.FC = () => {
                 onClick={() => {
                   if (!project) return;
                   const ships = [...(project.conf.projectSummary?.ships || []), { hullNumber: '' }];
-                  updateProjectConfig(project.id, {
-                    projectSummary: { ...project.conf.projectSummary, ships },
-                  });
+                  updateSummaryShips(ships);
                 }}
                 disabled={!project}
                 className="nbButton nbButton--primary"
@@ -1002,6 +1224,17 @@ export const Settings: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {shipLinkIndex !== null && project && canManageShips && shipLinkTarget && (
+        <ShipLinkDialog
+          projectId={project.id}
+          shipIndex={shipLinkIndex}
+          localShip={shipLinkTarget}
+          ships={project.conf.projectSummary?.ships || []}
+          onClose={() => setShipLinkIndex(null)}
+          onConfirm={linkShip}
+        />
+      )}
     </div>
   );
 };

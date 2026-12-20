@@ -41,6 +41,8 @@ npm run hub:start
 
 图纸列表与 PCF 认可状态同步；APR 手动覆盖与旧记录兼容；Send All 保存并回读后自动下载船厂版 ZIP，持久幂等批次及失败重下载；PCF 细粒度编辑、SSE、冲突与离线恢复；单张导出、Owner 锁定、HMAC、船厂 HTML 预览及三方合并；快照与审计。
 
+可选的公司工作日历与 NB Workbench 船舶建造节点共享见 [README.nbw.md](README.nbw.md)。
+
 ## 开发与验证
 
 npm run hub:dev 启动同源开发模式；npm run hub:build 构建前端与服务端；npm run hub:test 执行原生 SQLite、路由、集成、PCF、实时、船厂往来和 Send All 测试。测试使用临时端口和临时数据目录。

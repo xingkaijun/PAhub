@@ -382,9 +382,17 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     },
     activeProjectId: state.activeProjectId === projectId ? null : state.activeProjectId,
   })),
-  updateSettings: (newSettings) => set((state) => !allowedEdit(state,'settings.write') ? state : ({
-    data: { ...state.data, settings: { ...state.data.settings, ...newSettings } },
-  })),
+  updateSettings: (newSettings) => set((state) => {
+    if(!allowedEdit(state,'settings.write'))return state;
+    if (state.data.settings.companyCalendar && Object.hasOwn(newSettings, 'holidays')) {
+      const { holidays: _holidays, ...rest } = newSettings;
+      if (!Object.keys(rest).length) return state;
+      newSettings = rest;
+    }
+    return {
+      data: { ...state.data, settings: { ...state.data.settings, ...newSettings } },
+    };
+  }),
   addDrawing: (drawing) => set((state) => {
     if(!allowedEdit(state,'bulk.import'))return state;
     rememberProject(get,state,state.activeProjectId);
@@ -410,7 +418,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
               // Simple calculation
               const startDate = new Date(drawingWithId.receivedDate);
               const days = drawingWithId.category === 'A' ? p.conf.roundACycle : p.conf.otherRoundsCycle;
-              const deadline = calculateDeadline(startDate, days, p.conf.holidays);
+              const deadline = calculateDeadline(startDate, days, p.conf.holidays, undefined, state.data.settings.companyCalendar);
               drawingWithId.deadline = projectDateKey(deadline);
             }
           }
@@ -453,7 +461,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             drawings: p.drawings.map(d => {
               if (d.id !== id)
                 return d;
-              return applyDrawingUpdates(d, updates, p.conf || state.data.settings, new Date(), generateId());
+              return applyDrawingUpdates(d, updates, p.conf || state.data.settings, new Date(), generateId(), state.data.settings.companyCalendar);
             })
           };
         })
@@ -1113,6 +1121,11 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
   testConnection: async () => projectsApi.testConnection(),
   updateProjectConfig: (projectId, updates) => set((state) => {
     if(!allowedEdit(state,'project.settings'))return state;
+    if (state.data.settings.companyCalendar && Object.hasOwn(updates, 'holidays')) {
+      const { holidays: _holidays, ...rest } = updates;
+      if (!Object.keys(rest).length) return state;
+      updates = rest;
+    }
     rememberProject(get,state,projectId);
     // Passwords have a separate write-only settings flow; never put a draft in the persisted store.
     updates = withoutProjectSecrets(updates);
@@ -1139,7 +1152,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
               if (d.status !== 'Reviewing')
                 return d;
               newDirty.add(d.id);
-              return recalculateReviewDeadline(d, nextConf, new Date());
+              return recalculateReviewDeadline(d, nextConf, new Date(), undefined, state.data.settings.companyCalendar);
             })
             : p.drawings;
           return {

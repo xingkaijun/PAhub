@@ -33,6 +33,25 @@ import { ProjectLobby, type RequestProjectPassword } from './components/lobby/Pr
 import { toLobbyCards } from './components/lobby/lobbyModel';
 import { SaveConflictNotice } from './components/SaveConflictNotice';
 import { isOwnChange } from './lib/own-saves';
+import { readCompanyCalendar } from './services/api/nbw';
+import { calculateDeadline, projectDateKey } from './lib/deadline';
+import type { CompanyCalendar } from './types';
+
+function CalendarNotice({ calendar, days }: { calendar: CompanyCalendar; days: number }) {
+  const now = new Date();
+  const year = Number(projectDateKey(now).slice(0, 4));
+  const through = Number(projectDateKey(calculateDeadline(now, days, [], undefined, calendar)).slice(0, 4));
+  const missing: number[] = [];
+  for (let y = year; y <= through; y++) {
+    if (!calendar.holidays.some(h => h.startDate <= `${y}-12-31` && h.endDate >= `${y}-01-01`) &&
+        !calendar.workingDays.some(d => d.date.startsWith(`${y}-`))) missing.push(y);
+  }
+  if (!calendar.stale && !missing.length) return null;
+  return <div role="status" className="paNoticeBar paNoticeBar--warn">
+    <span>{calendar.stale && (calendar.syncedAt ? 'Company calendar offline. Using the last successful sync. ' : 'Company calendar unavailable. ')}
+      {missing.length > 0 && `No calendar entries for ${missing.join(', ')}. Deadlines use Monday to Friday for those years.`}</span>
+  </div>;
+}
 
 const Settings = lazy(() => import('./components/Settings').then(module => ({ default: module.Settings })));
 const DailyLogReport = lazy(() => import('./components/DailyLogReport').then(module => ({ default: module.DailyLogReport })));
@@ -99,6 +118,15 @@ const App: React.FC = () => {
   const lobbyVisible = showProjectSelector || lobbyLaunching;
   const [remoteUpdateCount, setRemoteUpdateCount] = useState(0);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const sharedCalendar = session?.mode === 'kjx' && data.settings.companyCalendar;
+  const calendarEnabled = !!sharedCalendar;
+  useEffect(() => {
+    if (!calendarEnabled) return;
+    const check = () => { if (!document.hidden) void readCompanyCalendar(); };
+    const timer = setInterval(check, 60000);
+    document.addEventListener('visibilitychange', check);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', check); };
+  }, [calendarEnabled]);
   useEffect(() => {
     if (!canConfigure && activeTab === 'settings') setActiveTab('drawings');
   }, [canConfigure, activeTab]);
@@ -638,6 +666,9 @@ const App: React.FC = () => {
       {/* Main Container */}
       {isNbinsTab ? (
         <main className="nb-scope paMainScroll">
+          {sharedCalendar && currentProject && ['drawings', 'tracker'].includes(activeTab) && (
+            <CalendarNotice calendar={sharedCalendar} days={Math.max(currentProject.conf.roundACycle, currentProject.conf.otherRoundsCycle)} />
+          )}
           {remoteUpdateCount > 0 && ['drawings', 'tracker'].includes(activeTab) && (
             <div className="paNoticeBar paNoticeBar--info">
               <span>Updated by others · {remoteUpdateCount} drawings</span>

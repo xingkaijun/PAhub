@@ -31,7 +31,7 @@ export function transitionDrawingStatus(storage: PcfStorage, realtime: PcfRealti
   if (hasPcf) { storage.load(projectId, drawingId); row = db.prepare('SELECT * FROM drawings WHERE project_id=? AND id=?').get(projectId, drawingId); }
   const cfg = getProjectConfiguration(db, projectId);
   const at = new Date();
-  const state = restore || transitionReviewState({ status: row.status, currentRound: row.current_round, reviewDeadline: row.review_deadline }, status, { ...cfg, roundACycle: cfg.roundACycle ?? undefined, otherRoundsCycle: cfg.otherRoundsCycle ?? undefined }, at);
+  const state = restore || transitionReviewState({ status: row.status, currentRound: row.current_round, reviewDeadline: row.review_deadline }, status, { ...cfg, roundACycle: cfg.roundACycle ?? undefined, otherRoundsCycle: cfg.otherRoundsCycle ?? undefined }, at, storage.calendar?.current());
   if (row.status === status) return state;
   const commit = () => {
     // With PCF, indexWrite is the only writer of current_round.

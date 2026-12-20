@@ -801,15 +801,654 @@
 }
 
 .paConfigShipTable {
-  min-width: 820px;
+  min-width: 1080px;
 }
 
 .paConfigShipActionCol {
-  width: 40px;
+  width: 72px;
   text-align: center !important;
 }
 
 .paConfigAddShipRow {
   display: flex;
   align-items: center;
+}
+
+.paSpin {
+  animation: paSpin 0.9s linear infinite;
+}
+
+@keyframes paSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paSpin {
+    animation: none;
+  }
+}
+
+/* ---------- Company Work Calendar ---------- */
+.paConfigCalendarStatus {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid rgba(47, 122, 87, 0.25);
+  border-radius: 999px;
+  background: var(--nb-st-success-bg);
+  color: var(--nb-st-success);
+  font-family: var(--nb-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.paConfigCalendarStatus.isStale {
+  border-color: rgba(173, 111, 20, 0.28);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paConfigCalendarMeta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.paConfigCalendarMeta > span {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-sm);
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.paConfigCalendarMeta strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--nb-muted-1);
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.paConfigCalendarActions {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.paConfigCalendarYearPicker {
+  display: flex;
+  min-width: 136px;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.paConfigCalendarActions .nbButton {
+  flex-shrink: 0;
+}
+
+.paConfigInlineWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(173, 111, 20, 0.28);
+  border-radius: var(--nb-radius-sm);
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.paConfigInlineWarning svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.paConfigCalendarYears {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 330px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.paConfigCalendarYear {
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-md);
+  background: var(--nb-card-soft);
+  overflow: hidden;
+}
+
+.paConfigCalendarYear > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--nb-line-1);
+  background: #ffffff;
+}
+
+.paConfigCalendarYear h3 {
+  margin: 0;
+  font-family: var(--nb-serif);
+  font-size: 20px;
+  font-weight: 520;
+  line-height: 1;
+  color: var(--nb-ink-1);
+}
+
+.paConfigCalendarYear > header span {
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.paConfigCalendarEntryList {
+  display: flex;
+  flex-direction: column;
+}
+
+.paConfigCalendarEntry {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--nb-line-1);
+  font-size: 10.5px;
+}
+
+.paConfigCalendarEntry:last-child {
+  border-bottom: 0;
+}
+
+.paConfigCalendarEntryType {
+  display: inline-flex;
+  justify-content: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+  font-family: var(--nb-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.paConfigCalendarEntry.isWorkday .paConfigCalendarEntryType {
+  background: var(--nb-st-info-bg);
+  color: var(--nb-st-info);
+}
+
+.paConfigCalendarEntryName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--nb-ink-1);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paConfigCalendarEntryDate {
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- Ship Schedule Status & Linked Rows ---------- */
+.paScheduleToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-md);
+  background: var(--nb-card-soft);
+}
+
+.paScheduleStatus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.paScheduleDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nb-st-success);
+  box-shadow: 0 0 0 3px var(--nb-st-success-bg);
+  flex-shrink: 0;
+}
+
+.paScheduleDot.isWarning {
+  background: var(--nb-st-warn);
+  box-shadow: 0 0 0 3px var(--nb-st-warn-bg);
+}
+
+.paScheduleBadge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.paShipRow.isLinked {
+  background: color-mix(in srgb, var(--nb-accent-soft) 38%, #ffffff);
+}
+
+.paShipReadOnlyHull {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.paShipReadOnlyHull > span {
+  color: var(--nb-ink-1);
+  font-family: var(--nb-mono);
+  font-size: 11px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.paShipReadOnlyHull small {
+  color: var(--nb-accent-ink);
+  font-family: var(--nb-mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.paShipReadOnlyValue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-sm);
+  background: #ffffff;
+  color: var(--nb-ink-1);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.paShipReadOnlyValue.isUnavailable {
+  border-style: dashed;
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+.paShipRowActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.paConfigIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--nb-accent-line);
+  border-radius: var(--nb-radius-sm);
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.paConfigIconButton:hover:not(:disabled) {
+  border-color: var(--nb-accent);
+  background: #d8ece8;
+}
+
+.paConfigIconButton:focus-visible {
+  outline: 2px solid var(--nb-accent);
+  outline-offset: 2px;
+}
+
+.paConfigIconButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.paShipLinkedBadge {
+  display: inline-flex;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--nb-accent-soft);
+  color: var(--nb-accent-ink);
+  font-family: var(--nb-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ---------- Ship Link Dialog ---------- */
+.paShipLinkDialog {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.paShipSearchForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-md);
+  background: var(--nb-card-soft);
+}
+
+.paShipSearchBtn {
+  flex-shrink: 0;
+}
+
+.paShipSearchHint {
+  margin: 0;
+  color: var(--nb-muted-1);
+  font-size: 10px;
+}
+
+.paShipCandidateSection,
+.paShipCompareSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paShipCandidateHead,
+.paShipCompareHead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.paShipCandidateHead > div,
+.paShipCompareHead > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.paShipCandidateHead strong,
+.paShipCompareHead strong {
+  color: var(--nb-ink-1);
+  font-size: 12px;
+}
+
+.paShipExpiry {
+  color: var(--nb-st-success);
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.paShipExpiry.isExpired {
+  color: var(--nb-st-danger);
+}
+
+.paShipCandidateList {
+  display: flex;
+  max-height: 260px;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.paShipCandidate {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--nb-line-1);
+  border-radius: var(--nb-radius-md);
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.paShipCandidate:hover:not(.isDisabled) {
+  border-color: var(--nb-accent-line);
+}
+
+.paShipCandidate.isSelected {
+  border-color: var(--nb-accent);
+  background: var(--nb-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--nb-accent);
+}
+
+.paShipCandidate.isDisabled {
+  background: var(--nb-card-soft);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.paShipCandidate input {
+  margin-top: 2px;
+  accent-color: var(--nb-accent);
+}
+
+.paShipCandidateMain {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.paShipCandidateTitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.paShipCandidateTitle strong {
+  color: var(--nb-ink-1);
+  font-family: var(--nb-mono);
+  font-size: 11px;
+}
+
+.paShipCandidateId {
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 8.5px;
+}
+
+.paShipCandidateDates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+
+.paShipCandidateDates > span {
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.paShipCandidateDates small {
+  display: block;
+  margin-bottom: 1px;
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.paShipCandidateBlocked {
+  color: var(--nb-st-warn);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.paShipCompareNote {
+  max-width: 45%;
+  color: var(--nb-muted-1);
+  font-size: 9.5px;
+  line-height: 1.4;
+  text-align: right;
+}
+
+.paShipCompareTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+}
+
+.paShipCompareTable th,
+.paShipCompareTable td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--nb-line-1);
+  text-align: left;
+}
+
+.paShipCompareTable thead th {
+  background: var(--nb-card-soft);
+  color: var(--nb-muted-1);
+  font-family: var(--nb-mono);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.paShipCompareTable tbody th {
+  color: var(--nb-ink-1);
+  font-weight: 650;
+}
+
+.paShipCompareTable tbody td {
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.paShipCompareTable tr.isDifferent td,
+.paShipCompareTable tr.isDifferent th {
+  background: var(--nb-st-warn-bg);
+  color: var(--nb-st-warn);
+}
+
+/* ---------- Activity Report Ship Table & A4 Print ---------- */
+.activity-report .paReportShipTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.activity-report .paReportShipTable th:first-child,
+.activity-report .paReportShipTable td:first-child {
+  width: 17%;
+}
+
+.activity-report .paReportShipTable .paReportLinkedMeta {
+  display: block;
+  margin-top: 2px;
+  color: #0f766e;
+  font-family: var(--nb-mono);
+  font-size: 6.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.activity-report .paReportLinkedMeta.isWarning {
+  color: #ad6f14;
+}
+
+.activity-report .paScheduleReportWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid #e4c48c;
+  border-radius: 6px;
+  background: #fbf0dc;
+  color: #8a5710;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.activity-report .paScheduleReportWarning svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+@media print {
+  .activity-report .paReportShipTable {
+    font-size: 8px;
+  }
+
+  .activity-report .paReportShipTable th,
+  .activity-report .paReportShipTable td {
+    padding: 5px 3px !important;
+  }
+
+  .activity-report .paReportShipTable th {
+    font-size: 7px !important;
+    letter-spacing: 0.03em !important;
+  }
+
+  .activity-report .paReportShipTable td {
+    font-size: 8px !important;
+    white-space: nowrap;
+  }
+
+  .activity-report .paScheduleReportWarning {
+    break-inside: avoid;
+  }
 }

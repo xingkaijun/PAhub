@@ -13,6 +13,7 @@ import { changedProjectPatch } from './project-patch-changes.ts';
 import type { RequestUser } from './identity.ts';
 import { afterCommit, coordinatedTransaction, type CommitHooks } from './commit-hooks.ts';
 import {saveReceiptKey,replaySave,recordSave} from './project-save-receipts.ts';
+import type { NbwShips } from './nbw-ships.ts';
 import {auditTracker} from './tracker-auth.ts';
 import {requireProjectAccess,saveProjectRoster,projectRoster} from './project-membership.ts';
 
@@ -163,7 +164,7 @@ export function verifyProjectWrite(db: DatabaseSync, projectId: string, drawings
 }
 
 export class ProjectWriter {
-  constructor(readonly storage: PcfStorage, readonly realtime: PcfRealtime) {}
+  constructor(readonly storage: PcfStorage, readonly realtime: PcfRealtime, private readonly ships?: NbwShips) {}
   private configuration(projectId: string, conf: RecordValue, full: boolean, hooks?: CommitHooks): void {
     saveConfiguration(this.storage.db,projectId,conf,full);
     afterCommit(hooks, () => this.realtime.projectConfigChanged(projectId));
@@ -305,7 +306,22 @@ export class ProjectWriter {
       // Legacy delta response counted only the final tracker/timestamp group:
       // configuration/deletions were drained before native drawing writes.
       let statements = 0;
-      if (config) this.configuration(projectId,config.conf,false,hooks);
+      if (config) {
+        if (this.storage.calendar && !creating && Object.hasOwn(config.conf, 'holidays')) fail('Company holidays are managed in NB Workbench', 422);
+        if (Object.hasOwn(config.conf, 'projectSummary')) {
+          const summary = config.conf.projectSummary;
+          if (user && this.ships) {
+            if (!summary || !Array.isArray(summary.ships)) fail('Invalid project summary');
+            this.ships.checkChanges(projectId, user.id, summary, Object.hasOwn(body.confBase || {}, 'projectSummary'));
+          } else if (Array.isArray(summary?.ships) && summary.ships.some((s: any) => s?.nbwShipId)) {
+            // Disabled deployments may retain links, but never manufacture new ones.
+            const saved = getProjectConfiguration(db, projectId).projectSummary;
+            const ids = new Set((saved?.ships || []).map((s: any) => s?.nbwShipId));
+            if (summary.ships.some((s: any) => s?.nbwShipId && !ids.has(s.nbwShipId))) fail('Ship linking is not enabled', 422);
+          }
+        }
+        this.configuration(projectId,config.conf,false,hooks);
+      }
       if(user && (creating || config && Object.hasOwn(config.conf,'reviewers'))) {
         const roster = config?.conf.reviewers || [];
         saveProjectRoster(db,projectId,creating ? [...roster.filter((person:any)=>person.id!==user.id),{id:user.id,name:user.name}] : roster);
