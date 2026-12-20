@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { fail, safeId } from './pcf-model.ts';
 import { transitionDrawingStatus } from './drawing-status.ts';
+import { getProjectConfiguration } from './project-read.ts';
+import { calculateDeadline, projectDateKey, reviewCycleDays } from '../../lib/deadline.ts';
 import { DRAWING_COLUMNS as columns, readDrawing } from './drawing-revision.ts';
 import type { PcfStorage } from './pcf-storage.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
@@ -115,7 +117,15 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
     for (const field of Object.keys(changes)) if (hasPcf && pcfFields.has(field)) delete changes[field];
     // Rounds of non-PCF drawings are also server-owned after creation.
     if (owner) delete changes.currentRound;
-    const statusChanged = owner && changes.status !== undefined && changes.status !== owner.status;
+    const statusChanged = changes.status !== undefined && (owner ? changes.status !== owner.status : source !== 'import' && changes.status !== 'Pending');
+    if (!owner && source !== 'import' && storage.calendar && changes.receivedDate && changes.category) {
+      const config = getProjectConfiguration(db, projectId);
+      if (config.disciplineDefaults[changes.discipline]) {
+        if (!Number.isFinite(Date.parse(changes.receivedDate))) fail('Invalid received date');
+        const days = reviewCycleDays(changes.category, config);
+        changes.deadline = projectDateKey(calculateDeadline(changes.receivedDate, days, config.holidays || [], undefined, storage.calendar.current(), storage.calendar.note));
+      }
+    }
     if (changes.status !== undefined && !['Pending', 'Reviewing', 'Waiting Reply', 'Approved'].includes(changes.status)) fail('Invalid drawing status');
     // Validate relations before transitioning so malformed input cannot partially change status.
     for (const field of ['assignees', 'remarks', 'statusHistory', 'logs']) if (changes[field] !== undefined && !Array.isArray(changes[field])) fail('Invalid ' + field);

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Drawing, Project, ProjectConfig } from '../types';
+import type { CompanyCalendar, Drawing, Project, ProjectConfig } from '../types';
 import { ensureDrawingHasId, normalizeProjectDrawingIds, stripProjectPayload, getReviewStartDate, recalculateReviewDeadline } from './project';
 import { applyDrawingUpdates, editableDrawingUpdates } from './drawing-edit';
+import { transitionReviewState } from './drawing-status';
 import { describeVerification } from './project-save';
 import { clearReviewTracker, mergeReviewTracker, verifySentState } from './review-tracker';
 import { mergeProjectPreservingDirty } from './merge-project';
@@ -50,6 +51,18 @@ test('drawing status edit shares round and calendar rules and logs at the suppli
   assert.deepEqual(result.statusHistory, [{ id: 'log', content: 'Status: Waiting Reply -> Reviewing | Round: AA -> AB', createdAt: at.toISOString() }]);
   assert.equal(input.status, 'Waiting Reply');
   assert.deepEqual(input.statusHistory, []);
+});
+
+test('review transitions, drawing edits and recalculation accept a company calendar', () => {
+  const calendar: CompanyCalendar = { revision: 3, holidays: [], workingDays: [{ id: 'makeup', name: 'Make-up', date: '2026-01-04' }], syncedAt: at.toISOString(), stale: false };
+  const predicted = transitionReviewState({ status: 'Pending', currentRound: 'A' }, 'Reviewing', conf, at, calendar);
+  assert.equal(predicted.reviewDeadline, '2026-11-09T16:00:00.000Z');
+
+  const input = { ...drawing, status: 'Pending' as const };
+  const updated = applyDrawingUpdates(input, { status: 'Reviewing' }, conf, at, 'log', calendar);
+  assert.equal(updated.reviewDeadline, '2026-11-09T16:00:00.000Z');
+
+  assert.equal(recalculateReviewDeadline(drawing, conf, at, undefined, calendar).reviewDeadline, '2026-11-09T16:00:00.000Z');
 });
 
 test('comment count edits coalesce within two minutes keeping original start and latest end', () => {

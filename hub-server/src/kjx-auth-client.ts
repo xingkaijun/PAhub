@@ -246,11 +246,13 @@ export interface KjxServiceTokenClientOptions {
   clientId: string;
   clientSecret: string;
   audience: string; // "kjx-auth" for /api/directory/users
+  /** Space-separated scopes to request explicitly (omitted from the grant when unset). */
+  scope?: string;
   fetch?: typeof fetch;
   now?: () => number;
 }
 
-export function createKjxServiceTokenClient(opts: KjxServiceTokenClientOptions): { getToken(): Promise<string> } {
+export function createKjxServiceTokenClient(opts: KjxServiceTokenClientOptions): { getToken(): Promise<string>; invalidate(): void } {
   const doFetch = opts.fetch ?? fetch;
   const now = opts.now ?? (() => Date.now());
   let cached: { token: string; until: number } | null = null;
@@ -265,12 +267,17 @@ export function createKjxServiceTokenClient(opts: KjxServiceTokenClientOptions):
           client_id: opts.clientId,
           client_secret: opts.clientSecret,
           audience: opts.audience,
+          ...(opts.scope ? { scope: opts.scope } : {}),
         }).toString(),
       });
       if (!res.ok) throw new Error(`kjx-auth token request failed: HTTP ${res.status}`);
       const body = (await res.json()) as { access_token: string; expires_in: number };
       cached = { token: body.access_token, until: now() + Math.max(0, body.expires_in - 60) * 1000 };
       return body.access_token;
+    },
+    /** Drop the cached token, e.g. after the resource server answered 401/403 (rotation or a new grant). */
+    invalidate() {
+      cached = null;
     },
   };
 }

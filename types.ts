@@ -49,9 +49,12 @@ export interface Reviewer {
 
 export interface ShipMilestone {
   hullNumber: string;
+  /** Only the link is saved here. The manual fields survive linking and unlinking. */
+  nbwShipId?: string;
   steelCutting?: string;  // ISO date
   keelLaying?: string;    // ISO date (入坞/Dock Entry)
   launching?: string;     // ISO date (下水)
+  seaTrial?: string;
   delivery?: string;      // ISO date (交船)
   contractDelivery?: string; // ISO date (合同交船期)
 }
@@ -96,7 +99,37 @@ export interface Project {
 
 
 
+export interface CompanyCalendar {
+  revision: number | null;
+  holidays: { id: string; name: string; startDate: string; endDate: string }[];
+  workingDays: { id: string; name: string; date: string }[];
+  syncedAt: string | null;
+  stale: boolean;
+}
+
+export interface ScheduleSnapshot {
+  nbwShipId: string;
+  ship: ShipMilestone | null;
+  syncedAt: string | null;
+  stale: boolean;
+  /** not_found: NB Workbench answered that this ship no longer exists; the link should be removed. */
+  status?: 'ok' | 'stale' | 'not_found';
+}
+
+export interface DeadlineCalendarWarning {
+  calendarUnavailable: boolean;
+  missingYears: number[];
+}
+
+export interface ShipLinkWarning {
+  nbwShipId: string;
+  hullNumber: string;
+  reason: 'unavailable' | 'not_found' | 'mismatch' | 'locked';
+  message: string;
+}
+
 export interface AppSettings {
+  companyCalendar?: CompanyCalendar;
   reviewers: Reviewer[];
   disciplineDefaults: Record<string, string>;
   holidays: string[];
@@ -178,6 +211,10 @@ export interface SaveResult {
   verification?: WriteVerification;
   drawings?: Drawing[];
   conf?: ProjectConfig;
+  /** Deadlines in this save that could not use the company calendar (see deadlineCalendarWarning). */
+  calendarWarning?: DeadlineCalendarWarning;
+  /** Ship links in this save that were not applied; the rest of the save succeeded. */
+  shipLinkWarnings?: ShipLinkWarning[];
 }
 
 // 服务端写入日志条目（audit_log 里 action 为 STATUS / COMMENTS 的行）

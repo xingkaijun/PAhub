@@ -2,7 +2,7 @@ import type { AppData, ConfigConflict, Drawing, DrawingConflict, Project, Projec
 import { applyConfigConflicts, buildConfigPatch, describeConfigConflicts, recordConfigEdit, sameValue, type DirtyConfBase } from '../lib/project-config';
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
 import { mergeProjectPreservingDirty } from '../lib/merge-project';
-import { calculateDeadline, projectDateKey } from '../lib/deadline';
+import { calculateDeadline, deadlineCalendarWarning, projectDateKey } from '../lib/deadline';
 import { buildDrawingPatch, diffRemarks, recordDrawingBase, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
 import { createClientUuid } from '../lib/client-uuid';
 import { describeDrawingConflicts } from '../lib/project-save';
@@ -148,7 +148,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     try {
       return await serialRead(projectId, async () => {
         const send = () => projectsApi.applyBulkStatus(projectId, batchId, status, affected);
-        const { drawings: saved } = await send().catch(error => {
+        const { drawings: saved, calendarWarning } = await send().catch(error => {
           if (error instanceof ApiError && error.status < 500) throw error;
           return send(); // same receipt, so a lost acknowledgement does not repeat the status transition
         });
@@ -158,6 +158,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           const normalized = saved.map(d => ({ ...d, statusHistory: [...(d.statusHistory || [])].sort((a,b) => String(a.createdAt).localeCompare(String(b.createdAt))) }));
           set({ bulkUndo: { projectId, label, before, after: captureFields(indexDrawings(normalized), statusEdits), batchId } });
         }
+        // Same review hint as a project save whose deadlines could not use the company calendar.
+        const calendarNote = deadlineCalendarWarning(calendarWarning);
+        if (calendarNote) set({ projectNotice: { message: calendarNote, projectId, at: Date.now() } });
         return saved.length;
       });
     } finally {
@@ -382,9 +385,17 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     },
     activeProjectId: state.activeProjectId === projectId ? null : state.activeProjectId,
   })),
-  updateSettings: (newSettings) => set((state) => !allowedEdit(state,'settings.write') ? state : ({
-    data: { ...state.data, settings: { ...state.data.settings, ...newSettings } },
-  })),
+  updateSettings: (newSettings) => set((state) => {
+    if(!allowedEdit(state,'settings.write'))return state;
+    if (state.data.settings.companyCalendar && Object.hasOwn(newSettings, 'holidays')) {
+      const { holidays: _holidays, ...rest } = newSettings;
+      if (!Object.keys(rest).length) return state;
+      newSettings = rest;
+    }
+    return {
+      data: { ...state.data, settings: { ...state.data.settings, ...newSettings } },
+    };
+  }),
   addDrawing: (drawing) => set((state) => {
     if(!allowedEdit(state,'bulk.import'))return state;
     rememberProject(get,state,state.activeProjectId);
@@ -410,7 +421,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
               // Simple calculation
               const startDate = new Date(drawingWithId.receivedDate);
               const days = drawingWithId.category === 'A' ? p.conf.roundACycle : p.conf.otherRoundsCycle;
-              const deadline = calculateDeadline(startDate, days, p.conf.holidays);
+              const deadline = calculateDeadline(startDate, days, p.conf.holidays, undefined, state.data.settings.companyCalendar);
               drawingWithId.deadline = projectDateKey(deadline);
             }
           }
@@ -453,7 +464,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             drawings: p.drawings.map(d => {
               if (d.id !== id)
                 return d;
-              return applyDrawingUpdates(d, updates, p.conf || state.data.settings, new Date(), generateId());
+              return applyDrawingUpdates(d, updates, p.conf || state.data.settings, new Date(), generateId(), state.data.settings.companyCalendar);
             })
           };
         })
@@ -785,6 +796,12 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           _dirtyTrackerDrawingIds: nextDirtyTrackerDrawingIds,
         };
       });
+      // Parts of the save the server could not apply as sent; everything else was saved.
+      const saveNotes = [
+        ...(saveResult?.shipLinkWarnings || []).map(item => item.message),
+        deadlineCalendarWarning(saveResult?.calendarWarning),
+      ].filter(Boolean);
+      if (saveNotes.length) set({ projectNotice: { message: saveNotes.join(' '), projectId, at: Date.now() } });
       // The PATCH created the project row on the server: from now on a 404 means it was deleted.
       if (get().data.projects.find(p => p.id === projectId)?.localOnly)
         set(state => ({ data: { ...state.data, projects: state.data.projects.map(p => {
@@ -1113,6 +1130,11 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
   testConnection: async () => projectsApi.testConnection(),
   updateProjectConfig: (projectId, updates) => set((state) => {
     if(!allowedEdit(state,'project.settings'))return state;
+    if (state.data.settings.companyCalendar && Object.hasOwn(updates, 'holidays')) {
+      const { holidays: _holidays, ...rest } = updates;
+      if (!Object.keys(rest).length) return state;
+      updates = rest;
+    }
     rememberProject(get,state,projectId);
     // Passwords have a separate write-only settings flow; never put a draft in the persisted store.
     updates = withoutProjectSecrets(updates);
@@ -1139,7 +1161,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
               if (d.status !== 'Reviewing')
                 return d;
               newDirty.add(d.id);
-              return recalculateReviewDeadline(d, nextConf, new Date());
+              return recalculateReviewDeadline(d, nextConf, new Date(), undefined, state.data.settings.companyCalendar);
             })
             : p.drawings;
           return {

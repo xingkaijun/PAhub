@@ -1,4 +1,4 @@
-import type { Drawing, ProjectConfig } from '../types';
+import type { CompanyCalendar, Drawing, ProjectConfig } from '../types';
 import { transitionReviewState } from './drawing-status';
 import { PCF_MANAGED_FIELDS } from './drawing-fields';
 
@@ -10,7 +10,14 @@ export function editableDrawingUpdates(current: Drawing | undefined, input: Part
 }
 
 // Caller supplies the clock and ID: the calculation never mutates input or reads global state.
-export function applyDrawingUpdates(d: Drawing, updates: Partial<Drawing>, conf: ProjectConfig, at: Date, historyId: string): Drawing {
+export function applyDrawingUpdates(
+  d: Drawing,
+  updates: Partial<Drawing>,
+  conf: ProjectConfig,
+  at: Date,
+  historyId: string,
+  calendar?: CompanyCalendar,
+): Drawing {
   // Change Detection: Track important field changes
   const changedDrawing = { ...d, ...updates };
   const changeLogs: string[] = [];
@@ -19,7 +26,7 @@ export function applyDrawingUpdates(d: Drawing, updates: Partial<Drawing>, conf:
   if (updates.status && d.status !== updates.status) {
     changeLogs.push(`Status: ${d.status} -> ${updates.status}`);
   
-    const predicted = transitionReviewState(d, updates.status, conf, at);
+    const predicted = transitionReviewState(d, updates.status, conf, at, calendar);
     changedDrawing.currentRound = predicted.currentRound;
     changedDrawing.reviewDeadline = predicted.reviewDeadline || undefined;
     if (predicted.currentRound !== d.currentRound) changeLogs.push(`Round: ${d.currentRound} -> ${predicted.currentRound}`);

@@ -19,6 +19,7 @@ export const persistenceOptions: PersistOptions<AppState, any> = {
   partialize: (state) => ({
     data: {
       ...state.data,
+      settings: { ...state.data.settings, companyCalendar: undefined },
       projects: state.data.projects.map(project => stripProjectPayload(project, project.id === state.activeProjectId)),
     },
     membershipRecovery: state.membershipRecovery,
@@ -62,6 +63,7 @@ export const persistenceOptions: PersistOptions<AppState, any> = {
       ? {
         ...currentState.data,
         ...persistedState.data,
+        settings: { ...currentState.data.settings, ...persistedState.data.settings, companyCalendar: undefined },
         projects: Array.isArray(persistedState.data.projects)
           ? persistedState.data.projects.map((p: Project) => normalizeProjectDrawingIds(p, generateId))
           : currentState.data.projects,

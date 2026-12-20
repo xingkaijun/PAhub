@@ -1,4 +1,4 @@
-import type { DrawingStatus, AppSettings, AuditEntry, Drawing, Project, ReviewTrackerData, DeltaPayload, SaveResult } from '../../types';
+import type { DrawingStatus, AppSettings, AuditEntry, Drawing, Project, ReviewTrackerData, DeltaPayload, SaveResult, DeadlineCalendarWarning } from '../../types';
 import { apiClient, ApiError, type ApiClient, type ApiRequestOptions } from './apiClient';
 
 export interface ProjectListItem { id: string; name: string; storagePath?: string; passwordProtected?: boolean; lastUpdated?: string; drawingCount?: number; approvedCount?: number }
@@ -69,7 +69,7 @@ export function createProjectsApi(client: ApiClient) {
       { cache: 'no-store', signal }),
     deleteReviewer: (projectId: string, id: string) => client.json<{ok:boolean}>(projectResource(projectId, 'reviewers/' + encodeURIComponent(id)), {method:'DELETE'}),
     applyBulkStatus: (projectId: string, batchId: string, status: DrawingStatus, rows: { id: string; rev: string }[]) =>
-      client.json<{ drawings: Drawing[] }>(projectResource(projectId, 'bulk-status'), { method: 'POST', json: { batchId, status, rows } }),
+      client.json<{ drawings: Drawing[]; calendarWarning?: DeadlineCalendarWarning }>(projectResource(projectId, 'bulk-status'), { method: 'POST', json: { batchId, status, rows } }),
     undoBulkStatus: (projectId: string, batchId: string) =>
       client.json<{ drawings: Drawing[] }>(projectResource(projectId, 'bulk-status/undo'), { method: 'POST', json: { batchId } }),
     saveDelta: (projectId: string, payload: DeltaPayload, signal?: AbortSignal) => client.json<SaveResult>(projectResource(projectId), { method: 'PATCH', json: payload, signal, deferAuthRedirect: Boolean(payload.saveRequestId) }),

@@ -99,3 +99,19 @@ test('P0 persisted interrupted save restores the identical request and serialize
   assert.equal(await restarted.getState().saveProject('p',{manual:true}),true);assert.deepEqual(replay,body);assert.equal(restarted.getState().hasUnsavedChanges(),false);
  }finally{projectsApi.saveDelta=save;}
 });
+
+test('M1/M5: a save the server partly declined (ship link, calendar gap) succeeds and tells the user why',async()=>{
+ const store=fixture(),original=projectsApi.saveDelta;
+ projectsApi.saveDelta=async()=>({success:true,drawings:[{...store.getState().data.projects[0].drawings[0],title:'Edited',rev:'r2'}],
+  shipLinkWarnings:[{nbwShipId:'s1',hullNumber:'H1',reason:'unavailable',message:'NB Workbench is unavailable, so ship H1 was not linked.'}],
+  calendarWarning:{calendarUnavailable:false,missingYears:[2027]}}) as any;
+ try{
+  store.getState().updateDrawing('d',{title:'Edited'});
+  assert.equal(await store.getState().saveProject('p',{manual:true}),true);
+  assert.equal(store.getState().hasUnsavedChanges(),false);
+  const notice=store.getState().projectNotice;
+  assert.equal(notice?.projectId,'p');
+  assert.match(notice!.message,/ship H1 was not linked/);
+  assert.match(notice!.message,/No company calendar entries for 2027/);
+ }finally{projectsApi.saveDelta=original;}
+});

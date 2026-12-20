@@ -1,4 +1,4 @@
-import type { Drawing, Project, Remark, ProjectConfig } from '../types';
+import type { CompanyCalendar, Drawing, Project, Remark, ProjectConfig } from '../types';
 import { calculateDeadline, reviewCycleDays } from './deadline';
 
 export const ensureDrawingHasId = (drawing: Drawing, createId: () => string): Drawing => {
@@ -55,7 +55,13 @@ export const getReviewStartDate = (drawing: Drawing, at: Date) => {
   return isNaN(parsed.getTime()) ? new Date(at.getTime()) : parsed;
 };
 
-export const recalculateReviewDeadline = (drawing: Drawing, conf: ProjectConfig, at: Date, startDate?: Date): Drawing => {
+export const recalculateReviewDeadline = (
+  drawing: Drawing,
+  conf: ProjectConfig,
+  at: Date,
+  startDate?: Date,
+  calendar?: CompanyCalendar,
+): Drawing => {
   if (drawing.status !== 'Reviewing') return drawing;
   const round = drawing.currentRound || 'A';
   const cycleDays = reviewCycleDays(round, conf);
@@ -65,7 +71,7 @@ export const recalculateReviewDeadline = (drawing: Drawing, conf: ProjectConfig,
   
   return {
     ...drawing,
-    reviewDeadline: calculateDeadline(effectiveStartDate, cycleDays, conf.holidays || []).toISOString(),
+    reviewDeadline: calculateDeadline(effectiveStartDate, cycleDays, conf.holidays || [], undefined, calendar).toISOString(),
   };
 };
 

@@ -10,8 +10,10 @@ import {
   PieChart, Pie, Cell, AreaChart, Area, Legend
 } from 'recharts';
 import {
-  TrendingUp, CheckCircle, Search, Hash, MessageSquare, Printer, Calendar as CalendarIcon, RefreshCw, Star, FileText
+  TrendingUp, CheckCircle, Search, Hash, MessageSquare, Printer, Calendar as CalendarIcon, RefreshCw, AlertTriangle
 } from 'lucide-react';
+import { formatSyncTime, resolveShipMilestones, useShipSchedules } from './useShipSchedules';
+import { ShipScheduleReport, SHIPS_PER_SHEET } from './ShipScheduleReport';
 
 const formatDiscipline = (disc: string) => {
   const name = disc.trim().toLowerCase();
@@ -78,6 +80,11 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
   const [timeRange, setTimeRange] = useState<number>(14);
   const [customRange, setCustomRange] = useState<{ start: string; end: string } | null>(null);
   const comments = useActivityComments(activeProject.id);
+  const connected = useStore(state => state.session?.mode === 'kjx' && !!state.data.settings.companyCalendar);
+  const schedules = useShipSchedules(connected ? activeProject.id : null);
+  // A report already on screen keeps the ship configuration it opened with.
+  const [savedSummary, setSavedSummary] = useState(activeProject.conf?.projectSummary);
+  const shipSummarySnapshot = connected ? savedSummary : activeProject.conf?.projectSummary;
 
   const drawings = activeProject.drawings;
   const projectName = activeProject.name;
@@ -301,9 +308,36 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
     return { velocityData: data, isVelocityDaily };
   }, [drawings, rangeStart, rangeEnd]);
 
-  // --- 页数计算 ---
-  const hasSummary = !!(activeProject.conf?.projectSummary?.ships?.length);
-  const summaryPages = hasSummary ? 1 : 0;
+  // --- Ship schedule snapshot & page counts ---
+  const resolvedShips = useMemo(
+    () => resolveShipMilestones(shipSummarySnapshot?.ships || [], schedules.byShipId, connected),
+    [shipSummarySnapshot, schedules.byShipId, connected]
+  );
+  const hasLinkedShips = resolvedShips.some(item => item.linked);
+  const missingScheduleCount = !schedules.loading
+    ? resolvedShips.filter(item => item.linked && !item.scheduleAvailable && !item.scheduleMissing).length
+    : 0;
+  const deletedShipCount = resolvedShips.filter(item => item.linked && item.scheduleMissing).length;
+  const shipScheduleWarning = !hasLinkedShips
+    ? ''
+    : deletedShipCount > 0
+      ? `${deletedShipCount} linked ship${deletedShipCount === 1 ? ' was' : 's were'} deleted in NB Workbench; ${deletedShipCount === 1 ? 'its' : 'their'} dates are not shown. Unlink ${deletedShipCount === 1 ? 'it' : 'them'} in Config.`
+      : schedules.error
+      ? `${schedules.snapshots.length ? 'Showing cached ship schedule data.' : 'No cached ship schedule data is available.'} ${schedules.error}`
+      : schedules.stale
+        ? 'One or more linked ship schedules are marked stale. Cached NBW values remain in this report.'
+        : missingScheduleCount > 0
+          ? `${missingScheduleCount} linked ship${missingScheduleCount === 1 ? '' : 's'} have no schedule snapshot. Local manual dates are hidden while linked.`
+          : '';
+  const shipScheduleStatus = schedules.loading
+    ? 'Refreshing ship schedules…'
+    : schedules.latestSyncedAt
+      ? `Ship schedules synced ${formatSyncTime(schedules.latestSyncedAt)}`
+      : schedules.error
+        ? 'Ship schedule refresh failed'
+        : 'No ship schedule snapshot loaded';
+  const hasSummary = !!shipSummarySnapshot?.ships?.length;
+  const summaryPages = Math.ceil(resolvedShips.length / SHIPS_PER_SHEET);
   const healthPages = Math.ceil(derivedDisciplines.length / 8);
   const trendPages = Math.ceil(activityTrends.length / 2);
   const commentPages = (comments.report?.overviewPages || 1) + 1;
@@ -364,7 +398,19 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
                 className="flex items-center gap-2 rounded-full border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 disabled:opacity-50">
                 <RefreshCw size={13} className={comments.loading ? 'animate-spin motion-reduce:animate-none' : ''} />{comments.loading ? 'Loading comments…' : 'Refresh comments'}
               </button>
-              <button onClick={() => window.print()} disabled={comments.loading || !comments.data || comments.stale || !validRange}
+              {connected && (hasSummary || activeProject.conf?.projectSummary?.ships?.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => { setSavedSummary(activeProject.conf?.projectSummary); schedules.refresh(); }}
+                  disabled={schedules.loading}
+                  title={shipScheduleStatus}
+                  className="flex items-center gap-2 rounded-full border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={schedules.loading ? 'animate-spin motion-reduce:animate-none' : ''} />
+                  {schedules.loading ? 'Refreshing schedules…' : 'Refresh schedules'}
+                </button>
+              )}
+              <button onClick={() => window.print()} disabled={comments.loading || !comments.data || comments.stale || !validRange || (hasLinkedShips && schedules.loading)}
                 title="Load a current comments snapshot and a valid date range before printing."
                 className="flex items-center gap-2 px-4 py-2 bg-[linear-gradient(135deg,#005c55_0%,#0f766e_100%)] hover:brightness-105 text-white rounded-full text-[10px] font-black uppercase tracking-[0.18em] transition-all shadow-[0_12px_24px_-16px_rgba(13,148,136,0.45)] active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed">
                 <Printer size={14} /> Print / Export
@@ -376,6 +422,12 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
           {(comments.error || comments.stale || comments.offline) && <div role={comments.error ? 'alert' : 'status'} className="mt-2 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
             <span>{comments.error || (comments.stale ? 'Project changes detected. Refresh the comments snapshot before issuing this report.' : 'Live change notices are unavailable. Refresh comments before issuing this report.')}{comments.error && comments.data ? ' The previous successful snapshot is retained.' : ''}</span>
           </div>}
+          {shipScheduleWarning && (
+            <div role={schedules.error ? 'alert' : 'status'} className="paScheduleReportWarning mt-2">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>{shipScheduleWarning}</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -383,180 +435,9 @@ const ProjectActivityReport: React.FC<{ activeProject: Project }> = ({ activePro
       <div className="activity-report-scroll flex-1 overflow-y-auto bg-slate-100 print:bg-white print:overflow-visible">
 
         {/* ===== PAGE 0: PROJECT SUMMARY (conditional) ===== */}
-        {hasSummary && (() => {
-          const summary = activeProject.conf.projectSummary!;
-          const ships = summary.ships;
-          const STAGE_COLORS = [
-            { label: 'Block Stage', color: '#6366f1', bg: 'bg-indigo-100 text-indigo-700' },
-            { label: 'Dock', color: '#f59e0b', bg: 'bg-amber-100 text-amber-700' },
-            { label: 'Quay Side', color: '#10b981', bg: 'bg-emerald-100 text-emerald-700' },
-          ];
-
-          // compute Gantt boundaries
-          const allDates = ships.flatMap(s => [s.steelCutting, s.keelLaying, s.launching, s.delivery, s.contractDelivery].filter(Boolean).map(d => new Date(d!)));
-          const ganttMin = allDates.length > 0 ? new Date(Math.min(...allDates.map(d => d.getTime()))) : new Date();
-          const ganttMax = allDates.length > 0 ? new Date(Math.max(...allDates.map(d => d.getTime()))) : new Date();
-          const totalDays = Math.max(differenceInDays(ganttMax, ganttMin), 1);
-
-          const toPercent = (d: string | undefined) => {
-            if (!d) return null;
-            return ((new Date(d).getTime() - ganttMin.getTime()) / (totalDays * 86400000)) * 100;
-          };
-
-          // Generate quarter ticks for the Gantt chart to avoid overlapping text
-          const quarterTicks: { label: string; pct: number }[] = [];
-          const startQ = new Date(ganttMin.getFullYear(), Math.floor(ganttMin.getMonth() / 3) * 3, 1);
-          let curQ = new Date(startQ);
-          while (curQ <= ganttMax) {
-            const pct = ((curQ.getTime() - ganttMin.getTime()) / (totalDays * 86400000)) * 100;
-            if (pct >= -5 && pct <= 105) { // Allow slight overflow for labels
-              const qStr = `Q${Math.floor(curQ.getMonth() / 3) + 1} '${curQ.getFullYear().toString().slice(-2)}`;
-              quarterTicks.push({ label: qStr, pct: Math.max(0, Math.min(100, pct)) });
-            }
-            curQ.setMonth(curQ.getMonth() + 3);
-          }
-
-          return (
-            <ReportPage pageNumber={1} totalPages={totalPages} projectName={projectName}>
-              <div className="flex flex-col gap-6">
-                {/* Section Title */}
-                <div className="border-l-4 border-violet-500 pl-4">
-                  <h3 className="text-[12px] font-[1000] text-slate-800 uppercase tracking-widest">Project Summary</h3>
-                </div>
-
-                {/* Info Cards */}
-                <div className="grid grid-cols-4 gap-3">
-                  <StatCard label="Project/Hull" value={projectName || 'N/A'} icon={<FileText size={14} className="text-teal-500" />} color="teal" />
-                  <StatCard label="Ship Owner" value={summary.shipOwner || 'N/A'} icon={<Hash size={14} className="text-violet-500" />} color="purple" />
-                  <StatCard label="Number of Ships" value={ships.length} icon={<Hash size={14} className="text-slate-500" />} color="slate" />
-                  <StatCard label="Milestones Updated" value={summary.milestoneUpdateDate ? format(new Date(summary.milestoneUpdateDate), 'yyyy/MM/dd') : '—'} icon={<CalendarIcon size={14} className="text-amber-500" />} color="amber" />
-                </div>
-
-                {/* Milestones Table */}
-                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-                  <table className="w-full border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200">
-                        <th className="px-4 py-2.5 text-left text-[8px] font-black text-slate-500 uppercase tracking-wider">Hull No.</th>
-                        <th className="px-4 py-2.5 text-center text-[8px] font-black text-indigo-600 uppercase tracking-wider">Steel Cutting</th>
-                        <th className="px-4 py-2.5 text-center text-[8px] font-black text-amber-600 uppercase tracking-wider">Keel Laying</th>
-                        <th className="px-4 py-2.5 text-center text-[8px] font-black text-emerald-600 uppercase tracking-wider">Launching</th>
-                        <th className="px-4 py-2.5 text-center text-[8px] font-black text-rose-600 uppercase tracking-wider">Delivery</th>
-                        <th className="px-4 py-2.5 text-center text-[8px] font-black text-slate-500 uppercase tracking-wider">Ctr. Delivery</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {ships.map((ship, i) => (
-                        <tr key={i} className="hover:bg-slate-50/50">
-                          <td className="px-4 py-2 text-[9px] font-[1000] text-slate-800 uppercase tracking-widest">{ship.hullNumber || '—'}</td>
-                          <td className="px-4 py-2 text-center text-[9px] font-bold text-slate-600">{ship.steelCutting ? format(new Date(ship.steelCutting), 'dd MMM yyyy') : '—'}</td>
-                          <td className="px-4 py-2 text-center text-[9px] font-bold text-slate-600">{ship.keelLaying ? format(new Date(ship.keelLaying), 'dd MMM yyyy') : '—'}</td>
-                          <td className="px-4 py-2 text-center text-[9px] font-bold text-slate-600">{ship.launching ? format(new Date(ship.launching), 'dd MMM yyyy') : '—'}</td>
-                          <td className="px-4 py-2 text-center text-[9px] font-bold text-slate-600">{ship.delivery ? format(new Date(ship.delivery), 'dd MMM yyyy') : '—'}</td>
-                          <td className="px-4 py-2 text-center text-[9px] font-bold text-slate-500">{ship.contractDelivery ? format(new Date(ship.contractDelivery), 'dd MMM yyyy') : '—'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Gantt Chart (不打印) */}
-                <div className="bg-slate-50 rounded-2xl border border-slate-100 p-6 flex flex-col shadow-sm print:hidden">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Project Schedule</div>
-                    <div className="flex gap-3">
-                      {STAGE_COLORS.map(s => (
-                        <div key={s.label} className="flex items-center gap-1.5">
-                          <div className="w-3 h-2" style={{ backgroundColor: s.color }} />
-                          <span className="text-[7px] font-black text-slate-400 uppercase tracking-wider">{s.label}</span>
-                        </div>
-                      ))}
-                      <div className="flex items-center gap-1.5">
-                        <div className="w-2 h-2 rounded-full bg-slate-800" />
-                        <span className="text-[7px] font-black text-slate-400 uppercase tracking-wider">Milestone</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Star className="text-amber-500 fill-amber-500" size={10} />
-                        <span className="text-[7px] font-black text-slate-400 uppercase tracking-wider">Ctr. Delivery</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Quarter axis */}
-                  <div className="relative h-4 mb-0.5 ml-[100px]">
-                    {quarterTicks.map((t, i) => (
-                      <div key={i} className="absolute text-[8px] font-black text-slate-400 uppercase tracking-tighter" style={{ left: `${t.pct}%`, transform: 'translateX(-50%)' }}>{t.label}</div>
-                    ))}
-                  </div>
-                  <div className="relative ml-[100px] border-t border-slate-300 mb-2">
-                    {/* Axis Ticks */}
-                    {quarterTicks.map((t, i) => (
-                      <div key={`tick-${i}`} className="absolute top-0 w-px h-1.5 bg-slate-300" style={{ left: `${t.pct}%` }} />
-                    ))}
-                  </div>
-
-                  {/* Bars & Grid Container */}
-                  <div className="relative flex flex-col gap-3">
-                    {/* Vertical Background Grid Lines */}
-                    <div className="absolute inset-y-0 left-[100px] right-0 pointer-events-none z-0">
-                      {quarterTicks.map((t, i) => (
-                        <div key={`grid-${i}`} className="absolute top-0 bottom-0 w-px bg-slate-200" style={{ left: `${t.pct}%` }} />
-                      ))}
-                    </div>
-
-                    {/* Bars - rendered as inline SVG so colors survive print */}
-                    {ships.map((ship, si) => {
-                      const points = [toPercent(ship.steelCutting), toPercent(ship.keelLaying), toPercent(ship.launching), toPercent(ship.delivery)];
-                      const contractDeliveryPct = toPercent(ship.contractDelivery);
-                      const stages = [
-                        points[0] != null && points[1] != null ? { left: points[0], width: points[1] - points[0], colorIdx: 0 } : null,
-                        points[1] != null && points[2] != null ? { left: points[1], width: points[2] - points[1], colorIdx: 1 } : null,
-                        points[2] != null && points[3] != null ? { left: points[2], width: points[3] - points[2], colorIdx: 2 } : null,
-                      ].filter(Boolean) as { left: number; width: number; colorIdx: number }[];
-
-                      return (
-                        <div key={si} className="flex items-center gap-0">
-                          <div className="w-[100px] shrink-0 text-[8px] font-[1000] text-slate-700 uppercase tracking-widest pr-3 text-right truncate">{ship.hullNumber || `Ship ${si + 1}`}</div>
-                          {/* SVG-based bar: SVG fill is foreground, always prints */}
-                          <div className="flex-1 relative" style={{ height: '20px' }}>
-                            <svg width="100%" height="20" preserveAspectRatio="none" style={{ display: 'block' }}>
-                              {/* Background track */}
-                              <rect x="0" y="0" width="100%" height="20" fill="#f1f5f9" />
-                              {/* Stage bars */}
-                              {stages.map((seg, j) => (
-                                <rect key={j} x={`${seg.left}%`} y="0" width={`${Math.max(seg.width, 0.5)}%`} height="20" fill={STAGE_COLORS[seg.colorIdx].color} />
-                              ))}
-                              {/* Stage labels (text inside bars) */}
-                              {stages.map((seg, j) => seg.width > 8 && (
-                                <text key={`lbl-${j}`} x={`${seg.left + seg.width / 2}%`} y="13" textAnchor="middle" fill="white" fontSize="5" fontWeight="900" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>{STAGE_COLORS[seg.colorIdx].label}</text>
-                              ))}
-                              {/* Milestone diamonds */}
-                              {points.map((p, pi) => p != null && (
-                                <polygon key={`ms-${pi}`} points={`${p},5 ${p! + 0.6},10 ${p},15 ${p! - 0.6},10`} fill="#1e293b" style={{ transform: `translateX(${p}%)` }} />
-                              ))}
-                            </svg>
-                            {/* Milestone diamonds as positioned SVGs for accurate % placement */}
-                            {points.map((p, pi) => p != null && (
-                              <svg key={`dia-${pi}`} className="absolute top-0" style={{ left: `${p}%`, marginLeft: '-4px' }} width="8" height="20" viewBox="0 0 8 20">
-                                <polygon points="4,3 7,10 4,17 1,10" fill="#1e293b" />
-                              </svg>
-                            ))}
-                            {/* Contract Delivery Star */}
-                            {contractDeliveryPct != null && (
-                              <svg className="absolute top-0" style={{ left: `${contractDeliveryPct}%`, marginLeft: '-7px' }} width="14" height="20" viewBox="0 0 14 20">
-                                <polygon points="7,2 8.8,7 14,7.5 10,11.5 11.2,17 7,14 2.8,17 4,11.5 0,7.5 5.2,7" fill="#f59e0b" stroke="#fff" strokeWidth="0.5" />
-                              </svg>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </ReportPage>
-          );
-        })()}
+        {hasSummary && <ShipScheduleReport projectName={projectName} summary={shipSummarySnapshot!}
+          ships={resolvedShips} totalPages={totalPages} warning={shipScheduleWarning}
+          syncedAt={hasLinkedShips ? schedules.latestSyncedAt : null} />}
 
         {/* ===== PAGE 1: DASHBOARD ===== */}
         <ReportPage pageNumber={summaryPages + 1} totalPages={totalPages} projectName={projectName}>

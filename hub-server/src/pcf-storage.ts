@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, statSync, unlinkSync, existsSync, linkSync, 
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import type { NbwCalendar } from './nbw-calendar.ts';
 import { currentTemplate } from './pcf-template.ts';
 import { parseHTML, replaceData } from './pcf-html.ts';
 import { atomicWrite } from './atomic-write.ts';
@@ -24,7 +25,7 @@ export class PcfStorage {
   private queues = new Map<string, Promise<unknown>>();
   private indexVerified = new Map<string, { sig: string; rev: number; filePath: string }>();
   readonly images: PcfImageStore;
-  constructor(readonly db: DatabaseSync, readonly dataDir: string, private readonly now: () => number = Date.now) { this.images = new PcfImageStore(dataDir); }
+  constructor(readonly db: DatabaseSync, readonly dataDir: string, private readonly now: () => number = Date.now, readonly calendar?: NbwCalendar) { this.images = new PcfImageStore(dataDir); }
   file(p: string, d: string) { return path.join(this.dataDir, 'pcf', p, d + '.json'); }
   storedFile(p: string, d: string) {
     const json = this.file(p, d), html = json.replace(/\.json$/, '.html');
