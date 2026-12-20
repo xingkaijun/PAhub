@@ -148,7 +148,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     try {
       return await serialRead(projectId, async () => {
         const send = () => projectsApi.applyBulkStatus(projectId, batchId, status, affected);
-        const { drawings: saved } = await send().catch(error => {
+        const { drawings: saved, calendarWarning } = await send().catch(error => {
           if (error instanceof ApiError && error.status < 500) throw error;
           return send(); // same receipt, so a lost acknowledgement does not repeat the status transition
         });
@@ -158,6 +158,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           const normalized = saved.map(d => ({ ...d, statusHistory: [...(d.statusHistory || [])].sort((a,b) => String(a.createdAt).localeCompare(String(b.createdAt))) }));
           set({ bulkUndo: { projectId, label, before, after: captureFields(indexDrawings(normalized), statusEdits), batchId } });
         }
+        // Same review hint as a project save whose deadlines could not use the company calendar.
+        const calendarNote = deadlineCalendarWarning(calendarWarning);
+        if (calendarNote) set({ projectNotice: { message: calendarNote, projectId, at: Date.now() } });
         return saved.length;
       });
     } finally {

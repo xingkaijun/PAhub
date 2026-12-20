@@ -181,3 +181,27 @@ test('legacy removal clears that reviewer’s project assignments, defaults and 
     assert.equal(otherTracker['other-d'].engineer_a.done,1);
   } finally { await f.cleanup(); }
 });
+
+test('bulk status shows the same calendar review hint as a save',async()=>{
+  const {useStore}=await client();
+  useStore.setState({ projectNotice:null });
+  const oldApply=projectsApi.applyBulkStatus;
+  projectsApi.applyBulkStatus=async()=>({ drawings:[{...initial,status:'Reviewing',rev:'r2'}], calendarWarning:{ calendarUnavailable:false, missingYears:[2027] } });
+  try {
+    assert.equal(await useStore.getState().applyBulkChange('Moved 1 drawing(s) to Reviewing',[{id:'d',changes:{status:'Reviewing'}}]),1);
+    const notice=useStore.getState().projectNotice;
+    assert.equal(notice?.projectId,'p');
+    assert.match(notice!.message,/2027/);
+  } finally { projectsApi.applyBulkStatus=oldApply; }
+});
+
+test('bulk status without calendarWarning leaves the project notice alone',async()=>{
+  const {useStore}=await client();
+  useStore.setState({ projectNotice:null });
+  const oldApply=projectsApi.applyBulkStatus;
+  projectsApi.applyBulkStatus=async()=>({ drawings:[{...initial,status:'Reviewing',rev:'r2'}] });
+  try {
+    await useStore.getState().applyBulkChange('Moved 1 drawing(s) to Reviewing',[{id:'d',changes:{status:'Reviewing'}}]);
+    assert.equal(useStore.getState().projectNotice,null);
+  } finally { projectsApi.applyBulkStatus=oldApply; }
+});

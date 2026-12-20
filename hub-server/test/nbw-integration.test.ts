@@ -380,3 +380,38 @@ test('calendar refresh never rewrites deadlines; new, single and bulk transition
     assert.equal(projectDateKey(String(reply.review_deadline)), shift(2));
   } finally { await f.close(); }
 });
+
+test('bulk status reports calendarWarning like a save: never-synced calendar, replay keeps it, undo and covered years do not warn', async () => {
+  let synced = false;
+  const today = projectDateKey(Date.now());
+  const year = Number(today.slice(0, 4));
+  const f = await fixture({ schedules: async () => ({ ships: [] }), calendar: async () => {
+    if (!synced) throw new Error('offline');
+    // Entries in this and the next year cover any short cycle starting today.
+    return { revision: 1, holidays: [{ id: 'h', name: 'Holiday', startDate: `${year}-01-01`, endDate: `${year}-01-01` },
+      { id: 'h2', name: 'Holiday', startDate: `${year + 1}-01-01`, endDate: `${year + 1}-01-01` }], workingDays: [] };
+  } });
+  try {
+    const saved = await f.request(base, 'manager', { conf: { roundACycle: 1, otherRoundsCycle: 1 }, updatedDrawings: [
+      { id: 'bulk-a', changes: { discipline: 'Piping', category: 'A', receivedDate: today } },
+      { id: 'bulk-b', changes: { discipline: 'Piping', category: 'A', receivedDate: today } },
+    ] });
+    assert.equal(saved.status, 200);
+    const [a, b] = (await saved.json()).drawings;
+    const batchId = randomUUID();
+    const payload = { batchId, status: 'Reviewing', rows: [{ id: a.id, rev: a.rev }] };
+    const first = await (await f.request(base + '/bulk-status', 'manager', payload, 'POST')).json();
+    assert.deepEqual(first.calendarWarning, { calendarUnavailable: true, missingYears: [] });
+    // A retried request (lost acknowledgement) returns the original warning.
+    const replay = await (await f.request(base + '/bulk-status', 'manager', payload, 'POST')).json();
+    assert.deepEqual(replay.calendarWarning, first.calendarWarning);
+    // Undo restores stored deadlines and computes none.
+    const undo = await (await f.request(base + '/bulk-status/undo', 'manager', { batchId }, 'POST')).json();
+    assert.equal(undo.calendarWarning, undefined);
+    synced = true;
+    assert.equal((await f.request(base + '/work-calendar/refresh', 'manager', {}, 'POST')).status, 200);
+    const covered = await (await f.request(base + '/bulk-status', 'manager', { batchId: randomUUID(), status: 'Reviewing', rows: [{ id: b.id, rev: b.rev }] }, 'POST')).json();
+    assert.equal(covered.drawings.length, 1);
+    assert.equal(covered.calendarWarning, undefined);
+  } finally { await f.close(); }
+});

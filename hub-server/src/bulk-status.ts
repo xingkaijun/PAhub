@@ -10,6 +10,7 @@ import { transitionDrawingStatus } from './drawing-status.ts';
 import type { ReviewStatus } from '../../lib/drawing-status.ts';
 
 type SavedState = { status: ReviewStatus; currentRound: string; reviewDeadline: string | null };
+type CalendarWarning = { calendarUnavailable: boolean; missingYears: number[] };
 type RowReceipt = { id: string; before: SavedState; afterRev: string; documentRev: number | null; history: number; generatedRegisterId?: string };
 const statuses: readonly ReviewStatus[] = ['Pending', 'Reviewing', 'Waiting Reply', 'Approved'];
 
@@ -26,7 +27,7 @@ export function registerBulkStatusRoutes(router: Router, writer: ProjectWriter) 
       const found = db.prepare("SELECT actor_id,detail FROM audit_log WHERE project_id=? AND table_name='bulk_status' AND row_id=? AND action=? ORDER BY id DESC LIMIT 1").get(project, batchId, action);
       if (!found) return null;
       if (found.actor_id !== (user?.id ?? null)) fail('Bulk batch belongs to another editor', 403);
-      return JSON.parse(String(found.detail)) as { input: string; rows: RowReceipt[] };
+      return JSON.parse(String(found.detail)) as { input: string; rows: RowReceipt[]; calendarWarning?: CalendarWarning };
     };
     const prior = receipt('APPLY');
     if (undo && !prior) fail('The bulk operation has not been saved or no longer exists', 404);
@@ -52,7 +53,8 @@ export function registerBulkStatusRoutes(router: Router, writer: ProjectWriter) 
       if (router.kjx) requireProjectAccess(db,project,user);
       const applied = receipt('APPLY');
       if (applied && applied.input !== input) fail('Bulk batch ID was used with different drawings',409);
-      if (undo ? receipt('UNDO') : applied) return { drawings: ids.map(visibleRow).filter(Boolean) };
+      // A replayed apply reports the calendar gaps its original transition hit, like a replayed save.
+      if (undo ? receipt('UNDO') : applied) return { drawings: ids.map(visibleRow).filter(Boolean), ...(!undo && applied?.calendarWarning ? { calendarWarning: applied.calendarWarning } : {}) };
 
       // Validate every row before making any write. The audit revision detects an
       // intervening status change even if the visible state later returned to its old value.
@@ -65,7 +67,7 @@ export function registerBulkStatusRoutes(router: Router, writer: ProjectWriter) 
         return { id, row, current, auditRow };
       });
       const receipts: RowReceipt[] = [];
-      for (const { id, row, current, auditRow } of plans) {
+      const transitionAll = () => { for (const { id, row, current, auditRow } of plans) {
         const before: SavedState = { status: row.status, currentRound: row.currentRound || 'A', reviewDeadline: row.reviewDeadline ?? null };
         const upstream = !undo && current.documentRev !== null
           ? new Set(storage.load(project,id).data.roundRegister.map((reg: any) => reg.id))
@@ -76,9 +78,14 @@ export function registerBulkStatusRoutes(router: Router, writer: ProjectWriter) 
           const created = upstream && storage.load(project,id).data.roundRegister.find((reg: any) => !upstream.has(reg.id));
           receipts.push({ id, before, afterRev: visibleRow(id)!.rev, ...revision(id), ...(created ? { generatedRegisterId: created.id } : {}) });
         }
-      }
-      writeAudit(db,{table:'bulk_status',rowId:batchId,projectId:project,action:undo ? 'UNDO' : 'APPLY',detail:{input,rows:receipts}});
-      return { drawings: ids.map(visibleRow).filter(Boolean) };
+      } };
+      // Same semantics as a project save: deadlines that fell back to project holidays
+      // (calendar never synced, or years the company calendar has no entries for).
+      // Undo restores saved deadlines and computes none, so it never warns.
+      const calendarWarning: CalendarWarning | null = storage.calendar ? storage.calendar.collect(transitionAll).warning : (transitionAll(), null);
+      const warned = !undo && calendarWarning ? { calendarWarning } : {};
+      writeAudit(db,{table:'bulk_status',rowId:batchId,projectId:project,action:undo ? 'UNDO' : 'APPLY',detail:{input,rows:receipts,...warned}});
+      return { drawings: ids.map(visibleRow).filter(Boolean), ...warned };
     })));
   };
   const applyPattern = /^\/api\/projects\/([^/]+)\/bulk-status$/;
