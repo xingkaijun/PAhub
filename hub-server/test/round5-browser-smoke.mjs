@@ -1,6 +1,6 @@
 // Run after npm run hub:build: node hub-server/test/round5-browser-smoke.mjs
 // Real browser, real hub server (fixture data):
-//  1. favicon: /favicon.ico and /favicon.svg answer 200, index.html declares them, no console errors;
+//  1. favicon: /favicon.ico and /favicon.svg answer 200, index.html declares ICO only, no console errors;
 //  2. a project that is gone from the server (404 on open) shows the "does not exist" notice and stays on the selector
 //     (no local copy is opened);
 //  3. at 390px the inventory page and the hosted PCF page have no horizontal overflow (scrollWidth <= viewport),
@@ -54,18 +54,19 @@ try {
   for (const [file, type] of [['/favicon.ico', /^image\/(x-icon|vnd\.microsoft\.icon)$/], ['/favicon.svg', /^image\/svg\+xml/]]) {
     const response = await fetch(origin + file);
     assert.equal(response.status, 200, file); assert.match(response.headers.get('content-type') || '', type, file);
-    assert.ok((await response.arrayBuffer()).byteLength > 100, file);
+    const served = Buffer.from(await response.arrayBuffer());
+    assert.deepEqual(served, await readFile(path.join(root, 'public', file.slice(1))), file);
   }
   const html = await (await fetch(origin + '/')).text();
-  assert.match(html, /<link rel="icon" href="\/favicon\.ico"/); assert.match(html, /<link rel="icon" href="\/favicon\.svg" type="image\/svg\+xml"/);
-  console.log('Favicon: /favicon.ico 200, /favicon.svg 200, declared in index.html');
+  assert.match(html, /<link rel="icon" href="\/favicon\.ico\?v=b649ddde" type="image\/x-icon"/); assert.doesNotMatch(html, /<link rel="icon" href="\/favicon\.svg/);
+  console.log('Favicon: ICO and SVG served byte-for-byte; versioned ICO declared in index.html');
 
   // 2. loadProject 404 -> notice, selector stays
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await desktop.addInitScript(() => localStorage.setItem('pahub.clientName', 'Round5'));
   const page = await desktop.newPage(); watch(page, 'desktop');
   const favicons = [];
-  page.on('response', response => { if (/\/favicon\.(ico|svg)$/.test(new URL(response.url()).pathname)) favicons.push(response.status()); });
+  page.on('response', response => { if (/\/favicon\.ico$/.test(new URL(response.url()).pathname)) favicons.push(response.status()); });
   await page.goto(origin + '/');
   await page.getByRole('button', { name: new RegExp(GONE) }).first().waitFor();
   hub.db.prepare("DELETE FROM projects WHERE id='proj-gone'").run();
