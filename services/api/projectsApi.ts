@@ -77,7 +77,12 @@ export function createProjectsApi(client: ApiClient) {
     async loadReviewTrackerIfChanged(projectId: string): Promise<IfChanged<ReviewTrackerData>> {
       const read = await trackerRead(projectId, false); return read.changed ? JSON.parse(read.text) : null;
     },
-    saveReviewTracker: (projectId: string, data: ReviewTrackerData, signal?: AbortSignal) => client.json<SaveResult>(projectResource(projectId, 'review-tracker'), { method: 'PUT', json: data, signal }),
+    /** expectedRounds binds each drawing's write to the round the page loaded; omit it for the legacy body. */
+    saveReviewTracker: (projectId: string, data: ReviewTrackerData, signal?: AbortSignal, expectedRounds?: Record<string, string | undefined>) => {
+      const rounds = expectedRounds ? Object.fromEntries(Object.entries(expectedRounds).filter(([id, round]) => Object.hasOwn(data, id) && typeof round === 'string' && round)) : null;
+      const scoped = !!rounds && Object.keys(data).every(id => Object.hasOwn(rounds, id));
+      return client.json<SaveResult>(projectResource(projectId, 'review-tracker'), { method: 'PUT', json: scoped ? { tracker: data, expectedRounds: rounds } : data, signal });
+    },
     loadAuditLog: (projectId: string, fromISO: string, toISO: string, signal?: AbortSignal, cursor?: string) => client.json<AuditLogPage>(projectResource(projectId, 'audit') + '?' + new URLSearchParams({ from: fromISO, to: toISO, ...(cursor?{cursor}:{}) }), { signal }),
     async sendHeartbeat(projectId: string, signal?: AbortSignal): Promise<void> { await client.request(projectResource(projectId, 'heartbeat'), { method: 'PUT', signal }); },
     async getHeartbeat(projectId: string, signal?: AbortSignal): Promise<string | null> { return (await client.json<{ adminLastSeen: string | null }>(projectResource(projectId, 'heartbeat'), { signal })).adminLastSeen; },

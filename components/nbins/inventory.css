@@ -41,6 +41,7 @@
 
 .paTableInput--num {
   width: 40px;
+  font-size: 11px;
 }
 
 .paTableInput--danger {

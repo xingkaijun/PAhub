@@ -11,6 +11,7 @@ import type { PcfStorage } from './pcf-storage.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
 
 const pcfFields = new Set(['version', 'currentRound', 'manualCommentsCount', 'manualOpenCommentsCount']);
+const drawingStatuses = ['Pending', 'Reviewing', 'Waiting Reply', 'Approved'];
 // Envelope keys of an app patch; never stored as drawing fields.
 const envelopeKeys = ['baseRev', 'base', 'remarkOps', 'changes'];
 function value(field: string, value: any) {
@@ -21,6 +22,7 @@ function value(field: string, value: any) {
 }
 
 export type DrawingConflict = { id: string; customId?: string; fields: string[]; current: Record<string, any> | null };
+export type SnapshotConflict = { id: string; customId?: string; fields: string[] };
 
 const remarkKey = (r: any) => JSON.stringify([String(r?.content ?? ''), Number(r?.resolved) ? 1 : 0]);
 const remarkSet = (list: any[]) => JSON.stringify((list || []).map(r => [String(r?.id ?? ''), remarkKey(r)]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
@@ -90,6 +92,175 @@ export function drawingConflict(db: DatabaseSync, projectId: string, input: any)
   return fields.length ? { id, customId: current.customId || undefined, fields, current } : null;
 }
 
+// ---- Snapshot restore (whole-project / admin JSON import, never daily edits) ----
+
+function hasValue(changes: Record<string, any>, field: string): boolean {
+  return Object.hasOwn(changes, field) && changes[field] !== undefined;
+}
+
+function defaultValue(field: string): any {
+  if (['manualCommentsCount', 'manualOpenCommentsCount', 'checked', 'checkedSynced'].includes(field)) return 0;
+  if (['reviewDeadline', 'receivedDate', 'category', 'deadline'].includes(field)) return null;
+  if (field === 'status') return 'Pending';
+  if (field === 'currentRound') return 'A';
+  return '';
+}
+
+type SnapshotHistory = { id: string; content: string; createdAt: string };
+type SnapshotRemark = { id: string; content: string; createdAt: string; resolved: number };
+
+const normalizeHistory = (list: any[]): SnapshotHistory[] => list.map((h: any) => ({ id: String(h?.id || randomUUID()), content: String(h?.content || ''), createdAt: String(h?.createdAt || new Date().toISOString()) }));
+const normalizeRemarks = (list: any[]): SnapshotRemark[] => list.map((r: any) => ({ id: String(r?.id || randomUUID()), content: String(r?.content || ''), createdAt: String(r?.createdAt || new Date().toISOString()), resolved: r?.resolved ? 1 : 0 }));
+
+function readChildren(db: DatabaseSync, id: string) {
+  const assignees = db.prepare('SELECT reviewer_id FROM drawing_assignees WHERE drawing_id=?').all(id).map(row => String(row.reviewer_id));
+  const remarks: SnapshotRemark[] = db.prepare("SELECT id,COALESCE(content,'') AS content,COALESCE(created_at,'') AS createdAt,resolved FROM drawing_remarks WHERE drawing_id=?").all(id).map(row => ({ id: String(row.id), content: String(row.content), createdAt: String(row.createdAt), resolved: Number(row.resolved) ? 1 : 0 }));
+  const statusHistory: SnapshotHistory[] = db.prepare("SELECT id,COALESCE(content,'') AS content,COALESCE(created_at,'') AS createdAt FROM drawing_status_history WHERE drawing_id=? ORDER BY created_at,id").all(id).map(row => ({ id: String(row.id), content: String(row.content), createdAt: String(row.createdAt) }));
+  return { assignees, remarks, statusHistory };
+}
+
+const byTimeThenId = (a: { id: string; createdAt: string }, b: { id: string; createdAt: string }) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+const canonicalHistory = (rows: SnapshotHistory[]) => JSON.stringify(rows.map(r => ({ id: String(r.id), content: String(r.content ?? ''), createdAt: String(r.createdAt ?? '') })).sort(byTimeThenId));
+const canonicalRemarks = (rows: SnapshotRemark[]) => JSON.stringify(rows.map(r => ({ id: String(r.id), content: String(r.content ?? ''), createdAt: String(r.createdAt ?? ''), resolved: Number(r.resolved) ? 1 : 0 })).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+const canonicalSet = (items: string[]) => JSON.stringify([...new Set(items.map(String))].sort());
+
+// Fields of a PCF drawing that a stale or same-round snapshot must not silently overwrite.
+function pcfConflictFields(changes: Record<string, any>, owner: any): string[] {
+  if (!owner) return [];
+  const fields: string[] = [];
+  for (const field of pcfFields) if (hasValue(changes, field) && value(field, changes[field]) !== value(field, owner[columns[field]] ?? defaultValue(field))) fields.push(field);
+  if (hasValue(changes, 'status') && String(changes.status) !== String(owner.status ?? 'Pending')) fields.push('status');
+  if (hasValue(changes, 'reviewDeadline') && value('reviewDeadline', changes.reviewDeadline) !== value('reviewDeadline', owner.review_deadline)) fields.push('reviewDeadline');
+  return fields;
+}
+
+// Admin preflight: list PCF conflicts before any write so an overwrite can be rejected with 409.
+export function snapshotPcfConflicts(db: DatabaseSync, projectId: string, drawing: any): string[] {
+  const id = safeId(String(drawing?.id ?? ''));
+  if (!db.prepare('SELECT 1 FROM pcf_index WHERE project_id=? AND drawing_id=?').get(projectId, id)) return [];
+  const owner: any = db.prepare('SELECT * FROM drawings WHERE id=?').get(id);
+  if (!owner || owner.project_id !== projectId) return [];
+  const changes = changesOf(drawing);
+  const fields = pcfConflictFields(changes, owner);
+  if (hasValue(changes, 'statusHistory') && Array.isArray(changes.statusHistory)) {
+    const existing = readChildren(db, id).statusHistory;
+    if (canonicalHistory(normalizeHistory(changes.statusHistory)) !== canonicalHistory(existing)) fields.push('statusHistory');
+  }
+  return fields;
+}
+
+function writeAssignees(db: DatabaseSync, id: string, assignees: string[]) {
+  db.prepare('DELETE FROM drawing_assignees WHERE drawing_id=?').run(id);
+  const insert = db.prepare('INSERT INTO drawing_assignees(drawing_id,reviewer_id) VALUES(?,?)');
+  for (const a of assignees) insert.run(id, a);
+}
+
+function writeSnapshotRemarks(db: DatabaseSync, projectId: string, id: string, remarks: SnapshotRemark[]) {
+  const keep = new Set(remarks.map(r => r.id));
+  for (const row of db.prepare('SELECT id FROM drawing_remarks WHERE drawing_id=?').all(id)) if (!keep.has(String(row.id))) db.prepare('DELETE FROM drawing_remarks WHERE id=? AND drawing_id=?').run(row.id, id);
+  const insert = db.prepare('INSERT INTO drawing_remarks(id,project_id,drawing_id,content,created_at,resolved) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at,resolved=excluded.resolved WHERE drawing_remarks.drawing_id=excluded.drawing_id');
+  for (const r of remarks) insert.run(r.id, projectId, id, r.content, r.createdAt, r.resolved);
+}
+
+// Reverse verification against the normalized snapshot, never against the readback row.
+function verifyRestoredDrawing(db: DatabaseSync, id: string, expected: Record<string, any>, expectedHistory: SnapshotHistory[], expectedRemarks: SnapshotRemark[], expectedAssignees: string[]) {
+  const actual: any = db.prepare('SELECT * FROM drawings WHERE id=?').get(id);
+  const fields: string[] = [];
+  if (!actual) fields.push('missing');
+  else for (const [field, column] of Object.entries(columns)) {
+    const wanted = expected[field] === undefined ? null : expected[field];
+    const got = actual[column] === undefined ? null : actual[column];
+    if (wanted !== got) fields.push(field);
+  }
+  const children = readChildren(db, id);
+  if (canonicalSet(children.assignees) !== canonicalSet(expectedAssignees)) fields.push('assignees');
+  if (canonicalRemarks(children.remarks) !== canonicalRemarks(expectedRemarks)) fields.push('remarks');
+  if (canonicalHistory(children.statusHistory) !== canonicalHistory(expectedHistory)) fields.push('statusHistory');
+  if (fields.length) fail('Snapshot restore verification failed for ' + id + ': ' + fields.join(', '), 409);
+}
+
+// One restore path for existing and new drawings. Non-PCF rows follow the snapshot verbatim
+// (status, round, deadline, history) with no business transition. PCF rows keep authoritative
+// PCF fields and never apply stale-round workflow fields; conflicts are returned to the caller.
+function restoreSnapshot(storage: PcfStorage, realtime: PcfRealtime, projectId: string, id: string, changes: Record<string, any>, initialOwner: any, hooks?: CommitHooks) {
+  const db = storage.db;
+  const hasPcf = !!db.prepare('SELECT 1 FROM pcf_index WHERE project_id=? AND drawing_id=?').get(projectId, id);
+  const pcfActor = { clientId: 'drawing-write', clientName: 'snapshot-import', ip: '' };
+  let pcfSynced: ReturnType<PcfStorage['syncProjectFields']> = null;
+  db.exec('SAVEPOINT snapshot_restore');
+  try {
+    let owner = initialOwner;
+    if (!owner) {
+      db.prepare("INSERT INTO drawings(id,project_id,status,current_round) VALUES(?,?,'Pending','A')").run(id, projectId);
+      owner = db.prepare('SELECT * FROM drawings WHERE project_id=? AND id=?').get(projectId, id);
+    }
+    const before = readChildren(db, id);
+    const conflicts = hasPcf ? pcfConflictFields(changes, owner) : [];
+    const stalePcf = hasPcf && conflicts.length > 0;
+    const expected: Record<string, any> = {};
+    for (const field of Object.keys(columns)) expected[field] = owner[columns[field]] === undefined ? defaultValue(field) : owner[columns[field]];
+    const updates: string[] = [];
+    const pcfSync: { planNo?: string; planTitle?: string } = {};
+    for (const field of Object.keys(columns)) {
+      if (!hasValue(changes, field) || (hasPcf && pcfFields.has(field))) continue;
+      if (field === 'status') {
+        if (stalePcf) continue;
+        expected.status = String(changes.status); updates.push(field); continue;
+      }
+      if (field === 'currentRound') {
+        const round = String(changes.currentRound ?? '').trim();
+        expected.currentRound = round || String(expected.currentRound || 'A'); updates.push(field); continue;
+      }
+      if (field === 'reviewDeadline') {
+        if (stalePcf) continue;
+        expected.reviewDeadline = value('reviewDeadline', changes.reviewDeadline); updates.push(field); continue;
+      }
+      expected[field] = value(field, changes[field]); updates.push(field);
+      if (hasPcf && field === 'drawingNo') pcfSync.planNo = expected[field];
+      if (hasPcf && field === 'title') pcfSync.planTitle = expected[field];
+    }
+    if (hasPcf) {
+      if (pcfSync.planNo === String(owner.drawing_no ?? '')) delete pcfSync.planNo;
+      if (pcfSync.planTitle === String(owner.title ?? '')) delete pcfSync.planTitle;
+    }
+    const hasAssignees = hasValue(changes, 'assignees');
+    const expectedAssignees: string[] = hasAssignees ? Array.from(new Set<string>((changes.assignees as unknown[]).filter((x: unknown) => x != null).map((x: unknown) => String(x)))) : before.assignees;
+    const hasRemarks = hasValue(changes, 'remarks');
+    const expectedRemarks = hasRemarks ? normalizeRemarks(changes.remarks) : before.remarks;
+    const hasHistory = hasValue(changes, 'statusHistory');
+    let expectedHistory = before.statusHistory, historyMode: 'keep' | 'replace' = 'keep';
+    if (hasHistory) {
+      if (!hasPcf) {
+        expectedHistory = normalizeHistory(changes.statusHistory); historyMode = 'replace';
+      } else {
+        const incoming = normalizeHistory(changes.statusHistory);
+        const historyDiffers = canonicalHistory(incoming) !== canonicalHistory(before.statusHistory);
+        if (historyDiffers && !conflicts.includes('statusHistory')) conflicts.push('statusHistory');
+        if (!stalePcf && !historyDiffers) {
+          historyMode = 'keep';
+        }
+      }
+    }
+    if (updates.length) db.prepare(`UPDATE drawings SET ${updates.map(f => columns[f] + '=?').join(',')} WHERE project_id=? AND id=?`).run(...updates.map(f => expected[f]), projectId, id);
+    if (hasAssignees) writeAssignees(db, id, expectedAssignees);
+    if (hasRemarks) writeSnapshotRemarks(db, projectId, id, expectedRemarks);
+    if (historyMode === 'replace') {
+      db.prepare('DELETE FROM drawing_status_history WHERE drawing_id=?').run(id);
+      const insert = db.prepare('INSERT INTO drawing_status_history(id,drawing_id,content,created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING');
+      for (const h of expectedHistory) insert.run(h.id, id, h.content, h.createdAt);
+    }
+    if (hasPcf && Object.keys(pcfSync).length) pcfSynced = storage.syncProjectFields(projectId, id, pcfSync, pcfActor, undefined, hooks);
+    db.prepare('UPDATE projects SET last_updated=? WHERE id=?').run(new Date().toISOString(), projectId);
+    verifyRestoredDrawing(db, id, expected, expectedHistory, expectedRemarks, expectedAssignees);
+    db.exec('RELEASE snapshot_restore');
+    if (pcfSynced) afterCommit(hooks, () => realtime.changed(projectId + '/' + id, pcfSynced, pcfActor));
+    afterCommit(hooks, () => realtime.projectChanged(projectId, id, ['project-data']));
+    const result: any = readDrawing(db, projectId, id)!;
+    result.logs = changes.logs || [];
+    return { ...result, __expected: { ...expected, assignees: expectedAssignees, remarks: expectedRemarks, statusHistory: expectedHistory }, ...(conflicts.length ? { __conflicts: conflicts } : {}) };
+  } catch (e) { db.exec('ROLLBACK TO snapshot_restore; RELEASE snapshot_restore'); throw e; }
+}
+
 // A standalone drawing operation may include more than one PCF file write
 // and additional SQL. Hold the drawing lock until the outer commit/rollback.
 export function withDrawingWrite<T>(storage: PcfStorage, projectId: string, drawingId: unknown, work: (id: string, hooks: CommitHooks) => T): Promise<T> {
@@ -110,6 +281,9 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
     const changes = changesOf(input);
     const remarkOps = remarkOpsOf(input);
     const hasPcf = !!db.prepare('SELECT 1 FROM pcf_index WHERE project_id=? AND drawing_id=?').get(projectId, id);
+    if (changes.status !== undefined && !drawingStatuses.includes(changes.status)) fail('Invalid drawing status');
+    for (const field of ['assignees', 'remarks', 'statusHistory', 'logs']) if (changes[field] !== undefined && !Array.isArray(changes[field])) fail('Invalid ' + field);
+    if (source === 'import' && !remarkOps) return restoreSnapshot(storage, realtime, projectId, id, changes, owner, hooks);
     const drawingNoChanged = Boolean(owner && hasPcf && changes.drawingNo !== undefined && String(changes.drawingNo ?? '') !== String(owner.drawing_no ?? ''));
     const titleChanged = Boolean(owner && hasPcf && changes.title !== undefined && String(changes.title ?? '') !== String(owner.title ?? ''));
     let pcfSynced: ReturnType<PcfStorage['syncProjectFields']> = null;
@@ -126,9 +300,6 @@ export function writeDrawingLocked(storage: PcfStorage, realtime: PcfRealtime, p
         changes.deadline = projectDateKey(calculateDeadline(changes.receivedDate, days, config.holidays || [], undefined, storage.calendar.current(), storage.calendar.note));
       }
     }
-    if (changes.status !== undefined && !['Pending', 'Reviewing', 'Waiting Reply', 'Approved'].includes(changes.status)) fail('Invalid drawing status');
-    // Validate relations before transitioning so malformed input cannot partially change status.
-    for (const field of ['assignees', 'remarks', 'statusHistory', 'logs']) if (changes[field] !== undefined && !Array.isArray(changes[field])) fail('Invalid ' + field);
     db.exec('SAVEPOINT native_drawing');
     try {
       if (!owner) db.prepare("INSERT INTO drawings(id,project_id,status,current_round) VALUES(?,?,'Pending',?)").run(id, projectId, changes.currentRound || 'A');

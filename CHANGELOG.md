@@ -2,6 +2,38 @@
 
 本文件记录 2026 年 11 月 9 日（北京时间）对 PAhub 做的一次代码审查和随后的 5 轮修改：每轮的目的、具体改动、接口和命令的变化、对使用者的影响、迁移步骤、测试结果和提交号。时间均为北京时间（UTC+8）。以后的更新请按同样的格式续写在最上面。
 
+## 审查修复 R1–R8：发图事务与 100 张上限、轮次签核、快照恢复、并发保存、NBW 船期（2026-12-26）
+
+### 目的
+
+修复 2026-12-26 代码审查（`docs/CODE_REVIEW_2026-12-26.md`）中的 R1–R8，并落实 Send All 单批上限 **100 张**（含无 PCF 和 APR 图纸，不自动拆分，超限零写入）。
+
+### 具体修改
+
+- **R1 / R3 — Send All 原子事务与 100 张上限（`lib/send-all.ts`、`lib/send-all-client.ts`、`hub-server/src/send-all.ts`、`components/ReviewTracker.tsx`、`hub-server/src/project-routes.ts`、`hub-server/src/pcf-exchange.ts`）：**
+  - 前后端共用 `MAX_SEND_ALL_DRAWINGS = 100`；Tracker 显示 `N / 100 selected` 并支持勾选本批图纸，超过 100 张时禁止提交、不自动拆分、不改任何数据。
+  - 新增 `POST /api/projects/:id/send-all`，在单事务（`serialMany` + `coordinatedTransaction`）内复核权限、`rev`、`currentRound`、`status === 'Reviewing'`、非空负责人、全部完成勾选与 APR 是否与确认时一致；任一行失效返回 409 `SEND_ALL_CONFLICT`，整批零写入。
+  - 发图回执写入 `audit_log`（表名 `send_all`、动作 `COMMIT`），同一批次 ID 重放幂等（不同请求体返回 409，KJX 不同操作人返回 403）；前端按项目和账号在 localStorage 持久化批次，支持 **Retry Send** / **Download Again**。
+  - 旧页面发来的超 100 张 Send All 同形 `PATCH` 被 400 整批拒绝（普通批量修改/导入不受影响）；旧版已生成的超 100 张归档仍支持只读重下载，不允许借其新建超限批次。
+- **R2 — 轮次签核隔离与安全撤销（`hub-server/src/round-signoffs.ts`、`drawing-status.ts`、`bulk-status.ts`、`pcf-storage.ts`、`tracker-routes.ts`、`store/reviewTrackerSlice.ts`）：**
+  - 单张、批量状态流转和直接 PCF 换轮（`indexWrite`）在进入新审图轮次的同一事务内清空上一轮所有签核与 APR，并记录清除前快照。
+  - 新客户端的 Tracker `PUT` 携带 `expectedRounds`；旧轮次迟到的写入返回 409 `TRACKER_ROUND_STALE` 并刷新对应图纸与 Tracker（兼容旧版不带 `expectedRounds` 的 `PUT`）。
+  - 批量撤销在回执中保存 `trackerBefore` / `trackerAfter`，可还原原轮次签核；新轮已有签核变化时返回 409 拒绝覆盖。
+- **R4 — 后台 JSON 快照恢复（`hub-server/src/drawing-write.ts`、`project-write.ts`、`admin-api.ts`、`admin.html`）：**
+  - 非 PCF 图纸走独立快照恢复分支，忠实恢复状态、轮次、截止日和历史，不触发“收到新回复”推进轮次，并按归一化快照逐项校验（不一致返回 409 回滚）。
+  - `POST /admin/api/import` 先执行 `preflightImport`，任何与当前权威 PCF 托管字段不一致的条目或快照中缺失的现有 PCF 图纸均返回 409 `IMPORT_CONFLICT`（列出冲突项）并整批零写入，管理页通过 `alert()` 提示展示冲突详情并提醒先备份数据目录。
+- **R5 / R6 — 并发保存改进（`lib/project-config.ts`、`lib/drawing-fields.ts`、`store/projectSlice.ts`）：**
+  - `disciplineDefaults` 与 `defaultAssignees` 在 409 或在途编辑回包时按专业仅重放本地真正改过的条目（含清空/删除），保留他人修改的其他专业。
+  - 批量新增后首次创建期间继续编辑的图纸，在创建回执中为仍脏字段补齐服务端 `rev` 和确认值作为基线；若存在缺失 `rev` 的已存在图纸则先回读比对，防止覆盖他人更新。
+- **R7 / R8 — NBW 船期容错与已删除持久化（`hub-server/src/nbw-ships.ts`）：**
+  - 校验日期时先检查有限时间戳再比对年月日，非法月份/非闰年 2 月 29 日/无效必填日期改为逐行跳过并记日志，不再使整次搜索返回 502。
+  - `nbw_ship_snapshots` 新增 `missing` 列（启动时自动兼容旧库补列），持久化 NB Workbench 已确认删除的 `not_found` 状态；后续断网或重启仍保持 `not_found` 并隐藏旧日期，直到收到同 ID 有效船期或解绑。
+
+### 文档与 CI
+
+- 同步更新 `MANUAL.md`、`public/manual/index.html`、`README.md`、`README.nbw.md`。
+- `.github/workflows/browser-smoke.yml` 保留原 3 条冒烟，并增加发图/打包、保存冲突、自动保存恢复、轮次撤销、管理弹窗/恢复、只读权限、图片往返、意见筛选、手机布局及离线草稿相关脚本（共 14 条：`workflow-repair-browser-smoke`、`save-conflict-browser-smoke`、`admin-dialog-browser-smoke`、`kjx-reviewer-view-browser-smoke`、`v26-browser-smoke`、`autosave-p0-browser-smoke`、`autosave-p1-browser-smoke`、`images-browser-smoke`、`phase9-browser-smoke`、`round5-browser-smoke`、`pcf-offline-tabs-browser-smoke`），同时扩展 `pull_request.paths` 触发范围（含 `App.tsx`、`PG-PCF-hub.html`、`DrawingRow.tsx`、样式表与相关服务模块）。
+
 ## 技术意见全局搜索（2026-12-12）
 
 ### 目的

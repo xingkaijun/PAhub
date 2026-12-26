@@ -48,6 +48,9 @@
 .primary-nav { white-space: nowrap; }
 .primary-nav[data-compact="true"] .nav-label { display: none; }
 .primary-nav[data-compact="true"] > button { padding-inline: 0.75rem; }
+/* Anchor compact hover tips inward on the end pills so they cannot widen the nav scroll area. */
+.navPills[data-compact="true"] .pill[data-tooltip]:first-child::after { left: 0; transform: none; }
+.navPills[data-compact="true"] .pill[data-tooltip]:last-child::after { left: auto; right: 0; transform: none; }
 
 /* Keep native popup options in the same typography as Settings controls. */
 .settings-theme select, .settings-theme option { font-family: inherit; font-size: 10px; font-weight: 900; color: var(--hub-modal-ink, #334155); }

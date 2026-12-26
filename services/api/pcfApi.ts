@@ -1,4 +1,5 @@
 import { apiClient, type ApiClient } from './apiClient';
+import type { SendAllPayload, SendAllResponse } from '../../lib/send-all-client';
 
 export interface PcfIndexEntry { drawing_id: string; [key: string]: unknown }
 export interface PcfPresence { drawings: Record<string, unknown[]> }
@@ -17,6 +18,7 @@ export function createPcfApi(client: ApiClient) {
     },
     listBatches: (projectId: string, signal?: AbortSignal) => client.json<SendBatch[]>(projectResource(projectId) + '/exports/batches', { signal }),
     listPending: (projectId: string, signal?: AbortSignal) => client.json<PendingReply[]>(projectResource(projectId) + '/exports/pending', { signal }),
+    sendAll: (projectId: string, payload: SendAllPayload, signal?: AbortSignal) => client.json<SendAllResponse>('projects/' + encodeURIComponent(projectId) + '/send-all', { method: 'POST', json: payload, signal }),
     exportBatch: (projectId: string, payload: BatchExport, signal?: AbortSignal) => client.download(projectResource(projectId) + '/exports/batch', 'PAhub_SendAll.zip', { method: 'POST', json: payload, signal }),
   };
 }

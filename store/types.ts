@@ -86,7 +86,7 @@ export interface ProjectSlice {
   _dirtyConfBase: DirtyConfBase;
 }
 export interface ReviewTrackerSlice {
-  trackerWrites: Record<string, {projectId:string; drawingId:string; assignee:string; actorId?:string; done:boolean; doneAt?:string; phase:'saving'|'failed'; reason?:string}>;
+  trackerWrites: Record<string, {projectId:string; drawingId:string; assignee:string; actorId?:string; round?:string; done:boolean; doneAt?:string; phase:'saving'|'failed'; reason?:string}>;
   retryTrackerWrite: (key:string) => Promise<boolean>;
   reviewTracker: ReviewTrackerData;
   /** force: read even if this page already loaded the tracker for this project (manual refresh). */

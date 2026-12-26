@@ -27,9 +27,19 @@ try{
  await mkdir('hub-server/test/artifacts',{recursive:true});
  const row=page=>page.locator('tbody tr').filter({has:page.getByText('DW-A-001',{exact:true})}).first();
  const read=row(pages.reviewer),admin=row(pages.admin);
- assert.equal(await read.locator('input,select,[contenteditable=true]').count(),0);
+ assert.equal(await read.getByRole('checkbox',{name:'Select DW-A-001',exact:true}).count(),1,'row selection checkbox remains');
+ assert.equal(await read.locator('input:not([type="checkbox"][aria-label="Select DW-A-001"]),select,textarea,[contenteditable="true"]').count(),0,'no editable drawing fields for a reviewer');
+ for(const name of [/^Version for DW-A-001$/,/^Discipline for DW-A-001$/,/^Change status for DW-A-001$/,/^Total comments for DW-A-001$/,/^Open comments for DW-A-001$/])assert.equal(await read.getByLabel(name).count(),0,'reviewer edit control '+name);
  assert.equal(await read.locator('td').nth(11).getByRole('button').count(),0);
- for(const name of ['Kevin','Wangyu','why','Unknown reviewer'])assert.equal(await read.getByLabel(name,{exact:true}).count(),1);
+ const avatarGroup=read.locator('.paAvatarGroup');
+ assert.equal(await avatarGroup.locator('.paAvatar:not(.paAvatarMore)').count(),2,'MAX_AVATARS=3 caps 5 assignees to 2 visible avatars + overflow badge');
+ assert.equal(await avatarGroup.locator('.paAvatarMore').innerText(),'+3');
+ assert.equal(await avatarGroup.getByLabel('3 more',{exact:true}).count(),1);
+ const groupTitle=await avatarGroup.getAttribute('title');
+ const groupNames=groupTitle.split(', ');
+ assert.deepEqual([...groupNames].sort(),['Kevin','Test Reviewer','Unknown reviewer','Wangyu','why']);
+ for(const name of groupNames.slice(0,2))assert.equal(await avatarGroup.getByLabel(name,{exact:true}).count(),1);
+ assert.doesNotMatch(groupTitle,/[0-9a-f]{8}-[0-9a-f]{4}-/i);
  assert.doesNotMatch(await read.innerText(),/[0-9a-f]{8}-[0-9a-f]{4}-/i);
  for(const column of [3,5,12,13,14]){
   const display=read.locator('td').nth(column).locator('span').first();const edit=admin.locator('td').nth(column).locator('input,select,span').first();
@@ -41,7 +51,7 @@ try{
  for(const name of ['Kevin','Wangyu','why','Test Reviewer'])assert.equal(await admin.locator('label').filter({hasText:name}).getByRole('checkbox').isChecked(),true,name);
  await pages.admin.screenshot({path:'hub-server/test/artifacts/assignees-mixed-id-name-dropdown.png',fullPage:true});
  await pages.manager.locator('button[title="Configuration"]').click();
- await pages.manager.getByText('Project Configuration',{exact:true}).waitFor();
+ await pages.manager.getByRole('heading',{name:'Project Configuration',level:1,exact:true}).waitFor();
  assert.equal(await pages.manager.getByRole('button',{name:'Local Backup'}).count(),0);assert.equal(await pages.manager.getByRole('button',{name:'Fix Deadline'}).count(),0);
  const saved=pages.manager.waitForResponse(response=>response.request().method()==='PATCH'&&response.status()===200);
  await pages.manager.getByPlaceholder('CUSTOM DISPLAY TITLE').fill('Manager Config saved');await pages.manager.getByRole('button',{name:'Save Now',exact:true}).click();await saved;

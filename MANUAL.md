@@ -23,7 +23,7 @@ GUIDE 的中文页是主要操作手册，English 提供对应快速说明。以
 
 reviewer/viewer 主表保持常规小字号、列样式、状态徽标，未授权字段不能进入编辑态。Assignees 使用同样头像圆点，悬停查看姓名；有权限时点击下拉勾选，纯只读时无勾选入口。ID 优先解析、唯一旧姓名兼容；不能解析的 UUID 显示 **Unknown reviewer**，请管理人员重新分配，不自动猜测重名身份。
 
-reviewer 只能勾/取消自己实际分配的账号 ID；其他栏置灰。项目成员 manager 与 admin 可代勾已分配人员，审计记录 Actor 和被操作人。旧姓名不是 kjx sub，须重新分配正确 ID 才可本人勾选。Ready 不是已发送；APR 是手动标记。单张导出默认不改状态；用导出菜单里的 Export and set Waiting Reply 才会把 Reviewing 的图纸转为 Waiting Reply（并清空审图人勾选，其它状态不动）。船厂回复导回仅 Waiting Reply → Reviewing。Tracker 右上角 Shipyard 可查看等待回复的图纸及已等天数，并重新下载以前的 Send All 压缩包。
+reviewer 只能勾/取消自己实际分配的账号 ID；其他栏置灰。项目成员 manager 与 admin 可代勾已分配人员，审计记录 Actor 和被操作人。旧姓名不是 kjx sub，须重新分配正确 ID 才可本人勾选。Ready 不是已发送；APR 是手动标记。Send All 每批最多 **100 张**（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，不自动拆分，超过 100 时前端禁用且服务端整批零写入）；提交时由服务端原子校验图纸版本、轮次、Reviewing 状态、非空责任人及全部完成/APR 状态，任一失效即返回 409 且不改任何数据。提交成功后自动打包；提交未确认时点 **Retry Send** 按原批次 ID 幂等重放，提交成功但打包失败时点 **Download Again** 重新下载该批次；旧版已生成的超 100 张归档仅保留只读重下载。进入新审图轮次时自动清空上一轮签核和 APR；过期页面的轮次签核写入会被 409 拒绝；批量撤销可恢复原签核，但新轮已有新签核时拒绝覆盖。单张导出默认不改状态；用导出菜单里的 Export and set Waiting Reply 才会把 Reviewing 的图纸转为 Waiting Reply（并清空审图人勾选，其它状态不动）。船厂回复导回仅 Waiting Reply → Reviewing。Tracker 右上角 Shipyard 可查看等待回复的图纸及已等天数，并重新下载以前的 Send All 压缩包。
 
 ### Team Setup 与 Config
 
@@ -35,13 +35,13 @@ Remove member/删除 reviewer 要确认。服务端单事务清理本项目 draw
 
 ### 自动保存、权限拒绝与 Data Management
 
-常规改动每 15 分钟自动保存一次（仅发送脏数据），状态栏显示下次自动保存时间；Save Now 立即保存，保存不遮挡编辑。隐藏页面/pagehide 尽力保存，关闭提醒与切换项目前先确认保存保留；网络失败按 3–60 秒退避独立重试，不改变 15 分钟节拍。回读失败标“待确认”，保留待同步；localStorage 满/禁用会明确告警，此时请保持页面打开并手动保存。kjx 托管 PCF 同样每 15 分钟保存，保留手动保存、离开提醒与 IndexedDB 本地持久化。等待回执或重新读取，不把输入完成当作落库。无权字段源头只读；服务端 403 会回滚项目乐观修改、清除待同步标记并提示无权限，不保留被拒改动。网络错误、409 冲突按各自提示处理。
+常规改动每 15 分钟自动保存一次（仅发送脏数据），状态栏显示下次自动保存时间；Save Now 立即保存，保存不遮挡编辑。隐藏页面/pagehide 尽力保存，关闭提醒与切换项目前先确认保存保留；网络失败按 3–60 秒退避独立重试，不改变 15 分钟节拍。回读失败标“待确认”，保留待同步；localStorage 满/禁用会明确告警，此时请保持页面打开并手动保存。kjx 托管 PCF 同样每 15 分钟保存，保留手动保存、离开提醒与 IndexedDB 本地持久化。等待回执或重新读取，不把输入完成当作落库。无权字段源头只读；服务端 403 会回滚项目乐观修改、清除待同步标记并提示无权限，不保留被拒改动。网络错误、409 冲突按各自提示处理。并发保存时，`disciplineDefaults` 与 `defaultAssignees` 在 409 或在途编辑回包时按专业仅重放本地真正改过的条目，不覆盖他人修改的其他专业；批量新增后保存期间继续编辑的图纸会在创建回执中补上服务端版本号和旧值基线（缺失基线时先回读比对），确保后续保存仍受冲突保护。
 
 kjx Data Management 无 Save to Cloud、Cloud Fetch、Local Restore。仅 admin 可用：
 - **Local Backup**：当前单项目离线 JSON（项目和 Tracker）。不等于全部 PCF/历史/交换文件的灾备。
 - **Fix Deadline**：重算 Reviewing 期限并自动保存；提示正在保存后仍须检查成功，无需手动云保存。
 
-全项目 JSON 可由 admin 在 **管理后台（实际入口 /api/admin，常称“/admin 后台”）导出**，范围是后台支持的项目数据；不是完整 SQLite/PCF 数据目录快照。完整备份/恢复联系运维；不要使用 legacy Local Restore 操作线上项目。**当前没有正式的项目删除功能，请联系管理员。**
+全项目 JSON 可由 admin 在 **管理后台（实际入口 /api/admin，常称“/admin 后台”）导出或导入**，范围是后台支持的项目数据；不是完整 SQLite/PCF 数据目录快照。导入时非 PCF 图纸会按快照原样恢复状态、轮次、截止日及历史（不触发“收到新回复”推进轮次），任何与当前权威 PCF 托管字段不一致的条目或快照中缺失的现有 PCF 图纸都会在预检直接返回 409 且整批零写入。完整备份/恢复联系运维；不要使用 legacy Local Restore 操作线上项目。**当前没有正式的项目删除功能，请联系管理员。**
 
 kjx Daily Log 只显示 Server，默认 Raw entries；Refresh 手动刷新，本项目 SSE 变更每秒最多触发一次刷新；Load more 按 500 条游标分页，无 2000 条截断，导出包含已加载记录。Merged consecutive 只合并同日、同一人、同一图纸的连续意见事件，其他人/图纸/状态事件会断开；未知操作人不合并。Server 显示实际落库记录；Actor 支持 All/按人筛选，Copy/CSV/PDF 含 Actor，旧记录/legacy/无用户系统记录显示 “—”。
 
@@ -110,11 +110,11 @@ kjx Daily Log 只显示 Server，默认 Raw entries；Refresh 手动刷新，本
 
 ## Review Tracker 与 Send All
 
-Reviewing 图纸按责任人的完成检查分成 Ready 与待审。Ready 图纸的 APR 仅由手动点击设置，只读取 tracker 中的 `__approved__` 记录，与 PCF 认可状态无关。
+Reviewing 图纸按责任人的完成检查分成 Ready 与待审。Ready 图纸的 APR 仅由手动点击设置，只读取 tracker 中的 `__approved__` 记录，与 PCF 认可状态无关。进入新的审图轮次（单张、批量或 PCF 直接换轮）会在同一事务内清空上一轮的所有完成标记和 APR；过期页面携带旧轮次提交的签核会被 409 拒绝；批量撤销会恢复原签核，但新轮已有签核变更时拒绝覆盖。
 
-Send All 点击时计算图纸目标状态，并读取一次 PCF /index 计算打包数量：APR 为真则 Approved，否则 Waiting Reply。确认框提示有 PCF 的数量及跳过数量。保存成功且回读校验通过后，才请求船厂版 ZIP；所有已有 tracker 记录（含 APR）置为 false，不删除 APR。操作期间按钮禁用，打包阶段显示 Packing...。
+Send All 单批上限为 **100 张**（按勾选的 Ready 图纸总数计算，包含无 PCF 和 APR 图纸；不自动拆分，也不自动截取前 100 张）。界面显示 `N / 100 selected` 并支持逐行勾选本批图纸；超过 100 张时按钮禁用，服务端同样整批零写入（旧页面发来的超 100 张同形 PATCH 也会被 400 整批拒绝）。点击 Send All 时先等待签核保存完成并保存待提交改动，读取一次 PCF `/index` 计算打包数量，同时复核候选集、版本、轮次、负责人、完成勾选和 APR 未变动，确认后调用 `POST /api/projects/:id/send-all`：服务端在同一事务内逐项校验并原子更新状态（APR 为真则 Approved，否则 Waiting Reply）及清空已有 tracker 记录（含 APR，不删除行），任一行失效即返回 409 `SEND_ALL_CONFLICT` 并整批不写。
 
-ZIP 含每张有 PCF 图纸的船厂版 HTML 和带 BOM 的 manifest.csv；无 PCF 跳过且注明 no PCF。图号非法文件名字符换成 -，同名加 _2 等后缀。导出取调用时服务器最新版本。打包失败不回滚已发送状态，顶部提示“状态已发送，但打包下载失败”，可点击“重新下载本次打包”。同一批次不会重复创建导出记录；重下载按钮仅保存在当前页面内存，刷新页面后不保留。没有自动发邮件。
+状态提交后才请求船厂版 ZIP；打包包含每张有 PCF 图纸的船厂版 HTML 和带 BOM 的 manifest.csv，无 PCF 跳过且注明 no PCF。图号非法文件名字符换成 -，同名加 _2 等后缀。导出取调用时服务器最新版本。操作期间 **Send All** 按钮依次显示 `Saving...`、`Sending...`，打包下载阶段由 **Retry Send** / **Download Again** 按钮显示 `Packing...`。提交响应丢失或网络中断时，原批次保存在当前浏览器 localStorage（按项目和账号隔离），可点 **Retry Send** 用同一批次 ID 幂等重放，不重复推进状态；提交成功但打包失败时不回滚已发送状态，顶部提示“Statuses were sent, but the archive download failed …”，可点 **Download Again** 重新下载本次打包。旧版已生成的超 100 张归档仅保留只读重下载路径，不能用于新建超限批次。没有自动发邮件。
 
 ## PCF 在线编辑
 
@@ -139,6 +139,8 @@ PCF 页面还有两个整理工具：筛选栏的人员下拉（Owner 或 Builde
 ## 备份与恢复
 
 建议在无人编辑时停止 Hub，备份整个数据目录：数据库、权威 PCF JSON、JSON 历史、导出基线、导入回执及 .pcf-export-key。仅复制数据库不能完整恢复 PCF 往来。恢复时停止 Hub，再替换已核实的完整数据目录。密钥需与基线一起恢复；备份目录应限制访问。旧系统一次性迁移见 docs/d1-migration.md。
+
+管理后台（`/api/admin`）的 JSON 快照导入（`POST /admin/api/import`）不等同于完整数据目录恢复：非 PCF 图纸会按快照忠实恢复状态、轮次、截止日和历史（不触发“收到新回复”推进轮次，并按归一化快照逐项校验，不一致则回滚）；任何与当前权威 PCF 托管字段不一致的条目或快照中缺失的现有 PCF 图纸，预检都会直接返回 409 `IMPORT_CONFLICT` 并列出冲突项目/图纸/字段，整批零写入。导入前请先备份完整数据目录。
 
 ## 完整离线副本与外发版
 

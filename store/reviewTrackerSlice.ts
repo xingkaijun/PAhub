@@ -1,11 +1,42 @@
 import {withSaveTimeout} from '../lib/save-control';
 import type { Project, ReviewTrackerData } from '../types';
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
+import { ApiError } from '../services/api/apiClient';
 import { mergeReviewTracker, clearReviewTracker, verifySentState, type SentDrawingExpectation, type SendVerification } from '../lib/review-tracker';
 import type { ReviewTrackerSlice, SliceCreator } from './types';
+// A late sign-off for a review round that has already ended is the one rejection that can never become valid.
+const isStaleRoundRejection = (error: unknown): error is ApiError => error instanceof ApiError && error.status === 409 && (error.data as { code?: unknown } | undefined)?.code === 'TRACKER_ROUND_STALE';
 export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, get) => {
   let trackerLoadedFor: string | null = null;
   let trackerRequest = 0;
+  // After a stale-round rejection refresh only this drawing and its sign-offs from the server;
+  // server-owned round/status fields must win even when the drawing has other unsaved edits.
+  const refreshAfterStaleRound = async (projectId: string, drawingId: string) => {
+    try {
+      const remote = await projectsApi.loadDrawings(projectId, [drawingId]);
+      const drawing = remote.drawings?.find(item => String(item.id) === drawingId);
+      set(state => {
+        if (state.activeProjectId !== projectId) return state;
+        const remoteEntry = remote.reviewTracker && Object.hasOwn(remote.reviewTracker, drawingId) ? remote.reviewTracker[drawingId] : {};
+        const reviewTracker = mergeReviewTracker(state.reviewTracker, { ...state.reviewTracker, [drawingId]: remoteEntry }, state._dirtyTrackerDrawingIds, state._dirtyTracker);
+        if (!drawing) return { reviewTracker };
+        const isDirty = state._dirtyDrawingIds.has(drawingId);
+        const dirtyFields = state._dirtyDrawingFields[drawingId];
+        const patch: Record<string, unknown> = {};
+        for (const field of ['status', 'currentRound', 'reviewDeadline', 'statusHistory', 'version', 'manualCommentsCount', 'manualOpenCommentsCount'] as const) {
+          if (Object.hasOwn(drawing, field)) patch[field] = drawing[field];
+        }
+        // Refresh rev on clean drawings so a subsequent Send All doesn't 409 on the old round's rev;
+        // leave rev untouched when local edits exist so their conflict base stays intact.
+        if (!isDirty && Object.hasOwn(drawing, 'rev')) patch.rev = drawing.rev;
+        if ((!isDirty || (dirtyFields && !dirtyFields.has('assignees'))) && Object.hasOwn(drawing, 'assignees')) patch.assignees = drawing.assignees;
+        return {
+          reviewTracker,
+          data: { ...state.data, projects: state.data.projects.map(project => project.id !== projectId ? project : { ...project, drawings: project.drawings.map(row => row.id === drawingId ? { ...row, ...patch } : row) }) },
+        };
+      });
+    } catch { /* Offline: the notice already explains the stale mark; the next live refresh updates the page. */ }
+  };
   return {
   trackerWrites: {},
   retryTrackerWrite: async (key: string) => {
@@ -16,8 +47,19 @@ export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, 
     const update = (phase: 'saving' | 'failed', reason?: string) => set(state => ({trackerWrites:{...state.trackerWrites,[key]:{...intent,phase,reason}}}));
     update('saving');
     let writeError: unknown;
-    try { await withSaveTimeout(signal => projectsApi.saveReviewTracker(intent.projectId, {[intent.drawingId]:{[intent.assignee]:{done:intent.done,doneAt:intent.doneAt}}}, signal)); }
+    try { await withSaveTimeout(signal => projectsApi.saveReviewTracker(intent.projectId, {[intent.drawingId]:{[intent.assignee]:{done:intent.done,doneAt:intent.doneAt}}}, signal, intent.round ? {[intent.drawingId]: intent.round} : undefined)); }
     catch (error) { writeError = error; }
+    // A sign-off bound to an older round must not stay pending: tell the user, drop the obsolete intent and
+    // refresh that drawing and its sign-offs. The mark was not applied, so this save attempt reports failure;
+    // the next save no longer carries the stale intent. Other errors keep the ordinary retry/read-back path.
+    if (isStaleRoundRejection(writeError)) {
+      set(state => { const trackerWrites = {...state.trackerWrites}; delete trackerWrites[key]; return {
+        trackerWrites,
+        projectNotice: { message: 'The review round changed before this sign-off was saved, so it was not applied. The drawing and tracker were refreshed.', projectId: intent.projectId, at: Date.now() },
+      }; });
+      void refreshAfterStaleRound(intent.projectId, intent.drawingId);
+      return false;
+    }
     // The PUT may have committed even when its response was lost. A fresh read is authoritative.
     try {
       const remote = await withSaveTimeout(signal => projectsApi.loadReviewTracker(intent.projectId, signal));
@@ -54,18 +96,20 @@ export const createReviewTrackerSlice: SliceCreator<ReviewTrackerSlice> = (set, 
   },
   toggleAssigneeDone: (drawingId: string, assignee: string) => {
     const session=get().session;
+    const projectId=get().activeProjectId;if(!projectId)return;
+    const drawing=get().data.projects.find(p=>p.id===projectId)?.drawings.find(d=>d.id===drawingId);
     if(session?.mode==='kjx') {
-      const drawing=get().data.projects.find(p=>p.id===get().activeProjectId)?.drawings.find(d=>d.id===drawingId);
       const elevated=session.user?.role==='admin'||session.user?.role==='manager';
       if(!drawing || (assignee!=='__approved__' && !drawing.assignees.includes(assignee)) || (!elevated && (session.user?.role!=='reviewer'||session.user.id!==assignee))) return;
     }
     const current = get().reviewTracker[drawingId]?.[assignee];
     const newDone = !current?.done;
     const doneAt = newDone ? new Date().toISOString() : undefined;
-    const projectId=get().activeProjectId;if(!projectId)return;
+    // Bind the mark to the round the page is showing; a retry after the round moved on is rejected by the server.
+    const round = typeof drawing?.currentRound==='string' && drawing.currentRound ? drawing.currentRound : undefined;
     const key=JSON.stringify([projectId,drawingId,assignee]);
     if(get().trackerWrites[key])return;
-    set(state=>({trackerWrites:{...state.trackerWrites,[key]:{projectId,drawingId,assignee,done:newDone,doneAt,actorId:session?.user?.id,phase:'failed'}}}));
+    set(state=>({trackerWrites:{...state.trackerWrites,[key]:{projectId,drawingId,assignee,done:newDone,doneAt,actorId:session?.user?.id,round,phase:'failed'}}}));
     void get().retryTrackerWrite(key);
   },
   clearTrackerForDrawings: (drawingIds: string[]) => {

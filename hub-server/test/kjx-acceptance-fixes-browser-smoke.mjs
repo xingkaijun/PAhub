@@ -22,7 +22,10 @@ try{for(const mode of ['kjx','legacy']){
    const viewerContext=await context('viewer'),viewer=await viewerContext.newPage();viewer.on('pageerror',error=>errors.push(error.message));
    await viewer.goto(origin+'/?project='+P);await viewer.locator('[data-drawing-list-root]').waitFor();
    assert.equal(await viewer.getByRole('button',{name:'Team Setup',exact:true}).count(),0);assert.equal(await viewer.getByRole('button',{name:'Bulk Load',exact:true}).count(),0);assert.equal(await viewer.getByRole('button',{name:'Delete drawing'}).count(),0);
-   assert.equal(await viewer.locator('tbody input,tbody select').count(),0);
+   const rowCount=await viewer.locator('tbody tr').count();assert.ok(rowCount>0);
+   assert.equal(await viewer.getByRole('checkbox',{name:/^Select DW-/}).count(),rowCount,'row selection checkboxes are the only controls');
+   assert.equal(await viewer.locator('tbody input:not([type="checkbox"][aria-label^="Select "]),tbody select,tbody textarea,tbody [contenteditable="true"]').count(),0,'no editable drawing fields for a viewer');
+   for(const name of [/^Version for /,/^Discipline for /,/^Change status for /,/^Assign reviewers for /,/^Total comments for /,/^Open comments for /])assert.equal(await viewer.getByLabel(name).count(),0,'viewer edit control '+name);
    await viewer.goto(origin+'/pcf/'+P+'/'+D);await viewer.locator('#pahub-kjx-permissions').waitFor({state:'attached'});
    assert.deepEqual(errors,[]);
    for(const selector of ['#add-btn','#save-btn','#pahub-export','#pahub-import','#fab-add','#fab-save','#bulk-round-btn','#theme-btn'])assert.equal(await viewer.locator(selector).isVisible(),false,selector);

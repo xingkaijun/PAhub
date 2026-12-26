@@ -4,16 +4,54 @@ on:
   pull_request:
     paths:
       - '.github/workflows/browser-smoke.yml'
+      - 'App.tsx'
+      - 'index.css'
+      - 'components/DrawingList.tsx'
+      - 'components/DrawingRow.tsx'
+      - 'components/GlobalSearch.tsx'
+      - 'components/ReviewTracker.tsx'
       - 'components/Settings.tsx'
       - 'components/TeamRosterPicker.tsx'
-      - 'components/GlobalSearch.tsx'
+      - 'components/useShipSchedules.ts'
+      - 'components/SaveConflictNotice.tsx'
+      - 'components/nbins/inventory.css'
+      - 'components/nbins/pahub-nbins.css'
+      - 'components/nbins/pg-design-system.css'
+      - 'components/nbins/tracker.css'
+      - 'lib/auto-save.ts'
+      - 'lib/drawing-fields.ts'
+      - 'lib/merge-project.ts'
+      - 'lib/project-config.ts'
+      - 'lib/review-tracker.ts'
+      - 'lib/save-control.ts'
+      - 'lib/send-all*'
+      - 'pcf/template/PG-PCF-hub.html'
+      - 'store/persistence.ts'
+      - 'store/presenceSlice.ts'
+      - 'services/api/pcfApi.ts'
+      - 'services/api/projectsApi.ts'
       - 'services/api/searchApi.ts'
+      - 'store/projectSlice.ts'
+      - 'store/reviewTrackerSlice.ts'
       - 'types/search.ts'
-      - 'hub-server/src/search-routes.ts'
-      - 'hub-server/src/comments-register.ts'
       - 'hub-server/src/admin*'
+      - 'hub-server/src/bulk-status.ts'
+      - 'hub-server/src/comments-register.ts'
+      - 'hub-server/src/drawing-status.ts'
+      - 'hub-server/src/drawing-write.ts'
       - 'hub-server/src/kjx-directory.ts'
+      - 'hub-server/src/nbw-ships.ts'
+      - 'hub-server/src/pcf-exchange.ts'
+      - 'hub-server/src/pcf-storage.ts'
+      - 'hub-server/src/project-config-merge.ts'
+      - 'hub-server/src/project-read.ts'
+      - 'hub-server/src/project-routes.ts'
+      - 'hub-server/src/project-write.ts'
+      - 'hub-server/src/round-signoffs.ts'
+      - 'hub-server/src/search-routes.ts'
+      - 'hub-server/src/send-all.ts'
       - 'hub-server/src/team-directory-routes.ts'
+      - 'hub-server/src/tracker-routes.ts'
       - 'hub-server/scripts/e2e.mjs'
       - 'hub-server/test/*-browser-smoke.mjs'
 
@@ -23,7 +61,7 @@ permissions:
 jobs:
   verified-user-flows:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -32,5 +70,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      # Pilot independently of deploy while the legacy visual snapshots are repaired.
-      - run: npm run hub:e2e -- admin-console-browser-smoke config-ui-browser-smoke global-search-browser-smoke
+      # Cover admin/config/search plus the review-critical flows: send/archive pack, save conflicts, autosave recovery, round/undo, restore/admin, read-only permissions, images/comments/offline tabs/mobile layout.
+      - run: npm run hub:e2e -- admin-console-browser-smoke config-ui-browser-smoke global-search-browser-smoke workflow-repair-browser-smoke save-conflict-browser-smoke admin-dialog-browser-smoke kjx-reviewer-view-browser-smoke v26-browser-smoke autosave-p0-browser-smoke autosave-p1-browser-smoke images-browser-smoke phase9-browser-smoke round5-browser-smoke pcf-offline-tabs-browser-smoke

@@ -22,7 +22,9 @@ class InvalidSchedule extends Error {}
 
 function date(value: unknown, optional = false): string | null {
   if (optional && value === '') return '';
-  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value) || new Date(value).toISOString().slice(0, 10) !== value) return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value)) return null;
+  const time = Date.parse(value + 'T00:00:00Z');
+  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== value) return null;
   return value;
 }
 
@@ -111,7 +113,11 @@ export class NbwShips {
     db.exec(`CREATE TABLE IF NOT EXISTS nbw_ship_snapshots (
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       ship_id TEXT NOT NULL, payload TEXT NOT NULL, synced_at TEXT NOT NULL,
+      missing INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(project_id,ship_id))`);
+    // Databases created before confirmed deletions were stored lack this column.
+    const columns = db.prepare('PRAGMA table_info(nbw_ship_snapshots)').all().map(row => String(row.name));
+    if (!columns.includes('missing')) db.exec('ALTER TABLE nbw_ship_snapshots ADD COLUMN missing INTEGER NOT NULL DEFAULT 0');
   }
 
   private now() { return (this.options.now ?? Date.now)(); }
@@ -199,8 +205,15 @@ export class NbwShips {
   }
 
   private store(project: string, ship: LinkedShip, syncedAt: string) {
-    this.db.prepare(`INSERT INTO nbw_ship_snapshots VALUES(?,?,?,?) ON CONFLICT(project_id,ship_id)
-      DO UPDATE SET payload=excluded.payload,synced_at=excluded.synced_at`).run(project, ship.nbwShipId, JSON.stringify(ship), syncedAt);
+    this.db.prepare(`INSERT INTO nbw_ship_snapshots(project_id,ship_id,payload,synced_at,missing) VALUES(?,?,?,?,0)
+      ON CONFLICT(project_id,ship_id) DO UPDATE SET payload=excluded.payload,synced_at=excluded.synced_at,missing=0`)
+      .run(project, ship.nbwShipId, JSON.stringify(ship), syncedAt);
+  }
+
+  /** Persist NB Workbench's confirmed deletion until a valid same-ID schedule or unlink clears it. */
+  private markMissing(project: string, shipId: string, confirmedAt: string) {
+    this.db.prepare(`INSERT INTO nbw_ship_snapshots(project_id,ship_id,payload,synced_at,missing) VALUES(?,?,?,?,1)
+      ON CONFLICT(project_id,ship_id) DO UPDATE SET missing=1`).run(project, shipId, 'null', confirmedAt);
   }
 
   /**
@@ -295,9 +308,13 @@ export class NbwShips {
         this.store(project, ship, syncedAt);
         return { nbwShipId, ship, syncedAt, stale: false, status: 'ok' };
       }
-      const saved = this.db.prepare('SELECT payload,synced_at FROM nbw_ship_snapshots WHERE project_id=? AND ship_id=?').get(project, nbwShipId);
-      return { nbwShipId, ship: saved ? JSON.parse(String(saved.payload)) : null, syncedAt: saved ? String(saved.synced_at) : null,
-        stale: true, status: missing.has(nbwShipId) ? 'not_found' : 'stale' };
+      const saved = this.db.prepare('SELECT payload,synced_at,missing FROM nbw_ship_snapshots WHERE project_id=? AND ship_id=?').get(project, nbwShipId);
+      if (missing.has(nbwShipId)) this.markMissing(project, nbwShipId, new Date(this.now()).toISOString());
+      const deleted = missing.has(nbwShipId) || Boolean(saved?.missing);
+      const cachedShip = saved ? JSON.parse(String(saved.payload)) : null;
+      // A confirmed deletion without a prior successful snapshot has no last-synced time to report.
+      return { nbwShipId, ship: cachedShip, syncedAt: saved && cachedShip ? String(saved.synced_at) : null,
+        stale: true, status: deleted ? 'not_found' : 'stale' };
     });
   }
 }

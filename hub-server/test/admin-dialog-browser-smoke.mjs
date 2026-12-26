@@ -24,10 +24,14 @@ const problems = [];
 async function checkOverlay(page, title) {
   const dialog = page.getByRole('dialog', { name: title });
   await expect(dialog).toBeVisible();
+  // Native dialogs animate upward into place; measure after the entry animation settles.
+  await dialog.evaluate(element => Promise.allSettled(element.getAnimations().map(animation => animation.finished)));
   const geometry = await dialog.evaluate(element => {
-    const overlay = element.parentElement;
+    const native = element.tagName === 'DIALOG';
+    const overlay = native ? element : element.parentElement;
     const box = overlay.getBoundingClientRect(), panel = element.getBoundingClientRect();
     const style = getComputedStyle(overlay);
+    const backdrop = native ? getComputedStyle(element, '::backdrop') : null;
     const w = innerWidth, h = innerHeight;
     const points = [[2, 2], [w - 2, 2], [2, h - 2], [w - 2, h - 2]];
     for (const selector of ['#root > div > header', '#root main input[placeholder^="Terminal"]', '#root > div > footer']) {
@@ -43,26 +47,40 @@ async function checkOverlay(page, title) {
       if (rect.width && rect.height) points.push([rect.x + rect.width / 2, rect.y + rect.height / 2]);
     }
     return {
+      native, topLayer: native ? element.open && element.matches(':modal') : null,
       x: box.x, y: box.y, width: box.width, height: box.height, w, h,
       centered: Math.abs(panel.x + panel.width / 2 - w / 2) < 1 && Math.abs(panel.y + panel.height / 2 - h / 2) < 1,
-      bodyPortal: overlay.parentElement === document.body,
+      bodyPortal: native ? element.parentElement === document.body : overlay.parentElement === document.body,
       covered: points.every(([x, y]) => overlay.contains(document.elementFromPoint(x, y))),
-      position: style.position, zIndex: Number(style.zIndex), blur: style.backdropFilter,
-      color: style.backgroundColor, bodyOverflow: document.body.style.overflow,
-      htmlOverflow: document.documentElement.style.overflow, backgroundInert: document.querySelector('#root').inert,
+      position: style.position, zIndex: Number(style.zIndex),
+      blur: native ? backdrop.backdropFilter : style.backdropFilter,
+      color: native ? backdrop.backgroundColor : style.backgroundColor,
+      bodyOverflow: document.body.style.overflow, htmlOverflow: document.documentElement.style.overflow,
+      computedHtmlOverflow: getComputedStyle(document.documentElement).overflow,
+      backgroundInert: native ? null : document.querySelector('#root').inert,
     };
   });
   assert.equal(geometry.bodyPortal, true);
   assert.equal(geometry.position, 'fixed');
-  assert.deepEqual([geometry.x, geometry.y, geometry.width, geometry.height], [0, 0, geometry.w, geometry.h]);
-  assert.equal(geometry.centered, true);
-  assert.equal(geometry.covered, true, 'navigation, commands, hints, footer and corners all behind overlay');
-  assert.ok(geometry.zIndex > 10001);
-  assert.match(geometry.blur, /blur\(/);
-  assert.notEqual(geometry.color, 'rgba(0, 0, 0, 0)');
-  assert.equal(geometry.bodyOverflow, 'hidden');
-  assert.equal(geometry.htmlOverflow, 'hidden');
-  assert.equal(geometry.backgroundInert, true);
+  if (geometry.native) {
+    // WorkspaceDialog is a native <dialog> opened with showModal(): its full-viewport scrim is ::backdrop in the top layer.
+    assert.equal(geometry.topLayer, true, 'native dialog is open in the modal top layer');
+    assert.equal(geometry.centered, true);
+    assert.equal(geometry.covered, true, 'navigation, commands, hints, footer and corners all behind the modal backdrop');
+    assert.match(geometry.blur, /blur\(/);
+    assert.notEqual(geometry.color, 'rgba(0, 0, 0, 0)');
+    assert.equal(geometry.computedHtmlOverflow, 'hidden');
+  } else {
+    assert.deepEqual([geometry.x, geometry.y, geometry.width, geometry.height], [0, 0, geometry.w, geometry.h]);
+    assert.equal(geometry.centered, true);
+    assert.equal(geometry.covered, true, 'navigation, commands, hints, footer and corners all behind overlay');
+    assert.ok(geometry.zIndex > 10001);
+    assert.match(geometry.blur, /blur\(/);
+    assert.notEqual(geometry.color, 'rgba(0, 0, 0, 0)');
+    assert.equal(geometry.bodyOverflow, 'hidden');
+    assert.equal(geometry.htmlOverflow, 'hidden');
+    assert.equal(geometry.backgroundInert, true);
+  }
   return dialog;
 }
 

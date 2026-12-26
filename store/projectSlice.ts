@@ -1,9 +1,9 @@
 import type { AppData, ConfigConflict, Drawing, DrawingConflict, Project, ProjectConfig, Remark, ReviewTrackerData, DeltaPayload } from '../types';
-import { applyConfigConflicts, buildConfigPatch, describeConfigConflicts, recordConfigEdit, sameValue, type DirtyConfBase } from '../lib/project-config';
+import { applyConfigConflicts, buildConfigPatch, describeConfigConflicts, MERGED_MAP_KEYS, recordConfigEdit, replayMergedMapAfterAck, sameValue, type DirtyConfBase } from '../lib/project-config';
 import { isProjectNotFound, projectsApi } from '../services/api/projectsApi';
 import { mergeProjectPreservingDirty } from '../lib/merge-project';
 import { calculateDeadline, deadlineCalendarWarning, projectDateKey } from '../lib/deadline';
-import { buildDrawingPatch, diffRemarks, recordDrawingBase, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
+import { buildDrawingPatch, diffRemarks, hasUnversionedBase, recoverDrawingBase, recordDrawingBase, replayRemarkOps, PCF_MANAGED_FIELDS, type DirtyDrawingBase, type DirtyDrawingFields } from '../lib/drawing-fields';
 import { createClientUuid } from '../lib/client-uuid';
 import { describeDrawingConflicts } from '../lib/project-save';
 import { revertDuplicateCustomIds } from '../lib/drawing-id';
@@ -645,6 +645,90 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
     status({...previousStatus,phase:'saving',attempts:previousStatus?.attempts || 0,retryAt:undefined});
     set({ error: null });
     try {
+      // 首次创建的回执还没确认版本（或旧缓存缺少版本）就已经继续编辑的图纸：不能无版本直接覆盖，
+      // 先回读服务端最新行，能安全重定基线的带确认版本保存，同一字段已被别人改过的则提示核对。
+      const recoveryIds = [...dirtyDrawingSnapshot].filter(id => {
+        const drawing = project.drawings.find(d => d.id === id);
+        return !!drawing && hasUnversionedBase(_dirtyDrawingBase[id]);
+      });
+      if (!pending && recoveryIds.length) {
+        let serverRows: Drawing[] = [];
+        try {
+          const readBack = await projectsApi.loadDrawings(projectId, recoveryIds);
+          serverRows = readBack?.drawings || [];
+        } catch { /* Read-back unavailable: keep the existing retry path. */ }
+        if (serverRows.length && get().activeProjectId === projectId) {
+          const rows = new Map(serverRows.map(row => [row.id, row]));
+          const conflicts: DrawingConflict[] = [];
+          const mine: SaveConflictValue[] = [];
+          let conflictMessage = '';
+          set(current => {
+            if (current.activeProjectId !== projectId) return current;
+            const target = current.data.projects.find(p => p.id === projectId);
+            if (!target) return current;
+            const nextDirtyIds = new Set(current._dirtyDrawingIds);
+            const nextFields = { ...current._dirtyDrawingFields };
+            const nextBase: DirtyDrawingBase = { ...current._dirtyDrawingBase };
+            const mergedRows = new Map<string, Drawing>();
+            for (const id of recoveryIds) {
+              const server = rows.get(id);
+              const base = nextBase[id];
+              if (!server || !base || base.rev) continue;
+              const local = target.drawings.find(d => d.id === id);
+              if (!local) continue;
+              const fields = nextFields[id] || new Set(Object.keys(local) as (keyof Drawing)[]);
+              if (!fields.size) continue;
+              const recovered = recoverDrawingBase(local, fields, base, server);
+              const label = local.customId || local.drawingNo || local.id;
+              for (const item of recovered.conflictFields) {
+                const value: SaveConflictValue = { drawingId: id, label, field: item.field, mine: item.mine, theirs: item.theirs };
+                if (item.field === 'remarks') {
+                  const before = base.values.remarks;
+                  if (!Array.isArray(before)) continue; // No baseline: never infer removals from a stale snapshot.
+                  value.remarkOps = diffRemarks(before, Array.isArray(local.remarks) ? local.remarks : []);
+                  if (!Object.keys(value.remarkOps).length) continue;
+                }
+                mine.push(value);
+              }
+              if (recovered.conflictFields.length) conflicts.push({ id, customId: server.customId || local.customId, fields: recovered.conflictFields.map(item => item.field), current: server });
+              const merged = { ...server } as Drawing;
+              for (const field of recovered.keep) (merged as any)[field] = local[field];
+              mergedRows.set(id, merged);
+              if (recovered.keep.size) {
+                nextDirtyIds.add(id);
+                nextFields[id] = recovered.keep;
+                nextBase[id] = { rev: server.rev, values: recovered.values };
+              } else {
+                nextDirtyIds.delete(id);
+                delete nextFields[id];
+                delete nextBase[id];
+              }
+            }
+            if (!mergedRows.size) return current;
+            if (conflicts.length) conflictMessage = describeDrawingConflicts(conflicts);
+            return {
+              ...(conflicts.length ? {
+                error: conflictMessage,
+                saveConflict: { message: conflictMessage, drawingIds: conflicts.map(c => c.id), at: Date.now(), projectId, mine },
+              } : {}),
+              data: { ...current.data, projects: current.data.projects.map(p => p.id === projectId ? { ...p, drawings: p.drawings.map(d => mergedRows.get(d.id) || d) } : p) },
+              _dirtyDrawingIds: nextDirtyIds,
+              _dirtyDrawingFields: nextFields,
+              _dirtyDrawingBase: nextBase,
+            };
+          });
+          if (conflictMessage) {
+            console.warn('[Save] ' + conflictMessage);
+            status({ phase: 'failed', failure: 'conflict', reason: conflictMessage, lastSuccess: previousStatus?.lastSuccess, attempts: 0, retryAt: Date.now() + 3000 });
+            return false;
+          }
+          if (!get().hasUnsavedChanges()) {
+            status({ phase: 'saved', lastSuccess: Date.now(), attempts: 0 });
+            return true;
+          }
+          return get().saveProjectAttempt(projectId);
+        }
+      }
       // 只发改过的字段，并带上开始修改时的版本和旧值，服务端据此判断是否被别人先改了
       const updatedDrawings = project.drawings.filter(d => dirtyDrawingSnapshot.has(d.id)).map(d => {
         const fields = fieldSnapshot[d.id] || new Set(Object.keys(d) as (keyof Drawing)[]);
@@ -737,15 +821,14 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           else {
             nextFields[id] = remaining;
             const entry = nextBase[id];
-            if (entry) {
-              // 已确认的字段不再参与比对；同一字段保存期间又改了，新的旧值就是这次服务端确认的值
-              const values = { ...entry.values };
-              const remote = acknowledged.get(id);
-              for (const field of Object.keys(values) as (keyof Drawing)[]) {
-                if (!remaining.has(field)) delete values[field];
-                else if (fieldSnapshot[id]?.has(field) && remote && field in remote) values[field] = JSON.parse(JSON.stringify(remote[field] ?? null));
-              }
-              nextBase[id] = { rev: entry.rev, values };
+            const remote = acknowledged.get(id);
+            if (entry || remote?.rev) {
+              // 已确认的字段不再参与比对；同一字段保存期间又改了，新的旧值就是这次服务端确认的值。
+              // 首次创建的回执带回了服务端版本号：仍脏的字段必须用这个版本号和确认值作基线，下次保存才受冲突保护。
+              const values = { ...(entry?.values || {}) };
+              for (const field of Object.keys(values) as (keyof Drawing)[]) if (!remaining.has(field)) delete values[field];
+              if (remote) for (const field of remaining) if (field in remote) values[field] = JSON.parse(JSON.stringify(remote[field] ?? null));
+              nextBase[id] = { rev: remote?.rev || entry?.rev, values };
             }
           }
         });
@@ -762,7 +845,9 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
           if (sameValue(state.reviewTracker[id],reviewTracker[id]))
             nextDirtyTrackerDrawingIds.delete(id);
         });
-        // 设置项：发出后没再改的项清掉；服务端回传合并后的设置（按专业合并的 map 以服务端为准）
+        // 设置项：发出后没再改的项清掉；服务端回传合并后的设置（按专业合并的 map 以服务端为准）。
+        // 回包前又改过的 map 项只重放发出请求之后改动的专业，其余专业采用服务端最新值；
+        // 被重放专业的基线保留发出时的值，同一专业在此期间被别人改动时下次保存仍会冲突。
         const nextConfKeys = new Set(state._dirtyConfKeys);
         const nextConfBase: DirtyConfBase = { ...state._dirtyConfBase };
         let nextConf = currentProject?.conf;
@@ -773,9 +858,17 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             const unchanged = sameValue(currentProject.conf?.[key], project.conf?.[key]);
             if (unchanged) {
               nextConfKeys.delete(key); delete nextConfBase[key];
-              if (serverConf && key in serverConf && key !== 'reviewers') nextConf = { ...nextConf!, [key]: serverConf[key] };
+              if (serverConf && key in serverConf && key !== 'reviewers') nextConf = { ...nextConf!, [key]: JSON.parse(JSON.stringify(serverConf[key] ?? null)) };
+              continue;
             }
-            else if (serverConf && key in serverConf) nextConfBase[key] = JSON.parse(JSON.stringify(serverConf[key] ?? null));
+            if (!serverConf || !(key in serverConf)) continue;
+            if (MERGED_MAP_KEYS.includes(key)) {
+              const rebased = replayMergedMapAfterAck(key, serverConf[key], project.conf?.[key], currentProject.conf?.[key]);
+              nextConf = { ...nextConf!, [key]: rebased.value };
+              if (rebased.dirty) { nextConfKeys.add(key); nextConfBase[key] = rebased.base; }
+              else { nextConfKeys.delete(key); delete nextConfBase[key]; }
+            }
+            else nextConfBase[key] = JSON.parse(JSON.stringify(serverConf[key] ?? null));
           }
         }
         const nextDirtyConf = nextConfKeys.size > 0 || (dirtyConfSnapshot

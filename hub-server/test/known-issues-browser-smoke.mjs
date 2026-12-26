@@ -91,9 +91,14 @@ try {
 
   // 3. Bulk Load with commas in the title
   await page.getByRole('button', { name: /Bulk Load/ }).first().click();
-  await page.locator('#bulk-entry-title').waitFor();
-  await page.locator('textarea').fill('KI-101, H2684-KI-101, Hull, Midship section, frames 50-80, rev. A\n"KI-102","H2684-KI-102","Piping","Fuel oil, ""FO"" transfer"');
-  await page.getByRole('button', { name: 'Execute Import' }).click();
+  const bulkDialog = page.getByRole('dialog', { name: 'Bulk Load Drawings' });
+  await bulkDialog.waitFor();
+  await bulkDialog.getByRole('textbox').fill('KI-101, H2684-KI-101, Hull, Midship section, frames 50-80, rev. A\n"KI-102","H2684-KI-102","Piping","Fuel oil, ""FO"" transfer"');
+  await bulkDialog.getByText('Parsed: 2 valid', { exact: true }).waitFor();
+  const loadBulk = bulkDialog.getByRole('button', { name: 'Load 2 Drawing(s)', exact: true });
+  assert.equal(await loadBulk.isEnabled(), true, 'two parsed rows enable the preview-then-load action');
+  await loadBulk.click();
+  assert.equal(await page.getByRole('dialog').count(), 0, 'Load closes the Bulk Load dialog');
   await page.locator('td', { hasText: /^KI-101$/ }).first().waitFor();
   const row101 = page.locator('tr', { has: page.locator('td', { hasText: /^KI-101$/ }) }).first();
   assert.match(await row101.innerText(), /Midship section, frames 50-80, rev\. A/);

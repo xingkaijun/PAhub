@@ -119,15 +119,43 @@ test('schedule links: scoped lookup, conflict-safe PATCH, offline cache, no rebi
     assert.equal(fresh.stale, false);
     assert.equal(fresh.status, 'ok');
     assert.deepEqual(fresh.ship, { ...found[0], hullNumber: 'H9999', seaTrial: '', contractDelivery: '' });
-    // M4: an empty answer means NB Workbench deleted the ship; bad data or another ship is only stale.
-    ships = [];
-    assert.deepEqual((await snapshots())[0], { ...fresh, stale: true, status: 'not_found' });
-    for (const broken of [[{ ...remote, shipId: 'recreated' }], [{ ...remote, dockOutDate: '2026-02-30' }]]) {
+    // R7/R8: bad data, all-bad rows or another ship is not confirmation of deletion; the last snapshot stays stale.
+    for (const broken of [
+      [{ ...remote, shipId: 'recreated' }],
+      [{ ...remote, dockOutDate: '2026-02-30' }],
+      [{ ...remote, dockInDate: '2026-13-01' }, { ...remote, dockOutDate: '2026-02-29' }],
+    ]) {
       ships = broken;
       const item = (await snapshots())[0];
       assert.deepEqual(item, { ...fresh, stale: true, status: 'stale' });
       assert.deepEqual(queries.at(-1), { shipId: 'ship-1' });
     }
+    // M4: an empty answer means NB Workbench deleted the ship.
+    ships = [];
+    assert.deepEqual((await snapshots())[0], { ...fresh, stale: true, status: 'not_found' });
+    // R8: once deletion is confirmed, later bad data or an outage cannot bring the old dates back as stale.
+    for (const broken of [
+      [{ ...remote, shipId: 'recreated' }],
+      [{ ...remote, dockOutDate: '2026-02-30' }],
+      [{ ...remote, dockInDate: '2026-13-01' }, { ...remote, dockOutDate: '2026-02-29' }],
+    ]) {
+      ships = broken;
+      const item = (await snapshots())[0];
+      assert.deepEqual(item, { ...fresh, stale: true, status: 'not_found' });
+      assert.deepEqual(queries.at(-1), { shipId: 'ship-1' });
+    }
+    offline = true;
+    assert.deepEqual((await snapshots())[0], { ...fresh, stale: true, status: 'not_found' });
+    offline = false;
+    // A valid schedule with the same ID clears the confirmed deletion, and a later outage is stale again.
+    ships = [{ ...remote, hullNumber: 'H9999', deliveryDate: '2026-03-09' }];
+    const recovered = (await snapshots())[0];
+    assert.equal(recovered.stale, false);
+    assert.equal(recovered.status, 'ok');
+    assert.equal(recovered.ship?.delivery, '2026-03-09');
+    offline = true;
+    assert.deepEqual((await snapshots())[0], { ...recovered, stale: true, status: 'stale' });
+    offline = false;
     const unlinked = await f.patch({ ships: [manual] }, linked);
     assert.deepEqual((await unlinked.json()).conf.projectSummary.ships, [manual]);
     assert.deepEqual(await snapshots(), []);
@@ -258,6 +286,231 @@ test('M3: one ship row with control characters is skipped or cleaned instead of 
     assert.deepEqual(found.map((s: any) => [s.nbwShipId, s.hullNumber]), [['ship-1', 'H2401']]);
     assert.ok(logs.some(line => /skipped 2 invalid ship row\(s\) at index 1, 2/.test(line)));
   } finally { await f.close(); }
+});
+
+const storedShip = (shipId: string, delivery = '2026-03-04') => ({ nbwShipId: shipId,
+  hullNumber: shipId === 'ship-gone' ? 'H2402' : 'H2401', steelCutting: '2026-01-01', keelLaying: '2026-02-01',
+  launching: '2026-03-01', seaTrial: '2026-03-02', delivery, contractDelivery: '2026-03-07' });
+
+const insertLinkedSummary = (db: any, ships: unknown[] = linked.ships) => db.prepare(
+  "INSERT INTO project_settings(project_id,setting_key,setting_value) VALUES(?, 'projectSummary', ?) ON CONFLICT(project_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value"
+).run(project, JSON.stringify({ ships }));
+
+test('R7: impossible dates in a hull search are skipped per row while valid rows and optional empty dates are returned', async () => {
+  const logs: string[] = [];
+  const rows = [
+    { ...remote, shipId: 'ship-1', hullNumber: 'H2401' },
+    { ...remote, shipId: 'bad-month', hullNumber: 'H2401', dockInDate: '2026-13-01' },
+    { ...remote, shipId: 'bad-leap', hullNumber: 'H2401', dockInDate: '2026-02-29' },
+    { ...remote, shipId: 'bad-required', hullNumber: 'H2401', deliveryDate: '2026-02-30' },
+    { ...remote, shipId: 'bad-optional', hullNumber: 'H2401', trialDate: '2026-04-31' },
+    { ...remote, shipId: 'bad-text', hullNumber: 'H2401', startDate: 'not-a-date' },
+    { ...remote, shipId: 'ship-2', hullNumber: 'H2401', trialDate: '', contractDeliveryDate: '' },
+    { ...remote, shipId: 'ship-leap', hullNumber: 'H2401', startDate: '2024-01-01', dockInDate: '2024-02-29',
+      dockOutDate: '2024-03-01', trialDate: '', deliveryDate: '2024-04-01', contractDeliveryDate: '' },
+  ];
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: rows }) },
+    { cacheMs: 0, log: message => logs.push(message) });
+  try {
+    const response = await f.request(base + '/ship-candidates?hull=H2401');
+    assert.equal(response.status, 200);
+    const found = await response.json();
+    assert.deepEqual(found.map((s: any) => s.nbwShipId), ['ship-1', 'ship-2', 'ship-leap']);
+    assert.deepEqual(found[0], { nbwShipId: 'ship-1', hullNumber: 'H2401', steelCutting: '2026-01-01', keelLaying: '2026-02-01',
+      launching: '2026-03-01', seaTrial: '2026-03-02', delivery: '2026-03-04', contractDelivery: '2026-03-07' });
+    assert.equal(found[1].seaTrial, '');
+    assert.equal(found[1].contractDelivery, '');
+    assert.equal(found[2].keelLaying, '2024-02-29');
+    assert.ok(logs.some(line => /skipped 5 invalid ship row\(s\) at index 1, 2, 3, 4, 5/.test(line)), logs.join('\n'));
+  } finally { await f.close(); }
+});
+
+test('R8: confirmed deletion stays not_found through 30 s cache reuse, outage and expiry until a valid same-ID snapshot returns', async () => {
+  let now = 1_000_000, calls = 0, mode: 'valid' | 'empty' | 'outage' = 'valid';
+  const client: NbwClient = {
+    calendar: async () => ({}),
+    schedules: async () => {
+      calls++;
+      if (mode === 'outage') throw new NbwRequestError('NB Workbench unreachable: timeout', 'network');
+      return { ships: mode === 'empty' ? [] : [remote] };
+    },
+  };
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: [] }) });
+  try {
+    insertLinkedSummary(f.hub.db);
+    const ships = new NbwShips(f.hub.db, client, { now: () => now, cacheMs: 30000, log: () => {} });
+    const first = (await ships.refresh(project))[0];
+    assert.deepEqual(first, { nbwShipId: 'ship-1', ship: storedShip('ship-1'), syncedAt: new Date(now).toISOString(), stale: false, status: 'ok' });
+    assert.equal(calls, 1);
+    now += 30001;
+    mode = 'empty';
+    const gone = (await ships.refresh(project))[0];
+    assert.deepEqual(gone, { ...first, stale: true, status: 'not_found' });
+    assert.equal(calls, 2);
+    assert.deepEqual((await ships.refresh(project))[0], gone, 'the 30 s cache keeps the confirmed deletion');
+    assert.equal(calls, 2);
+    now += 30001;
+    mode = 'outage';
+    const outageGone = (await ships.refresh(project))[0];
+    assert.deepEqual(outageGone, gone, 'after cache expiry the outage still reports not_found');
+    assert.equal(calls, 3);
+    now += 30001;
+    mode = 'valid';
+    const restored = (await ships.refresh(project))[0];
+    assert.equal(restored.status, 'ok');
+    assert.equal(restored.stale, false);
+    assert.deepEqual(restored.ship, storedShip('ship-1'));
+    assert.equal(calls, 4);
+  } finally { await f.close(); }
+});
+
+test('R8: a confirmed deletion with no prior successful snapshot keeps syncedAt null after failures and restart', async () => {
+  let offline = false;
+  const client: NbwClient = {
+    calendar: async () => ({}),
+    schedules: async () => {
+      if (offline) throw new NbwRequestError('NB Workbench unreachable', 'network');
+      return { ships: [] };
+    },
+  };
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: [] }) });
+  try {
+    insertLinkedSummary(f.hub.db);
+    const ships = new NbwShips(f.hub.db, client, { cacheMs: 0, log: () => {} });
+    const confirmed = (await ships.refresh(project))[0];
+    assert.deepEqual(confirmed, { nbwShipId: 'ship-1', ship: null, syncedAt: null, stale: true, status: 'not_found' });
+    offline = true;
+    assert.deepEqual((await ships.refresh(project))[0], confirmed, 'a later outage must not expose the confirmation time as syncedAt');
+    const restarted = new NbwShips(f.hub.db, client, { cacheMs: 0, log: () => {} });
+    assert.deepEqual((await restarted.refresh(project))[0], confirmed, 'a restart must not expose the confirmation time as syncedAt');
+    const row = f.hub.db.prepare('SELECT payload,missing FROM nbw_ship_snapshots WHERE project_id=? AND ship_id=?').get(project, 'ship-1') as any;
+    assert.equal(row.payload, 'null');
+    assert.equal(Number(row.missing), 1);
+  } finally { await f.close(); }
+});
+
+test('R8: a legacy snapshot table without the missing column upgrades in place and keeps old snapshots stale until confirmed deleted', async () => {
+  let offline = true;
+  const client: NbwClient = {
+    calendar: async () => ({}),
+    schedules: async () => {
+      if (offline) throw new NbwRequestError('NB Workbench unreachable', 'network');
+      return { ships: [] };
+    },
+  };
+  const f = await fixture({ calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }), schedules: async () => ({ ships: [] }) });
+  try {
+    const { db } = f.hub;
+    insertLinkedSummary(db);
+    db.exec('DROP TABLE nbw_ship_snapshots');
+    db.exec(`CREATE TABLE nbw_ship_snapshots (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      ship_id TEXT NOT NULL, payload TEXT NOT NULL, synced_at TEXT NOT NULL,
+      PRIMARY KEY(project_id,ship_id))`);
+    const oldShip = storedShip('ship-1');
+    db.prepare('INSERT INTO nbw_ship_snapshots VALUES(?,?,?,?)').run(project, 'ship-1', JSON.stringify(oldShip), '2026-12-20T01:00:00.000Z');
+    const ships = new NbwShips(db, client, { cacheMs: 0, log: () => {} });
+    assert.ok(db.prepare('PRAGMA table_info(nbw_ship_snapshots)').all().some(row => String((row as any).name) === 'missing'));
+    assert.deepEqual((await ships.refresh(project))[0], { nbwShipId: 'ship-1', ship: oldShip, syncedAt: '2026-12-20T01:00:00.000Z', stale: true, status: 'stale' });
+    offline = false;
+    assert.deepEqual((await ships.refresh(project))[0], { nbwShipId: 'ship-1', ship: oldShip, syncedAt: '2026-12-20T01:00:00.000Z', stale: true, status: 'not_found' });
+    offline = true;
+    const restarted = new NbwShips(db, client, { cacheMs: 0, log: () => {} });
+    const afterRestart = (await restarted.refresh(project))[0];
+    assert.equal(afterRestart.status, 'not_found');
+    assert.equal(afterRestart.stale, true);
+    assert.equal(afterRestart.syncedAt, '2026-12-20T01:00:00.000Z');
+  } finally { await f.close(); }
+});
+
+test('R8: confirmed deletion survives hub restart while healthy snapshots stay stale, and a valid same-ID schedule restores it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pahub-nbw-restart-'));
+  const env = { PORT: '0', AUTH_MODE: 'kjx', PAHUB_DATA_DIR: dir, PAPC_DB_PATH: join(dir, 'papc.db'),
+    PAHUB_PUBLIC_ORIGIN: 'https://hub.test', KJX_PUBLIC_URL: 'https://auth.test' };
+  const prior = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
+  Object.assign(process.env, env);
+  delete process.env.PCF_GRANT_SECRET;
+  const signer = createKjxTestSigner();
+  const verifier = createKjxVerifier({ issuer: 'https://auth.kjxing.com', audience: 'pahub', jwksUrl: 'http://test/keys', fetch: signer.fetch });
+  let mode: 'valid' | 'gone' | 'bad-gone' | 'outage' | 'recovered' = 'valid';
+  const upstream = (shipId: string, deliveryDate = '2026-03-04') => ({ ...remote, shipId,
+    hullNumber: shipId === 'ship-gone' ? 'H2402' : 'H2401', deliveryDate });
+  const client: NbwClient = {
+    calendar: async () => ({ revision: 1, holidays: [], workingDays: [] }),
+    schedules: async query => {
+      const shipId = (query as { shipId?: string }).shipId ?? '';
+      if (mode === 'outage') throw new NbwRequestError('NB Workbench unreachable', 'network');
+      if (shipId === 'ship-gone' && mode === 'gone') return { ships: [] };
+      if (shipId === 'ship-gone' && mode === 'bad-gone') return { ships: [{ ...upstream('ship-gone'), dockInDate: '2026-13-01' }] };
+      if (shipId === 'ship-gone' && mode === 'recovered') return { ships: [upstream('ship-gone', '2026-03-05')] };
+      return { ships: [upstream(shipId)] };
+    },
+  };
+  type Hub = Awaited<ReturnType<typeof createHub>>;
+  let hub: Hub | undefined;
+  let origin = '';
+  const start = async (seed: boolean) => {
+    hub = await createHub({ host: '127.0.0.1', nbw: client, verifier, nbwShips: { cacheMs: 0, log: () => {} } });
+    if (seed) {
+      hub.db.exec(await readFile('hub-server/test/fixtures/seed-test-data.sql', 'utf8'));
+      for (const role of ['viewer', 'manager', 'reviewer']) hub.db.prepare('INSERT INTO project_team_reviewers VALUES(?,?)').run(project, role);
+    }
+    origin = `http://127.0.0.1:${hub.port}`;
+  };
+  const request = (url: string) => fetch(origin + url, { headers: {
+    'X-Auth-Token': signer.signUser('pahub', { role: 'viewer', sub: 'viewer', username: 'viewer' }), Origin: env.PAHUB_PUBLIC_ORIGIN } });
+  const snapshots = async () => {
+    const response = await request(base + '/ship-schedules');
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    return Object.fromEntries(body.map((item: any) => [item.nbwShipId, item]));
+  };
+  try {
+    await start(true);
+    insertLinkedSummary(hub!.db, [{ hullNumber: 'H2401', nbwShipId: 'ship-keep' }, { hullNumber: 'H2402', nbwShipId: 'ship-gone' }]);
+    let state = await snapshots();
+    assert.equal(state['ship-keep'].status, 'ok');
+    assert.equal(state['ship-gone'].status, 'ok');
+    const validGone = state['ship-gone'];
+    assert.deepEqual(validGone.ship, storedShip('ship-gone'));
+    mode = 'gone';
+    state = await snapshots();
+    assert.equal(state['ship-keep'].status, 'ok');
+    assert.deepEqual(state['ship-gone'], { ...validGone, stale: true, status: 'not_found' });
+    mode = 'bad-gone';
+    state = await snapshots();
+    assert.equal(state['ship-keep'].status, 'ok');
+    assert.deepEqual(state['ship-gone'], { ...validGone, stale: true, status: 'not_found' }, 'bad data cannot clear a confirmed deletion');
+    mode = 'outage';
+    state = await snapshots();
+    assert.deepEqual(state['ship-gone'], { ...validGone, stale: true, status: 'not_found' });
+    assert.equal(state['ship-keep'].status, 'stale');
+    assert.equal(state['ship-keep'].stale, true);
+    assert.deepEqual(state['ship-keep'].ship, storedShip('ship-keep'));
+    // Full hub restart loses in-memory cache and state; SQLite keeps the confirmed deletion and healthy snapshot.
+    await hub!.close();
+    hub = undefined;
+    await start(false);
+    state = await snapshots();
+    assert.deepEqual(state['ship-gone'], { ...validGone, stale: true, status: 'not_found' });
+    assert.equal(state['ship-keep'].status, 'stale');
+    assert.deepEqual(state['ship-keep'].ship, storedShip('ship-keep'));
+    mode = 'recovered';
+    state = await snapshots();
+    assert.equal(state['ship-gone'].status, 'ok');
+    assert.equal(state['ship-gone'].stale, false);
+    assert.deepEqual(state['ship-gone'].ship, storedShip('ship-gone', '2026-03-05'));
+    assert.equal(state['ship-keep'].status, 'ok');
+    // The persisted marker was cleared: the next outage is ordinary stale for both ships.
+    mode = 'outage';
+    state = await snapshots();
+    assert.equal(state['ship-gone'].status, 'stale');
+    assert.deepEqual(state['ship-gone'].ship, storedShip('ship-gone', '2026-03-05'));
+  } finally {
+    try { await hub?.close(); } catch {}
+    for (const [key, value] of prior) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('interface: explicit scopes, HTTP status on errors, 401 re-grants once, 403 is logged and drops the cached token', async () => {

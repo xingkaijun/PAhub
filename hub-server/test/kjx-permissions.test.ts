@@ -203,6 +203,7 @@ const ROUTE_EXAMPLES: readonly RouteExample[] = [
   ['POST','/api/admin/api/import','admin.console','admin'],
   ['POST','/api/projects/proj-test-001/bulk-status','drawing.update','manager'],
   ['POST','/api/projects/proj-test-001/bulk-status/undo','drawing.update','manager'],
+  ['POST','/api/projects/proj-test-001/send-all','drawing.update','manager'],
   ['GET','/api/admin/unknown','route.unregistered',null],
   ['GET','/','view','viewer'],
   ['HEAD','/','view','viewer'],

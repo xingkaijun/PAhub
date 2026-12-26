@@ -96,10 +96,17 @@ try {
   await pasteImage(builder, '.editor[data-side="reply"]', '#d1242f', 'BUILDER');
   await waitImagesLoaded(builder, 2);
   await builder.screenshot({ path: path.join(artifacts, 'images-builder-offline.png'), fullPage: true });
-  await builder.locator('#save-menu-btn').click(); await builder.locator('#save-as-btn').waitFor({ state: 'visible' });
-  const returnedDownload = builder.waitForEvent('download'); await builder.locator('#save-as-btn').click();
+  const createReply = builder.locator('#builder-unsent #builder-save-copy');
+  await createReply.waitFor({ state: 'visible' });
+  assert.equal(await createReply.innerText(), 'Create reply file');
+  const returnedDownload = builder.waitForEvent('download'); await createReply.click();
   const returned = await returnedDownload, returnedPath = path.join(temp, 'builder-return.html'); await returned.saveAs(returnedPath);
-  await builder.getByRole('button', { name: 'I have saved the copy', exact: true }).click();
+  const returnedName = returned.suggestedFilename();
+  assert.match(returnedName, /_reply-01\.html$/);
+  await builder.locator('#modal[open]').waitFor();
+  assert.equal(await builder.locator('#modal-title').innerText(), 'Reply file created');
+  assert.match(await builder.locator('#modal-body').innerText(), new RegExp(returnedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  await builder.locator('#modal-footer [data-action=close-modal]').click();
   // Import: the unchanged owner image is not tampering; the reply text and image merge automatically.
   await host.locator('#pahub-import-file').setInputFiles(returnedPath); await host.locator('#import-apply').waitFor();
   const previewText = await host.locator('#modal-body').innerText();
@@ -120,6 +127,6 @@ try {
   await host.reload(); await host.locator('#pahub-export').waitFor(); await waitImagesLoaded(host, 2);
   await host.screenshot({ path: path.join(artifacts, 'images-platform-after-import.png'), fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('Chromium: paste owner image -> saved as reference ' + ownerRef.hash.slice(0, 12) + ' -> reopen served by hash (immutable) -> viewer -> print Excel has xl/media -> Builder export self-contained -> offline file:// shows image -> Builder pastes reply image -> Save as -> import preview (2 automatic, 0 conflicts, no tampering) -> applied -> 2 images shown from /images/ after reload; 2 image files; JSON has no data URLs; pageerrors=0');
+  console.log('Chromium: paste owner image -> saved as reference ' + ownerRef.hash.slice(0, 12) + ' -> reopen served by hash (immutable) -> viewer -> print Excel has xl/media -> Builder export self-contained -> offline file:// shows image -> Builder pastes reply image -> Create reply file -> import preview (2 automatic, 0 conflicts, no tampering) -> applied -> 2 images shown from /images/ after reload; 2 image files; JSON has no data URLs; pageerrors=0');
   console.log('Screenshots: hub-server/test/artifacts/images-builder-offline.png; images-platform-after-import.png');
 } finally { await browser?.close(); await hub.close(); }

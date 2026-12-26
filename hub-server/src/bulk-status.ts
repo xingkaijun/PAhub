@@ -7,11 +7,12 @@ import { coordinatedTransaction } from './commit-hooks.ts';
 import { writeAudit } from './audit.ts';
 import { readDrawing } from './drawing-revision.ts';
 import { transitionDrawingStatus } from './drawing-status.ts';
+import { sameTrackerSnapshot, trackerSnapshot, type TrackerSnapshot } from './round-signoffs.ts';
 import type { ReviewStatus } from '../../lib/drawing-status.ts';
 
 type SavedState = { status: ReviewStatus; currentRound: string; reviewDeadline: string | null };
 type CalendarWarning = { calendarUnavailable: boolean; missingYears: number[] };
-type RowReceipt = { id: string; before: SavedState; afterRev: string; documentRev: number | null; history: number; generatedRegisterId?: string };
+type RowReceipt = { id: string; before: SavedState; afterRev: string; documentRev: number | null; history: number; generatedRegisterId?: string; trackerBefore?: TrackerSnapshot; trackerAfter?: TrackerSnapshot };
 const statuses: readonly ReviewStatus[] = ['Pending', 'Reviewing', 'Waiting Reply', 'Approved'];
 
 export function registerBulkStatusRoutes(router: Router, writer: ProjectWriter) {
@@ -64,19 +65,26 @@ export function registerBulkStatusRoutes(router: Router, writer: ProjectWriter) 
         const current = revision(id);
         if (!row || (undo ? row.rev !== auditRow!.afterRev || current.documentRev !== auditRow!.documentRev || current.history !== auditRow!.history : row.rev !== rev || row.status === body.status))
           fail('At least one drawing changed. Refresh and review the batch before retrying.',409);
+        // Undoing a round change would put old sign-offs back over a new round; refuse once someone signed the new round.
+        if (undo && auditRow!.trackerAfter !== undefined && !sameTrackerSnapshot(trackerSnapshot(db, project, id), auditRow!.trackerAfter))
+          fail('A new sign-off was recorded in the new review round. Refresh and review before undoing.',409);
         return { id, row, current, auditRow };
       });
       const receipts: RowReceipt[] = [];
       const transitionAll = () => { for (const { id, row, current, auditRow } of plans) {
         const before: SavedState = { status: row.status, currentRound: row.currentRound || 'A', reviewDeadline: row.reviewDeadline ?? null };
+        const trackerBefore = undo ? undefined : trackerSnapshot(db, project, id);
         const upstream = !undo && current.documentRev !== null
           ? new Set(storage.load(project,id).data.roundRegister.map((reg: any) => reg.id))
           : null;
         transitionDrawingStatus(storage, realtime, project, id, undo ? auditRow!.before.status : body.status,
-          undo ? 'Bulk status undo' : 'Bulk status', undefined, hooks, undo ? { ...auditRow!.before, generatedRegisterId: auditRow!.generatedRegisterId } : undefined);
+          undo ? 'Bulk status undo' : 'Bulk status', undefined, hooks, undo ? { ...auditRow!.before, generatedRegisterId: auditRow!.generatedRegisterId, tracker: auditRow!.trackerBefore } : undefined);
         if (!undo) {
+          const after = visibleRow(id)!;
           const created = upstream && storage.load(project,id).data.roundRegister.find((reg: any) => !upstream.has(reg.id));
-          receipts.push({ id, before, afterRev: visibleRow(id)!.rev, ...revision(id), ...(created ? { generatedRegisterId: created.id } : {}) });
+          // When this step entered a new round, keep both sign-off snapshots so Undo can restore them safely.
+          const roundChanged = String(after.currentRound || 'A') !== String(before.currentRound || 'A');
+          receipts.push({ id, before, afterRev: after.rev, ...revision(id), ...(created ? { generatedRegisterId: created.id } : {}), ...(roundChanged ? { trackerBefore, trackerAfter: trackerSnapshot(db, project, id) } : {}) });
         }
       } };
       // Same semantics as a project save: deadlines that fell back to project holidays

@@ -57,10 +57,49 @@ test('ZIP CRC32 matches the standard check value', () => {
   assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
 });
 
-test('Send All uses tracker APR only: PCF Approved without APR becomes Waiting Reply', async () => {
+type TrackerUiOptions = {
+  project: any;
+  extraProjects?: any[];
+  tracker: any;
+  storage?: Record<string, string>;
+  session?: any;
+  isEditMode?: boolean;
+  confirm?: (message: string, store: any) => boolean;
+  saveProject?: (projectId: string, store: any) => Promise<boolean>;
+  refreshDrawingsPreservingDirty?: (projectId: string, ids: string[], store: any) => Promise<number>;
+  fetch: (url: string, init: RequestInit | undefined, body: any) => Promise<Response> | Response;
+  state?: Record<string, any>;
+};
+let trackerUiSource: Promise<string> | undefined;
+function getTrackerUiSource() {
+  trackerUiSource ||= build({
+    stdin: { contents: "export { ReviewTracker } from './components/ReviewTracker'; export { useStore } from './store'; export { act, createElement } from 'react'; export { createRoot } from 'react-dom/client';", resolveDir: ROOT_DIR, loader: 'tsx' },
+    bundle: true, write: false, format: 'esm', platform: 'browser', define: { 'import.meta.env': '{}' },
+  }).then(result => Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  return trackerUiSource;
+}
+function makeProject(id: string, drawings: any[], reviewers = [{ id: 'Engineer', name: 'Engineer' }]) {
+  return {
+    id, name: id, drawings,
+    conf: { reviewers, disciplineDefaults: {}, holidays: [], roundACycle: 5, otherRoundsCycle: 5 },
+  };
+}
+function makeDrawing(id: string, rev = 'rev-' + id) {
+  return {
+    id, customId: id, drawingNo: id, title: id, discipline: 'Structure', assignees: ['Engineer'],
+    status: 'Reviewing', currentRound: 'A', version: 'A', manualCommentsCount: 0, manualOpenCommentsCount: 0,
+    logs: [], remarks: [], statusHistory: [], rev,
+  };
+}
+function makeReceipt(rows: any[], approved = new Set<string>()) {
+  return {
+    success: true,
+    drawings: rows.map(row => ({ ...makeDrawing(row.id, row.rev + '-sent'), status: row.approved || approved.has(row.id) ? 'Approved' : 'Waiting Reply', currentRound: row.currentRound })),
+    reviewTracker: Object.fromEntries(rows.map(row => [row.id, { Engineer: { done: 0 }, ...(row.approved ? { __approved__: { done: 0 } } : {}) }])) as any,
+  };
+}
+async function withTrackerUi(options: TrackerUiOptions, run: (ui: { dom: JSDOM; useStore: any; act: any; confirmations: string[]; alerts: string[] }) => Promise<void>) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
-  // Browser-bundled React act() uses Node's MessageChannel fallback. Unlike
-  // jsdom timers, these ports are not owned or closed by window.close().
   const channels: MessageChannel[] = [];
   const globals = {
     window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
@@ -71,53 +110,47 @@ test('Send All uses tracker APR only: PCF Approved without APR becomes Waiting R
   const descriptors = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const originalFetch = globalThis.fetch, originalAlert = Object.getOwnPropertyDescriptor(globalThis, 'alert');
   let root: any, reactAct: any;
+  const confirmations: string[] = [], alerts: string[] = [];
   try {
     for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
-    const result = await build({
-      stdin: { contents: "export { ReviewTracker } from './components/ReviewTracker'; export { useStore } from './store'; export { act, createElement } from 'react'; export { createRoot } from 'react-dom/client';", resolveDir: ROOT_DIR, loader: 'tsx' },
-      bundle: true, write: false, format: 'esm', platform: 'browser', define: { 'import.meta.env': '{}' },
-    });
-    const { ReviewTracker, useStore, act, createElement, createRoot } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+    for (const [key, value] of Object.entries(options.storage || {})) dom.window.localStorage.setItem(key, value);
+    const source = await getTrackerUiSource();
+    const ui = await import('data:text/javascript;base64,' + source);
+    const { ReviewTracker, useStore, act, createElement, createRoot } = ui;
     reactAct = act;
-    let confirmation = '', indexCalls = 0, packed = false, saved = false;
-    dom.window.confirm = (message?: string) => { confirmation = message || ''; return true; };
-    Object.defineProperty(globalThis, 'alert', { value: (message: string) => assert.fail(message), configurable: true });
-    globalThis.fetch = async (input: any) => {
-      if (String(input).endsWith('/index')) {
-        indexCalls++;
-        return Response.json([{ drawing_id: 'with-apr', approval: 'Rejected' }, { drawing_id: 'without-apr', approval: 'Approved' }]);
-      }
-      assert.ok(saved, 'ZIP requested only after saving');
-      packed = true;
-      return new Response(new Blob(['zip']), { headers: { 'Content-Disposition': 'attachment; filename="test.zip"' } });
+    dom.window.confirm = (message?: string) => {
+      const text = message || '';
+      confirmations.push(text);
+      return options.confirm ? options.confirm(text, useStore) : true;
     };
+    Object.defineProperty(globalThis, 'alert', { value: (message: string) => { alerts.push(String(message)); }, configurable: true });
+    dom.window.alert = (message: string) => { alerts.push(String(message)); };
     dom.window.HTMLAnchorElement.prototype.click = () => {};
+    globalThis.fetch = async (input: any, init?: RequestInit) => {
+      let body: any;
+      try { body = init?.body ? JSON.parse(String(init.body)) : undefined; } catch { body = undefined; }
+      return await options.fetch(String(input), init, body);
+    };
     useStore.setState({
-      activeProjectId: 'manual-only', isEditMode: true,
-      data: { ...useStore.getState().data, projects: [{ id: 'manual-only', name: 'Manual APR', conf: {}, drawings: ['with-apr', 'without-apr'].map(id => ({ id, customId: id, title: id, status: 'Reviewing', assignees: ['Engineer'], statusHistory: [], remarks: [] })) }] },
-      reviewTracker: { 'with-apr': { Engineer: { done: true }, __approved__: { done: true } }, 'without-apr': { Engineer: { done: true } } },
-      loadReviewTracker: async () => {}, saveProject: async () => { saved = true; return true; },
-      verifySentDrawings: async (_: string, expected: any[]) => {
-        assert.deepEqual(expected.map(row => row.status), ['Approved', 'Waiting Reply']);
-        return { ok: true, mismatchedDrawings: [], mismatchedTracker: [] };
-      },
+      activeProjectId: options.project.id,
+      isEditMode: options.isEditMode ?? true,
+      session: options.session ?? null,
+      data: { ...useStore.getState().data, projects: [options.project, ...(options.extraProjects || [])] },
+      reviewTracker: options.tracker,
+      trackerWrites: {},
+      _dirtyDrawingIds: new Set(),
+      _dirtyDrawingFields: {},
+      _dirtyDrawingBase: {},
+      _dirtyTracker: false,
+      _dirtyTrackerDrawingIds: new Set(),
+      loadReviewTracker: async () => {},
+      saveProject: options.saveProject ? (projectId: string) => options.saveProject!(projectId, useStore) : (async () => true),
+      refreshDrawingsPreservingDirty: options.refreshDrawingsPreservingDirty ? (projectId: string, ids: string[]) => options.refreshDrawingsPreservingDirty!(projectId, ids, useStore) : (async () => 0),
+      ...(options.state || {}),
     });
     root = createRoot(dom.window.document.getElementById('root'));
     await act(async () => root.render(createElement(ReviewTracker)));
-    assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some(button => button.textContent?.includes('Import Builder Replies')), false);
-    const send = Array.from(dom.window.document.querySelectorAll('button')).find(button => button.textContent?.includes('Send All'))!;
-    assert.ok(send);
-    await act(async () => { send.click(); });
-    assert.equal(indexCalls, 1);
-    assert.match(confirmation, /• 1 → Approved/);
-    assert.match(confirmation, /• 1 → Waiting Reply/);
-    assert.match(confirmation, /builder PCF archive for 2 drawing\(s\)/);
-    assert.equal(packed, true);
-    assert.ok(Array.from(dom.window.document.querySelectorAll('button')).some(button => button.textContent?.includes('Download Again')));
-    const state = useStore.getState();
-    assert.deepEqual(state.data.projects[0].drawings.map((drawing: any) => drawing.status), ['Approved', 'Waiting Reply']);
-    assert.deepEqual(state.reviewTracker, { 'with-apr': { Engineer: { done: false }, __approved__: { done: false } }, 'without-apr': { Engineer: { done: false } } });
-    assert.equal('approval' in state, false);
+    await run({ dom, useStore, act, confirmations, alerts });
   } finally {
     try {
       if (root) await reactAct(async () => root.unmount());
@@ -130,6 +163,554 @@ test('Send All uses tracker APR only: PCF Approved without APR becomes Waiting R
     }
     dom.window.close();
   }
+}
+function findButton(dom: JSDOM, text: string) {
+  return Array.from(dom.window.document.querySelectorAll('button')).find(button => button.textContent?.includes(text));
+}
+
+test('Send All uses tracker APR only, posts one versioned batch, and re-downloads the same archive', async () => {
+  const project = makeProject('manual-only', [makeDrawing('with-apr', 'rev-1'), makeDrawing('without-apr', 'rev-2')]);
+  let saveCalls = 0, indexCalls = 0, sendAllCalls = 0, exportCalls = 0, packed = false;
+  const exportBatches: string[] = [];
+  let postBatchId = '', sentPayload: any;
+  await withTrackerUi({
+    project,
+    tracker: {
+      'with-apr': { Engineer: { done: 1, doneAt: '2026-12-26T00:00:00.000Z' }, __approved__: { done: 1 } },
+      'without-apr': { Engineer: { done: 1, doneAt: '2026-12-26T00:00:00.000Z' } },
+    } as any,
+    state: {
+      _dirtyDrawingIds: new Set(['with-apr']), _dirtyTracker: true, _dirtyTrackerDrawingIds: new Set(['with-apr']),
+    },
+    saveProject: async (_projectId, store) => {
+      saveCalls++;
+      store.setState({ _dirtyDrawingIds: new Set(), _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set() });
+      return true;
+    },
+    fetch: async (url, init, body) => {
+      if (url.endsWith('/index')) {
+        indexCalls++;
+        assert.equal(saveCalls, 1, 'dirty tracker/drawing state is saved before counting PCF files');
+        return Response.json([{ drawing_id: 'with-apr' }, { drawing_id: 'without-apr' }]);
+      }
+      if (url.endsWith('/api/projects/manual-only/send-all')) {
+        sendAllCalls++;
+        assert.equal(init?.method, 'POST');
+        assert.equal(saveCalls, 1);
+        assert.equal(indexCalls, 1);
+        assert.match(body.batchId, /^[0-9a-f-]{36}$/i);
+        assert.deepEqual(body.rows, [
+          { id: 'with-apr', rev: 'rev-1', currentRound: 'A', approved: true },
+          { id: 'without-apr', rev: 'rev-2', currentRound: 'A', approved: false },
+        ]);
+        postBatchId = body.batchId;
+        sentPayload = body;
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        assert.ok(postBatchId, 'ZIP requested only after the Send All receipt succeeds');
+        assert.equal(body.batchId, postBatchId);
+        assert.deepEqual(body.drawingIds, ['with-apr', 'without-apr']);
+        exportBatches.push(body.batchId);
+        packed = true;
+        return new Response(new Blob(['zip']), { headers: { 'Content-Disposition': 'attachment; filename="test.zip"' } });
+      }
+      assert.fail('Unexpected request: ' + url + ' ' + (init?.method || 'GET'));
+    },
+  }, async ({ dom, useStore, act, confirmations }) => {
+    assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some(button => button.textContent?.includes('Import Builder Replies')), false);
+    const send = findButton(dom, 'Send All');
+    assert.ok(send);
+    await act(async () => { send.click(); });
+    assert.equal(indexCalls, 1);
+    assert.equal(sendAllCalls, 1);
+    assert.equal(saveCalls, 1);
+    assert.equal(exportCalls, 1);
+    assert.equal(packed, true);
+    assert.equal(confirmations.length, 1);
+    assert.match(confirmations[0], /• 1 → Approved/);
+    assert.match(confirmations[0], /• 1 → Waiting Reply/);
+    assert.match(confirmations[0], /builder PCF archive for 2 drawing\(s\)/);
+    assert.match(confirmations[0], /2\/100 limit/);
+    const state = useStore.getState();
+    assert.deepEqual(state.data.projects[0].drawings.map((drawing: any) => drawing.status), ['Approved', 'Waiting Reply']);
+    assert.deepEqual(state.data.projects[0].drawings.map((drawing: any) => drawing.rev), ['rev-1-sent', 'rev-2-sent']);
+    assert.equal(state.reviewTracker['with-apr'].Engineer.done, 0);
+    assert.equal(state.reviewTracker['with-apr'].__approved__.done, 0);
+    assert.equal(state.reviewTracker['without-apr'].Engineer.done, 0);
+    assert.equal('approval' in state, false);
+    const again = findButton(dom, 'Download Again');
+    assert.ok(again);
+    await act(async () => { again!.click(); });
+    assert.equal(exportCalls, 2);
+    assert.equal(sendAllCalls, 1);
+    assert.deepEqual(exportBatches, [postBatchId, postBatchId]);
+    assert.equal(sentPayload.batchId, postBatchId);
+  });
+});
+function tick() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+test('R3 UI blocks more than 100 drawings before any request and permits manual deselection without splitting', async () => {
+  const drawings = Array.from({ length: 101 }, (_, index) => makeDrawing('ready-' + index, 'rev-' + index));
+  const project = makeProject('cap-project', drawings);
+  const tracker = Object.fromEntries(drawings.map(drawing => [drawing.id, { Engineer: { done: 1 } }])) as any;
+  const sends: any[] = [], exports: any[] = [];
+  let indexCalls = 0;
+  await withTrackerUi({
+    project,
+    tracker,
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/index')) {
+        indexCalls++;
+        return Response.json(drawings.map(drawing => ({ drawing_id: drawing.id })));
+      }
+      if (url.endsWith('/api/projects/cap-project/send-all')) {
+        sends.push(body);
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exports.push(body);
+        return new Response(new Blob(['zip']), { headers: { 'Content-Disposition': 'attachment; filename="cap.zip"' } });
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, act }) => {
+    assert.match(dom.window.document.body.textContent || '', /101 \/ 100 selected/);
+    assert.equal(findButton(dom, 'Send All')!.disabled, true);
+    const warning = dom.window.document.querySelector('[role="alert"]');
+    assert.match(warning?.textContent || '', /Limit is 100 drawings per batch/);
+    assert.match(warning?.textContent || '', /Narrow the filter or uncheck drawings/);
+    assert.match(warning?.textContent || '', /never split automatically/);
+    const boxes = Array.from(dom.window.document.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    assert.equal(boxes.length, 101);
+    await act(async () => { boxes[0].click(); });
+    assert.match(dom.window.document.body.textContent || '', /100 \/ 100 selected/);
+    assert.equal(findButton(dom, 'Send All')!.disabled, false);
+    assert.equal(indexCalls, 0, 'over-limit attempt never starts the send flow');
+    assert.equal(sends.length, 0);
+    await act(async () => { findButton(dom, 'Send All')!.click(); });
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].rows.length, 100);
+    assert.equal(sends[0].rows.some((row: any) => row.id === 'ready-0'), false);
+    assert.equal(exports.length, 1);
+    assert.deepEqual(exports[0].drawingIds, sends[0].rows.map((row: any) => row.id));
+    assert.equal(exports[0].batchId, sends[0].batchId);
+  });
+});
+
+test('R1 UI cancels when a sign-off is retracted while the PCF index request is pending', async () => {
+  const project = makeProject('retract-project', [makeDrawing('d1', 'rev-1')]);
+  let resolveIndex!: (response: Response) => void;
+  let indexCalls = 0, sendCalls = 0, exportCalls = 0;
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    fetch: (url, _init, body) => {
+      if (url.endsWith('/index')) {
+        indexCalls++;
+        return new Promise<Response>(resolve => { resolveIndex = resolve; });
+      }
+      if (url.endsWith('/api/projects/retract-project/send-all')) {
+        sendCalls++;
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        return new Response(new Blob(['zip']), { headers: { 'Content-Disposition': 'attachment; filename="retract.zip"' } });
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act, confirmations }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); await tick(); });
+    assert.equal(indexCalls, 1);
+    await act(async () => {
+      useStore.setState((state: any) => ({ reviewTracker: { ...state.reviewTracker, d1: { Engineer: { done: 0 } } } }));
+    });
+    await act(async () => {
+      resolveIndex(Response.json([{ drawing_id: 'd1' }]));
+      await tick();
+    });
+    assert.equal(confirmations.length, 0);
+    assert.equal(sendCalls, 0);
+    assert.equal(exportCalls, 0);
+    assert.match(dom.window.document.querySelector('[role="alert"]')?.textContent || '', /Ready drawings changed while checking/);
+    const state = useStore.getState();
+    assert.equal(state.data.projects[0].drawings[0].status, 'Reviewing');
+    assert.equal(state.reviewTracker.d1.Engineer.done, 0);
+  });
+});
+
+test('R1 UI aborts cleanly when the active project changes during the PCF index request', async () => {
+  const first = makeProject('first-project', [makeDrawing('a1', 'rev-a1')]);
+  const second = makeProject('second-project', [makeDrawing('b1', 'rev-b1')]);
+  let resolveIndex!: (response: Response) => void;
+  let sendCalls = 0, exportCalls = 0;
+  await withTrackerUi({
+    project: first,
+    extraProjects: [second],
+    tracker: { a1: { Engineer: { done: 1 } }, b1: { Engineer: { done: 0 } } } as any,
+    fetch: (url, _init, body) => {
+      if (url.endsWith('/index')) return new Promise<Response>(resolve => { resolveIndex = resolve; });
+      if (url.endsWith('/send-all')) {
+        sendCalls++;
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act, confirmations }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); await tick(); });
+    await act(async () => { useStore.setState({ activeProjectId: 'second-project' }); });
+    await act(async () => { resolveIndex(Response.json([{ drawing_id: 'a1' }])); await tick(); });
+    assert.equal(confirmations.length, 0);
+    assert.equal(sendCalls, 0);
+    assert.equal(exportCalls, 0);
+    const state = useStore.getState();
+    assert.equal(state.data.projects[0].drawings[0].status, 'Reviewing');
+    assert.equal(state.data.projects[1].drawings[0].status, 'Reviewing');
+  });
+});
+
+test('R1 UI re-reads the store after confirmation and aborts if APR changes', async () => {
+  const project = makeProject('confirm-project', [makeDrawing('d1', 'rev-1')]);
+  let sendCalls = 0, exportCalls = 0;
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    confirm: (_message, store) => {
+      store.setState((state: any) => ({
+        reviewTracker: { ...state.reviewTracker, d1: { Engineer: { done: 1 }, __approved__: { done: 1 } } },
+      }));
+      return true;
+    },
+    fetch: (url, _init, body) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'd1' }]);
+      if (url.endsWith('/send-all')) {
+        sendCalls++;
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act, confirmations }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); });
+    assert.equal(confirmations.length, 1);
+    assert.equal(sendCalls, 0);
+    assert.equal(exportCalls, 0);
+    assert.match(dom.window.document.querySelector('[role="alert"]')?.textContent || '', /changed after confirmation/);
+    assert.equal(useStore.getState().data.projects[0].drawings[0].status, 'Reviewing');
+  });
+});
+
+test('R1 UI keeps a failed pending batch and retries the exact same batch ID', async () => {
+  const project = makeProject('retry-project', [makeDrawing('d1', 'rev-1')]);
+  const sendBodies: any[] = [], exportBodies: any[] = [];
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'd1' }]);
+      if (url.endsWith('/api/projects/retry-project/send-all')) {
+        sendBodies.push(body);
+        if (sendBodies.length === 1) return Response.json({ error: 'temporary outage' }, { status: 503 });
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportBodies.push(body);
+        return new Response(new Blob(['zip']), { headers: { 'Content-Disposition': 'attachment; filename="retry.zip"' } });
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); });
+    assert.equal(sendBodies.length, 1);
+    assert.equal(exportBodies.length, 0);
+    const stored = JSON.parse(dom.window.localStorage.getItem('pahub.lastSendBatch.retry-project') || 'null');
+    assert.equal(stored.state, 'pending');
+    assert.equal(stored.batchId, sendBodies[0].batchId);
+    assert.deepEqual(stored.rows, sendBodies[0].rows);
+    assert.equal(useStore.getState().data.projects[0].drawings[0].status, 'Reviewing');
+    assert.equal(useStore.getState().reviewTracker.d1.Engineer.done, 1);
+    await act(async () => { findButton(dom, 'Retry Send')!.click(); });
+    assert.equal(sendBodies.length, 2);
+    assert.equal(sendBodies[1].batchId, sendBodies[0].batchId);
+    assert.deepEqual(sendBodies[1].rows, sendBodies[0].rows);
+    assert.equal(exportBodies.length, 1);
+    assert.equal(exportBodies[0].batchId, sendBodies[0].batchId);
+    assert.equal(useStore.getState().data.projects[0].drawings[0].status, 'Waiting Reply');
+    assert.ok(findButton(dom, 'Download Again'));
+  });
+});
+
+test('R1 UI restores a pending batch after reload and reuses its saved request', async () => {
+  const project = makeProject('reload-project', [makeDrawing('d1', 'rev-1')]);
+  const batchId = randomUUID();
+  const rows = [{ id: 'd1', rev: 'rev-1', currentRound: 'A', approved: false }];
+  const sends: any[] = [], exports: any[] = [];
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: {
+      'pahub.lastSendBatch.reload-project': JSON.stringify({
+        version: 2, projectId: 'reload-project', drawingIds: ['d1'], batchId, rows, state: 'pending',
+      }),
+    },
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/reload-project/send-all')) {
+        sends.push(body);
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exports.push(body);
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request before retry: ' + url);
+    },
+  }, async ({ dom, act }) => {
+    const retry = findButton(dom, 'Retry Send');
+    assert.ok(retry, 'pending batch is shown after page reload');
+    assert.equal(findButton(dom, 'Send All')!.disabled, true);
+    await act(async () => { retry!.click(); });
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].batchId, batchId);
+    assert.deepEqual(sends[0].rows, rows);
+    assert.equal(exports.length, 1);
+    assert.equal(exports[0].batchId, batchId);
+  });
+});
+
+test('R3 UI never resumes legacy needsSave or malformed version-2 batches', async () => {
+  const project = makeProject('legacy-project', [makeDrawing('d1', 'rev-1')]);
+  const oldBatchId = randomUUID();
+  const newBatchIds: string[] = [];
+  const oldNeedsSave = { projectId: 'legacy-project', drawingIds: ['d1'], batchId: oldBatchId, needsSave: true, expected: [] };
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: { 'pahub.lastSendBatch.legacy-project': JSON.stringify(oldNeedsSave) },
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'd1' }]);
+      if (url.endsWith('/send-all')) {
+        newBatchIds.push(body.batchId);
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) return new Response(new Blob(['zip']));
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, act }) => {
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+    assert.equal(findButton(dom, 'Finish Send'), undefined);
+    await act(async () => { findButton(dom, 'Send All')!.click(); });
+    assert.equal(newBatchIds.length, 1);
+    assert.notEqual(newBatchIds[0], oldBatchId);
+  });
+  const malformedVersion2 = {
+    version: 2, projectId: 'legacy-project', drawingIds: ['d1'], batchId: oldBatchId, state: 'pending', needsSave: true, expected: [],
+  };
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: { 'pahub.lastSendBatch.legacy-project': JSON.stringify(malformedVersion2) },
+    fetch: async () => assert.fail('Malformed batch must not issue a request'),
+  }, async ({ dom }) => {
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+    assert.equal(findButton(dom, 'Send All')!.disabled, false);
+  });
+});
+
+test('R1 UI merges matching-rev receipts around dirty edits and refreshes newer local revisions', async () => {
+  const project = makeProject('merge-project', [makeDrawing('same-rev', 'rev-1'), makeDrawing('newer-rev', 'rev-2')]);
+  let resolveSend!: (response: Response) => void;
+  let sentBody: any;
+  const order: string[] = [];
+  const refreshedIds: string[][] = [];
+  await withTrackerUi({
+    project,
+    tracker: {
+      'same-rev': { Engineer: { done: 1 } },
+      'newer-rev': { Engineer: { done: 1 } },
+    } as any,
+    refreshDrawingsPreservingDirty: async (projectId, ids, store) => {
+      order.push('refresh');
+      refreshedIds.push(ids);
+      store.setState((state: any) => ({
+        data: {
+          ...state.data,
+          projects: state.data.projects.map((item: any) => item.id !== projectId ? item : {
+            ...item,
+            drawings: item.drawings.map((drawing: any) => drawing.id === 'newer-rev'
+              ? { ...drawing, status: 'Approved', rev: 'rev-newer', title: 'Newer server copy' }
+              : drawing),
+          }),
+        },
+        reviewTracker: { ...state.reviewTracker, 'newer-rev': { Engineer: { done: 0 } } },
+      }));
+      return 1;
+    },
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'same-rev' }, { drawing_id: 'newer-rev' }]);
+      if (url.endsWith('/send-all')) {
+        order.push('send');
+        sentBody = body;
+        return new Promise<Response>(resolve => { resolveSend = resolve; });
+      }
+      if (url.endsWith('/exports/batch')) {
+        order.push('export');
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); await tick(); });
+    assert.ok(sentBody);
+    await act(async () => {
+      useStore.getState().updateDrawing('same-rev', { title: 'Local edit during send' });
+      useStore.setState((state: any) => ({
+        data: {
+          ...state.data,
+          projects: state.data.projects.map((item: any) => ({ ...item, drawings: item.drawings.map((drawing: any) => drawing.id === 'newer-rev' ? { ...drawing, rev: 'rev-newer', title: 'Newer server copy' } : drawing) })),
+        },
+      }));
+    });
+    await act(async () => {
+      resolveSend(Response.json(makeReceipt(sentBody.rows)));
+      await tick();
+      await tick();
+    });
+    assert.deepEqual(order, ['send', 'refresh', 'export']);
+    assert.deepEqual(refreshedIds, [['newer-rev']]);
+    const state = useStore.getState();
+    const drawings = state.data.projects[0].drawings;
+    const same = drawings.find((drawing: any) => drawing.id === 'same-rev');
+    const newer = drawings.find((drawing: any) => drawing.id === 'newer-rev');
+    assert.equal(same.status, 'Waiting Reply');
+    assert.equal(same.rev, 'rev-1-sent');
+    assert.equal(same.title, 'Local edit during send');
+    assert.equal(state._dirtyDrawingIds.has('same-rev'), true);
+    assert.equal(newer.status, 'Approved');
+    assert.equal(newer.rev, 'rev-newer');
+    assert.equal(newer.title, 'Newer server copy');
+    assert.equal(state.reviewTracker['same-rev'].Engineer.done, 0);
+  });
+});
+
+test('R1 UI skips receipt merge, tracker changes, and download when the active project switches during POST', async () => {
+  const first = makeProject('send-project', [makeDrawing('a1', 'rev-a1')]);
+  const second = makeProject('other-project', [makeDrawing('b1', 'rev-b1')]);
+  let resolveSend!: (response: Response) => void;
+  let sentBody: any;
+  let exportCalls = 0;
+  await withTrackerUi({
+    project: first,
+    extraProjects: [second],
+    tracker: { a1: { Engineer: { done: 1 } }, b1: { Engineer: { done: 1 } } } as any,
+    fetch: (url, _init, body) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'a1' }]);
+      if (url.endsWith('/send-all')) {
+        sentBody = body;
+        return new Promise<Response>(resolve => { resolveSend = resolve; });
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); await tick(); });
+    assert.ok(sentBody);
+    await act(async () => { useStore.setState({ activeProjectId: 'other-project' }); });
+    await act(async () => {
+      resolveSend(Response.json(makeReceipt(sentBody.rows)));
+      await tick();
+      await tick();
+    });
+    assert.equal(exportCalls, 0);
+    const state = useStore.getState();
+    assert.equal(state.data.projects.find((project: any) => project.id === 'send-project').drawings[0].status, 'Reviewing');
+    assert.equal(state.data.projects.find((project: any) => project.id === 'other-project').drawings[0].status, 'Reviewing');
+    assert.equal(state.reviewTracker.a1.Engineer.done, 1);
+    assert.equal(state.reviewTracker.b1.Engineer.done, 1);
+    const stored = JSON.parse(dom.window.localStorage.getItem('pahub.lastSendBatch.send-project') || 'null');
+    assert.equal(stored.state, 'committed');
+    assert.equal(stored.batchId, sentBody.batchId);
+  });
+});
+
+test('R1 UI refreshes affected rows on a 409 conflict and clears the stale pending batch', async () => {
+  const project = makeProject('conflict-project', [makeDrawing('d1', 'rev-1')]);
+  const refreshed: string[][] = [];
+  let exportCalls = 0;
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    refreshDrawingsPreservingDirty: async (_projectId, ids, store) => {
+      refreshed.push(ids);
+      store.setState({ reviewTracker: { d1: { Engineer: { done: 0 } } } });
+      return 1;
+    },
+    fetch: async (url) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'd1' }]);
+      if (url.endsWith('/send-all')) {
+        return Response.json({
+          error: 'Send All conflicts with the current review state.',
+          code: 'SEND_ALL_CONFLICT',
+          conflicts: [{ id: 'd1', customId: 'D-1', fields: ['signoff'] }],
+        }, { status: 409 });
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act }) => {
+    await act(async () => { findButton(dom, 'Send All')!.click(); });
+    assert.deepEqual(refreshed, [['d1']]);
+    assert.equal(exportCalls, 0);
+    assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.conflict-project'), null);
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+    assert.match(dom.window.document.querySelector('[role="alert"]')?.textContent || '', /Refreshing the affected drawings/);
+    assert.equal(useStore.getState().data.projects[0].drawings[0].status, 'Reviewing');
+    assert.equal(useStore.getState().reviewTracker.d1.Engineer.done, 0);
+  });
+});
+
+test('R1 UI does not let another KJX account reuse or clear a pending batch', async () => {
+  const project = makeProject('kjx-project', [makeDrawing('d1', 'rev-1')]);
+  const batchId = randomUUID();
+  const pending = {
+    version: 2, projectId: 'kjx-project', drawingIds: ['d1'], batchId,
+    rows: [{ id: 'd1', rev: 'rev-1', currentRound: 'A', approved: false }],
+    state: 'pending', actorId: 'alice',
+  };
+  const storageKey = 'pahub.lastSendBatch.kjx-project';
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    session: {
+      mode: 'kjx', admin: true, requiresPassword: false, permissions: ['drawing.update'],
+      user: { id: 'bob', username: 'bob', name: 'Bob', title: null, disciplines: [], role: 'manager' },
+    },
+    isEditMode: true,
+    storage: { [storageKey]: JSON.stringify(pending) },
+    fetch: async () => assert.fail('Other account must not replay the pending batch'),
+  }, async ({ dom }) => {
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+    const send = findButton(dom, 'Send All');
+    assert.ok(send);
+    assert.equal(send!.disabled, false, 'another account is not locked out by a foreign pending batch');
+    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem(storageKey) || 'null'), pending);
+  });
 });
 
 test('Send All authenticated batch ZIP, latest rev, skipped/collision manifest, idempotency, project validation and atomic rollback', async () => {
@@ -372,4 +953,184 @@ test('PcfStorage.index caches verified files and detects external file updates',
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('M1: Retry Send replays a pending batch directly without calling saveProject first', async () => {
+  const dirty = { ...makeDrawing('d1', 'rev-1'), title: 'Local unsaved title' };
+  const project = makeProject('m1-retry', [dirty]);
+  const batchId = randomUUID();
+  const rows = [{ id: 'd1', rev: 'rev-1', currentRound: 'A', approved: false }];
+  let saveCalls = 0, sendCalls = 0, exportCalls = 0;
+  await withTrackerUi({
+    project,
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: {
+      'pahub.lastSendBatch.m1-retry': JSON.stringify({
+        version: 2, projectId: 'm1-retry', drawingIds: ['d1'], batchId, rows, state: 'pending',
+      }),
+    },
+    state: {
+      _dirtyDrawingIds: new Set(['d1']),
+      _dirtyDrawingFields: { d1: new Set(['title']) },
+    },
+    saveProject: async () => { saveCalls++; return false; },
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/m1-retry/send-all')) {
+        sendCalls++;
+        assert.equal(body.batchId, batchId);
+        assert.deepEqual(body.rows, rows);
+        return Response.json(makeReceipt(body.rows));
+      }
+      if (url.endsWith('/exports/batch')) {
+        exportCalls++;
+        return new Response(new Blob(['zip']));
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act }) => {
+    await act(async () => { findButton(dom, 'Retry Send')!.click(); });
+    assert.equal(saveCalls, 0, 'Retry Send must never call saveProject before replaying a pending batch');
+    assert.equal(sendCalls, 1);
+    assert.equal(exportCalls, 1);
+    const drawing = useStore.getState().data.projects[0].drawings[0];
+    assert.equal(drawing.status, 'Waiting Reply');
+    assert.equal(drawing.title, 'Local unsaved title');
+  });
+});
+
+test('M4: Retry/Download Again respects permissions, clears on 403/404, allows Discard, and resets manual selection on commit', async () => {
+  const batchId = randomUUID();
+  const rows = [{ id: 'd1', rev: 'rev-1', currentRound: 'A', approved: false }];
+  const pending = JSON.stringify({
+    version: 2, projectId: 'm4-project', drawingIds: ['d1'], batchId, rows, state: 'pending',
+  });
+  // Legacy non-admin sees neither Retry Send nor Discard Batch.
+  await withTrackerUi({
+    project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    isEditMode: false,
+    storage: { 'pahub.lastSendBatch.m4-project': pending },
+    fetch: async () => assert.fail('No requests allowed without edit permission'),
+  }, async ({ dom }) => {
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+    assert.equal(findButton(dom, 'Discard Batch'), undefined);
+  });
+  // KJX reviewer (can('drawing.update') === false) sees neither button even on an ownerless legacy committed archive.
+  await withTrackerUi({
+    project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    isEditMode: true,
+    session: { mode: 'kjx', user: { id: 'rev-1', role: 'reviewer', name: 'Rev' } },
+    state: { can: () => false },
+    storage: { 'pahub.lastSendBatch.m4-project': JSON.stringify({ projectId: 'm4-project', drawingIds: ['d1'], batchId }) },
+    fetch: async () => assert.fail('No requests allowed without send permission'),
+  }, async ({ dom }) => {
+    assert.equal(findButton(dom, 'Download Again'), undefined);
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+  });
+  // 403 and 404 clear a stuck pending batch so Send All is usable again.
+  for (const status of [403, 404]) {
+    await withTrackerUi({
+      project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+      tracker: { d1: { Engineer: { done: 1 } } } as any,
+      storage: { 'pahub.lastSendBatch.m4-project': pending },
+      fetch: async (url) => {
+        if (url.endsWith('/m4-project/send-all')) return Response.json({ error: 'denied ' + status }, { status });
+        assert.fail('Unexpected request: ' + url);
+      },
+    }, async ({ dom, act }) => {
+      assert.equal(findButton(dom, 'Send All')!.disabled, true);
+      await act(async () => { findButton(dom, 'Retry Send')!.click(); });
+      assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), null);
+      assert.equal(findButton(dom, 'Retry Send'), undefined);
+      assert.equal(findButton(dom, 'Send All')!.disabled, false);
+    });
+  }
+  // Discard Batch clears a stuck pending batch locally without network calls.
+  await withTrackerUi({
+    project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: { 'pahub.lastSendBatch.m4-project': pending },
+    fetch: async () => assert.fail('Discard must not call network'),
+  }, async ({ dom, act }) => {
+    assert.equal(findButton(dom, 'Send All')!.disabled, true);
+    await act(async () => { findButton(dom, 'Discard Batch')!.click(); });
+    assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), null);
+    assert.equal(findButton(dom, 'Discard Batch'), undefined);
+    assert.equal(findButton(dom, 'Send All')!.disabled, false);
+  });
+  // Partial send resets manualSelection to null so remaining/newly-ready drawings default to selected.
+  await withTrackerUi({
+    project: makeProject('m4-select', [makeDrawing('a', 'rev-a'), makeDrawing('b', 'rev-b')]),
+    tracker: { a: { Engineer: { done: 1 } }, b: { Engineer: { done: 1 } } } as any,
+    fetch: async (url, _init, body) => {
+      if (url.endsWith('/index')) return Response.json([{ drawing_id: 'a' }, { drawing_id: 'b' }]);
+      if (url.endsWith('/m4-select/send-all')) return Response.json(makeReceipt(body.rows));
+      if (url.endsWith('/exports/batch')) return new Response(new Blob(['zip']));
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, act }) => {
+    const boxes = Array.from(dom.window.document.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    assert.equal(boxes.length, 2);
+    await act(async () => { boxes[0].click(); });
+    assert.match(dom.window.document.body.textContent || '', /1 \/ 100 selected/);
+    await act(async () => { findButton(dom, 'Send All')!.click(); });
+    assert.match(dom.window.document.body.textContent || '', /1 \/ 100 selected/, 'remaining drawing b is still selected after reset to null');
+  });
+});
+
+test('M2: refreshAfterStaleRound updates rev and assignees on clean drawings while preserving dirty conflict bases', async () => {
+  const clean = makeDrawing('clean', 'rev-old-clean');
+  const dirty = makeDrawing('dirty', 'rev-old-dirty');
+  dirty.title = 'Local unsaved title';
+  const project = makeProject('m2-project', [clean, dirty]);
+  await withTrackerUi({
+    project,
+    tracker: { clean: { Engineer: { done: 0 } }, dirty: { Engineer: { done: 0 } } } as any,
+    state: {
+      _dirtyDrawingIds: new Set(['dirty']),
+      _dirtyDrawingFields: { dirty: new Set(['title']) },
+      _dirtyDrawingBase: { dirty: { rev: 'rev-old-dirty', values: { title: 'Original' } } },
+      trackerWrites: {
+        'k-clean': { projectId: 'm2-project', drawingId: 'clean', assignee: 'Engineer', done: true, round: 'A', phase: 'failed' },
+        'k-dirty': { projectId: 'm2-project', drawingId: 'dirty', assignee: 'Engineer', done: true, round: 'A', phase: 'failed' },
+      },
+    },
+    fetch: async (url, init) => {
+      if (init?.method === 'PUT' && url.endsWith('/review-tracker')) {
+        return Response.json({ error: 'stale round', code: 'TRACKER_ROUND_STALE', drawingIds: ['clean', 'dirty'] }, { status: 409 });
+      }
+      if (url.includes('/drawings?ids=clean')) {
+        return Response.json({
+          drawings: [{ ...makeDrawing('clean', 'rev-round-b-clean'), currentRound: 'B', assignees: ['Lead'], status: 'Reviewing' }],
+          reviewTracker: { clean: { Lead: { done: 0 } } },
+        });
+      }
+      if (url.includes('/drawings?ids=dirty')) {
+        return Response.json({
+          drawings: [{ ...makeDrawing('dirty', 'rev-round-b-dirty'), currentRound: 'B', assignees: ['Lead'], title: 'Server title', status: 'Reviewing' }],
+          reviewTracker: { dirty: { Lead: { done: 0 } } },
+        });
+      }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ useStore, act }) => {
+    await act(async () => {
+      assert.equal(await useStore.getState().retryTrackerWrite('k-clean'), false);
+      assert.equal(await useStore.getState().retryTrackerWrite('k-dirty'), false);
+      await tick();
+      await tick();
+    });
+    const state = useStore.getState();
+    const afterClean = state.data.projects[0].drawings.find((d: any) => d.id === 'clean');
+    const afterDirty = state.data.projects[0].drawings.find((d: any) => d.id === 'dirty');
+    assert.equal(afterClean.currentRound, 'B');
+    assert.equal(afterClean.rev, 'rev-round-b-clean');
+    assert.deepEqual(afterClean.assignees, ['Lead']);
+    assert.equal(afterDirty.currentRound, 'B');
+    assert.equal(afterDirty.rev, 'rev-old-dirty', 'dirty drawing keeps its local rev so conflict checks still fire');
+    assert.deepEqual(afterDirty.assignees, ['Lead'], 'non-dirty assignees field refreshes cleanly');
+    assert.equal(afterDirty.title, 'Local unsaved title');
+    assert.equal(state._dirtyDrawingBase.dirty.rev, 'rev-old-dirty');
+  });
 });

@@ -60,20 +60,35 @@ try {
   assert.deepEqual(await contents(b),['Draft A','Draft B']);
   await a.close();await b.close();
 
+  const opsPath = '/api/pcf/proj-test-001/dwg-005/ops';
+  const last=()=>fetch(api+'data').then(r=>r.json());
+  const restoreAndWait=async(page,priorRev)=>{
+    const opsResponsePromise=page.waitForResponse(r=>new URL(r.url()).pathname===opsPath&&r.request().method()==='POST');
+    await page.locator('#hub-offline-retry').click();
+    const opsResponse=await opsResponsePromise;
+    assert.equal(opsResponse.status(),200);
+    const receipt=await opsResponse.json();
+    assert.deepEqual(receipt.conflicts,[]);
+    assert.ok(receipt.rev>priorRev,`expected committed revision > ${priorRev}, got ${receipt.rev}`);
+    await page.waitForFunction(expectedRev=>!writeBusy&&hubQueue.length===0&&!hubBlocked&&!document.querySelector('#modal').open&&hubRev>=expectedRev&&document.querySelector('#save-state').textContent.includes('Saved to server · rev '+expectedRev),receipt.rev);
+    await page.evaluate(()=>hubPersistChain);
+    const server=await last();
+    assert.ok(server.rev>=receipt.rev,`expected server revision >= ${receipt.rev}, got ${server.rev}`);
+    return server;
+  };
+  const beforeRestoreRev=(await last()).rev;
+
   const restored=await open();
   await restored.getByText('You have 2 unsynced drafts',{exact:true}).waitFor();
-  await restored.locator('#hub-offline-retry').click();
-  const last=()=>fetch(api+'data').then(r=>r.json());
-  await restored.waitForFunction(()=>!writeBusy&&hubQueue.length===0&&document.querySelector('#save-state').textContent.includes('Saved to server'));
-  assert.deepEqual((await last()).data.comments.map(c=>c.rounds[0].owner.text),['','Draft B']);
+  const afterFirst=await restoreAndWait(restored,beforeRestoreRev);
+  assert.deepEqual(afterFirst.data.comments.map(c=>c.rounds[0].owner.text),['','Draft B']);
   assert.deepEqual(await contents(restored),['Draft A']);
   await restored.close();
 
   const other=await open();
   await other.getByText('You have 1 unsynced changes',{exact:true}).waitFor();
-  await other.locator('#hub-offline-retry').click();
-  await other.waitForFunction(()=>!writeBusy&&hubQueue.length===0&&document.querySelector('#save-state').textContent.includes('Saved to server'));
-  assert.deepEqual((await last()).data.comments.map(c=>c.rounds[0].owner.text),['Draft A','Draft B']);
+  const afterSecond=await restoreAndWait(other,afterFirst.rev);
+  assert.deepEqual(afterSecond.data.comments.map(c=>c.rounds[0].owner.text),['Draft A','Draft B']);
   assert.deepEqual(await contents(other),[]);
 
   // The shipyard menu presents a distinct, collapsed internal-copy section.

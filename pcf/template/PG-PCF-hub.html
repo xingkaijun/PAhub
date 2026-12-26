@@ -1624,7 +1624,7 @@ async function hubSave(auto=false){
   if(hubDeferredRev&&!hubQueue.length){hubDeferredRev=0;await hubFetchLatest().catch(e=>toast(e.message));}
 }
 // Phase 3 hosted collaboration. All hooks are gated by hubMode.
-let hubQueue=[],hubConflictItems=[],hubOnline=[],hubRemoteMarks=new Set(),hubEventSource=null,hubPresenceEntity=null,hubLastActivity=Date.now(),hubDBPromise=null,hubPersistChain=Promise.resolve(),hubIncoming=Promise.resolve(),hubRecovery=Promise.resolve(),hubStorageWarned=false;
+let hubQueue=[],hubConflictItems=[],hubOnline=[],hubRemoteMarks=new Set(),hubEventSource=null,hubPresenceEntity=null,hubLeaving=false,hubLastActivity=Date.now(),hubDBPromise=null,hubPersistChain=Promise.resolve(),hubIncoming=Promise.resolve(),hubRecovery=Promise.resolve(),hubStorageWarned=false;
 function hubConflictOp(ops,x){return ops.find(op=>x.entity?hubKey(op)===x.entity:Object.entries(x.op||{}).every(([key,value])=>hubEqual(op[key],value)));}
 function hubKey(op){switch(op.type){case 'content.set':return 'round:'+op.roundId+':'+op.side;case 'round.meta':return 'round:'+op.roundId+':'+op.field;case 'comment.meta':return 'comment:'+op.commentId+':meta';case 'comment.status':return 'comment:'+op.commentId+':status';case 'project.set':return 'project:'+op.field;case 'settings.set':return 'settings:'+op.field;case 'roundRegister.set':return 'register:'+op.round;case 'history.set':return 'history:'+op.field;case 'rounds.addAll':return 'project:currentRound';case 'round.add':return 'comment:'+op.commentId+':record';case 'record.delete':return (op.roundId?'round:'+op.roundId:'comment:'+op.commentId)+':record';case 'record.restore':return 'deleted:'+op.deleteId;default:return '';}}
 function hubSetValue(target,op,value){
@@ -1724,12 +1724,13 @@ function hubShowPresence(){
   });
 }
 function hubPresence(leave=false){
-  if(!hubMode||!window.EventSource)return Promise.resolve();
-  const entity=Date.now()-hubLastActivity<60000?hubPresenceEntity:null;
+  if(!hubMode||!window.EventSource||(hubLeaving&&!leave))return Promise.resolve();
+  const entity=!leave&&Date.now()-hubLastActivity<60000?hubPresenceEntity:null;
   return fetch(hubURL('presence'),{method:'POST',headers:hubHeaders(),keepalive:leave,body:JSON.stringify({clientId:hubClient,clientName:hubName,entity,leave})}).catch(()=>{});
 }
 function hubConnect(){
   if(!window.EventSource)return;
+  hubLeaving=false;
   hubEventSource?.close();const params=new URLSearchParams({clientId:hubClient,clientName:hubName,rev:String(hubRev),credential:window.PAHUB.credential||''});
   hubEventSource=new EventSource(hubURL('events')+'?'+params);
   hubEventSource.addEventListener('hello',e=>{const value=JSON.parse(e.data);hubOnline=value.online;hubShowPresence();if(value.rev!==hubRev)hubChanged({...value,clientId:''});hubPresence();});
@@ -1813,12 +1814,12 @@ function hubCollaborationInit(){
   const bar=document.createElement('span');bar.id='pahub-online';bar.textContent='Connecting live collaboration…';$('#save-state').after(bar);
   const css=document.createElement('style');css.id='pahub-collab-style';css.textContent='#pahub-online{font-size:12px;max-width:34vw;overflow:hidden;text-overflow:ellipsis}.hub-soft-lock,.hub-remote-update{font-size:12px;padding:4px 8px;color:#8a5610;background:#fff6d7}.hub-remote-update{color:#9e3028}.hub-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}.hub-preview,.hub-merge-editor{border:1px solid #ddd;padding:10px;min-height:60px;overflow-wrap:anywhere}.hub-conflict{border-bottom:1px solid #ddd;padding:14px 0}.hub-diff{white-space:pre-wrap;padding:8px}.hub-diff del{background:#ffe0df;color:#9e3028}.hub-diff ins{background:#d8f5e1;color:#126a33}.hub-merge-json{width:100%;min-height:100px}';document.head.append(css);
   hubRecovery=hubRestore();hubConnect();
-  document.addEventListener('focusin',e=>{hubLastActivity=Date.now();const ed=e.target.closest?.('.editor');hubPresenceEntity=ed?'round:'+ed.dataset.rid+':'+ed.dataset.side:null;hubPresence();});
-  document.addEventListener('focusout',()=>setTimeout(()=>{const ed=document.activeElement?.closest?.('.editor');hubPresenceEntity=ed?'round:'+ed.dataset.rid+':'+ed.dataset.side:null;hubPresence();if(!ed){if(hubBlurSync&&!writeBusy){hubBlurSync=false;hubFetchLatest().catch(e=>toast(e.message));}else hubRenderLive();}},0));
-  document.addEventListener('input',()=>{hubLastActivity=Date.now();hubPresence();});
+  document.addEventListener('focusin',e=>{if(hubLeaving)return;hubLastActivity=Date.now();const ed=e.target.closest?.('.editor');hubPresenceEntity=ed?'round:'+ed.dataset.rid+':'+ed.dataset.side:null;hubPresence();});
+  document.addEventListener('focusout',()=>setTimeout(()=>{if(hubLeaving)return;const ed=document.hasFocus()?document.activeElement?.closest?.('.editor'):null;hubPresenceEntity=ed?'round:'+ed.dataset.rid+':'+ed.dataset.side:null;hubPresence();if(!ed){if(hubBlurSync&&!writeBusy){hubBlurSync=false;hubFetchLatest().catch(e=>toast(e.message));}else hubRenderLive();}},0));
+  document.addEventListener('input',()=>{if(hubLeaving)return;hubLastActivity=Date.now();hubPresence();});
   document.addEventListener('keydown',()=>{hubLastActivity=Date.now();});
-  window.addEventListener('pagehide',()=>{hubPresence(true);hubEventSource?.close();});
-  window.addEventListener('pageshow',e=>{if(e.persisted)hubConnect();});
+  window.addEventListener('pagehide',()=>{hubLeaving=true;hubPresenceEntity=null;hubPresence(true);hubEventSource?.close();});
+  window.addEventListener('pageshow',e=>{if(e.persisted){hubLeaving=false;hubConnect();}});
   window.addEventListener('online',()=>{if(hubQueue.length)toast('Connection restored. Click Save to resubmit the unconfirmed batch.');});
 }
 async function hubDownload(){

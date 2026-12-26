@@ -12,6 +12,8 @@ import { cleanContent, entity, applyOps, fail, safeId, cleanupLegacyImport, init
 import { validateJSON } from './pcf-schema.ts';
 import { completeData, completeExport, mergeComplete, restoreServerClocks } from './pcf-complete-merge.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
+import { MAX_SEND_ALL_DRAWINGS } from '../../lib/send-all.ts';
+import { findSendAllReceipt, sendAllArchiveHash } from './send-all.ts';
 import { PROJECT_TIME_ZONE } from '../../lib/deadline.ts';
 
 function canonical(v: any): string {
@@ -267,9 +269,19 @@ export class PcfExchange {
     const ids = rawIds.map(value => safeId(value));
     if (new Set(ids).size !== ids.length) fail('drawingIds must be unique');
     return this.serializeBatch(p + '/' + batchId, async () => {
-      const requestHash = hash(ids);
+      const requestHash = sendAllArchiveHash(ids);
       const previous: any = this.storage.db.prepare('SELECT * FROM pcf_export_batches WHERE project_id=? AND batch_id=?').get(p, batchId);
       if (previous && previous.request_hash !== requestHash) fail('batchId already used with different drawingIds', 409);
+      // New sends are capped; an archive generated before the cap only replays its original manifest.
+      if (!previous) {
+        if (ids.length > MAX_SEND_ALL_DRAWINGS) fail('drawingIds must contain 1 to ' + MAX_SEND_ALL_DRAWINGS + ' drawings');
+        // A committed Send All batch ID belongs to its rows: never pack a different selection under it.
+        const receipt = findSendAllReceipt(this.storage.db, p, batchId);
+        if (receipt) {
+          const committed = receipt.rows.map(row => row.id);
+          if (committed.length !== ids.length || ids.some((id, index) => id !== committed[index])) fail('batchId was committed with different drawingIds', 409);
+        }
+      }
       type Row = { drawingNo: string; title: string; round: number | string; approval: string; total: number | string; open: number | string; baseRev: number | string; exportId: string; file: string; status: string; reason: string; drawingId: string };
       const safeName = (value: unknown, fallback: string) => String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/g, '').trim() || fallback;
       const csvCell = (value: unknown) => { const s = String(value ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -343,6 +355,12 @@ export class PcfExchange {
       // Commit all DB records in a single synchronous SAVEPOINT (no awaits inside the savepoint).
       this.storage.db.exec('SAVEPOINT pcf_export_batch');
       try {
+        // Re-check after async file writes/ZIP compression in case POST /send-all committed this batchId concurrently.
+        const committedReceipt = findSendAllReceipt(this.storage.db, p, batchId);
+        if (committedReceipt) {
+          const committed = committedReceipt.rows.map(row => row.id);
+          if (committed.length !== ids.length || ids.some((id, index) => id !== committed[index])) fail('batchId was committed with different drawingIds', 409);
+        }
         const insertExport = this.storage.db.prepare(insertExportSql);
         for (const item of prepared) insertExport.run(...item.dbArgs);
         this.storage.db.prepare('INSERT INTO pcf_export_batches(project_id,batch_id,request_hash,filename,manifest_json) VALUES(?,?,?,?,?)').run(p, batchId, requestHash, filename, JSON.stringify(rows));

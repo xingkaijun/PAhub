@@ -242,7 +242,9 @@ export class AdminApi {
     }
     if (pathname==='/admin/api/import' && request.method==='POST') {
       const data=await body();if(!Array.isArray(data.projects))return errorResponse('Invalid import format; expected { projects: [...] }',400);
-      const imported=await this.writer.importProjects(data.projects,count=>this.audit('FULL_DB','IMPORT',{imported:count}));
+      const conflicts=this.writer.preflightImport(data.projects);
+      if(conflicts.length)return Response.json({error:'Import conflicts with PCF-managed fields; nothing was imported',code:'IMPORT_CONFLICT',conflicts},{status:409,headers:{'Cache-Control':'no-store'}});
+      const imported=await this.writer.importProjects(data.projects,count=>this.audit('FULL_DB','IMPORT',{imported:count}),true);
       return Response.json({success:true,imported});
     }
     return errorResponse('Admin API not found',404);
