@@ -137,6 +137,10 @@
   letter-spacing: 0.04em;
 }
 
+/* Keep the desktop workspace header the same 79px height as the unified PCF banner. */
+@media (min-width: 1101px) {
+  .paShell > .topbar { min-height: 79px; }
+}
 @media (max-width: 950px) {
   .paShell > .topbar { flex-wrap: wrap; row-gap: 8px; }
   .paShell > .topbar > .topbarNavSlot {

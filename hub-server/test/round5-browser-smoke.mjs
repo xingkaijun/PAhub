@@ -87,9 +87,13 @@ try {
   await page.getByRole('button', { name: new RegExp(NAME) }).first().click();
   await page.locator('td', { hasText: /^DW-A-001$/ }).first().waitFor(); await sleep(800);
   for (const name of [/Import Builder Replies/, /Print List/, /Team Setup/, /Bulk Load/]) assert.equal(await page.getByRole('button', { name }).first().isVisible(), true, String(name));
-  assert.equal(await page.locator('[data-inventory-more]').isVisible(), false);
-  const search = await page.locator('[data-inventory-toolbar] input').first().boundingBox();
-  assert.equal(Math.round(search.width), 288, 'desktop search box keeps w-72');
+  assert.equal(await page.locator('.heroMeta').getByRole('button', { name: /Print List/ }).count(), 1, 'Print List stays in the hero actions');
+  assert.equal(await page.locator('.heroMeta').getByRole('button', { name: /Bulk Load/ }).count(), 1, 'Bulk Load stays in the hero actions');
+  assert.equal(await page.locator('.tableTools .dashboardToolsActions').getByRole('button', { name: /Import Builder Replies/ }).count(), 1, 'Import Builder Replies stays in the table tools');
+  assert.equal(await page.locator('.tableTools .dashboardToolsActions').getByRole('button', { name: /Team Setup/ }).count(), 1, 'Team Setup stays in the table tools');
+  assert.equal(await page.locator('[data-inventory-more], [role=menu]').count(), 0, 'desktop actions stay inline instead of collapsing into a More menu');
+  const search = await page.locator('.tableTools input.searchFieldInput').first().boundingBox();
+  assert.equal(Math.round(search.width), 240, 'desktop search box keeps its 240px field width');
   console.log(await noOverflow(page, 'Inventory 1440'));
   await page.screenshot({ path: path.join(shots, 'round5-inventory-1440.png') });
   const hosted1440 = await desktop.newPage(); watch(hosted1440, 'pcf1440');
@@ -105,25 +109,25 @@ try {
   await mobile.getByRole('button', { name: new RegExp(NAME) }).first().click();
   await mobile.locator('td', { hasText: /^DW-A-001$/ }).first().waitFor(); await sleep(1000);
   console.log(await noOverflow(mobile, 'Inventory 390'));
-  const toolbar = await mobile.locator('[data-inventory-toolbar]').boundingBox();
-  const mobileSearch = await mobile.locator('[data-inventory-toolbar] input').first().boundingBox();
+  const toolbar = await mobile.locator('.tableTools').boundingBox();
+  const mobileSearch = await mobile.locator('.tableTools input.searchFieldInput').first().boundingBox();
   assert.ok(toolbar.x >= 0 && toolbar.x + toolbar.width <= 390, 'toolbar inside the viewport: ' + JSON.stringify(toolbar));
-  assert.ok(mobileSearch.width >= toolbar.width - 60, 'search box spans the row: ' + JSON.stringify(mobileSearch));
-  for (const name of [/Import Builder Replies/, /Print List/, /Team Setup/, /Bulk Load/]) assert.equal(await mobile.getByRole('button', { name }).first().isVisible(), false, 'hidden on phones: ' + name);
-  const more = mobile.locator('[data-inventory-more]');
-  assert.equal(await more.isVisible(), true);
+  assert.ok(mobileSearch.x >= toolbar.x && mobileSearch.x + mobileSearch.width <= toolbar.x + toolbar.width, 'search box stays inside the table tools: ' + JSON.stringify(mobileSearch));
+  assert.equal(Math.round(mobileSearch.width), 240, 'search box keeps its 240px field width on phones');
   await mobile.screenshot({ path: path.join(shots, 'round5-inventory-390.png') });
-  await more.click();
-  const items = await mobile.getByRole('menuitem').allTextContents();
-  assert.deepEqual(items.map(text => text.trim()), ['Import Builder Replies', 'Print List', 'Team Setup', 'Bulk Load']);
-  console.log(await noOverflow(mobile, 'Inventory 390 with More open'));
-  const menu = await mobile.getByRole('menu').boundingBox();
-  assert.ok(menu.x >= 0 && menu.x + menu.width <= 390, 'More menu inside the viewport');
-  await mobile.screenshot({ path: path.join(shots, 'round5-inventory-390-more.png') });
-  await mobile.getByRole('menuitem', { name: 'Import Builder Replies' }).click();
+  // Phones keep all four inventory actions directly reachable and inside the viewport (wrapped, not hidden in a menu).
+  for (const name of [/Import Builder Replies/, /Print List/, /Team Setup/, /Bulk Load/]) {
+    const action = mobile.getByRole('button', { name }).first();
+    assert.equal(await action.isVisible(), true, 'visible on phones: ' + name);
+    const box = await action.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 390, 'action inside the viewport: ' + name + ' ' + JSON.stringify(box));
+  }
+  assert.equal(await mobile.locator('[data-inventory-more], [role=menu]').count(), 0, 'actions are not collapsed into a More menu on phones');
+  assert.equal(await mobile.getByRole('menuitem').count(), 0);
+  await mobile.getByRole('button', { name: /Import Builder Replies/ }).first().click();
   await mobile.locator('#builder-replies-title').waitFor();
   await mobile.keyboard.press('Escape'); await mobile.locator('#builder-replies-title').waitFor({ state: 'hidden' });
-  console.log('Inventory 390: search box ' + Math.round(mobileSearch.width) + 'px, More menu = ' + items.map(text => text.trim()).join(' / ') + '; Import Builder Replies opens from More');
+  console.log('Inventory 390: search box ' + Math.round(mobileSearch.width) + 'px inside ' + Math.round(toolbar.width) + 'px table tools; all four actions visible in viewport; Import Builder Replies opens its dialog');
 
   // 3. phones: hosted PCF, with each banner menu open
   const hosted = await phone.newPage(); watch(hosted, 'pcf390');

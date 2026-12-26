@@ -196,6 +196,8 @@ export interface DeltaPayload {
   conf?: Partial<ProjectConfig>;
   confBase?: Partial<Record<keyof ProjectConfig, unknown>>;
   reviewTracker?: ReviewTrackerData;
+  // 每张图纸 tracker 修改所基于的审图轮次；服务端轮次已变则整批 409 TRACKER_ROUND_STALE
+  trackerRounds?: Record<string, string>;
 }
 
 // 服务端回读校验结果：写入之后同请求内再读一次，比对实际落库结果

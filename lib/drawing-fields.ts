@@ -30,6 +30,32 @@ export function recordDrawingBase(base: DirtyDrawingBase, before: Drawing | unde
   return changed ? { ...base, [before.id]: entry } : base;
 }
 
+// A dirty drawing whose baseline was recorded before the server confirmed a revision (a create still in
+// flight, or its receipt was lost). Sending it as-is would omit baseRev and bypass the server's check.
+export const hasUnversionedBase = (base?: DirtyDrawingBase[string]) => !!base && !base.rev;
+
+const sameFieldValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// Read-back comparison for such a drawing: fields the server already holds are settled; fields still
+// matching the recorded pre-edit value can keep the server's confirmed revision as baseline; anything
+// else was changed on the server too and must be shown for review before writing.
+export function recoverDrawingBase(drawing: Drawing, fields: Iterable<keyof Drawing>, base: DirtyDrawingBase[string], server: Drawing) {
+  const keep = new Set<keyof Drawing>();
+  const conflictFields: { field: keyof Drawing; mine: unknown; theirs: unknown }[] = [];
+  const values: Partial<Record<keyof Drawing, unknown>> = {};
+  for (const field of Object.keys(drawingFieldPatch(drawing, new Set(fields)).changes) as (keyof Drawing)[]) {
+    const mine = drawing[field], theirs = server[field];
+    if (sameFieldValue(mine, theirs)) continue;
+    if (Object.hasOwn(base.values, field) && sameFieldValue(base.values[field], theirs)) {
+      keep.add(field);
+      values[field] = theirs === undefined ? null : JSON.parse(JSON.stringify(theirs));
+      continue;
+    }
+    conflictFields.push({ field, mine, theirs });
+  }
+  return { keep, conflictFields, values };
+}
+
 const remarkBase = (r: Remark) => ({ content: r.content ?? '', resolved: !!r.resolved });
 
 export function diffRemarks(before: Remark[], after: Remark[]): RemarkOps {

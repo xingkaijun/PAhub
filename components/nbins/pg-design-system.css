@@ -370,6 +370,11 @@ body:has(.bottomStatusBar) .appVersion--floating { display: none; }
 .topbarNavSlot.isCompact .pill[data-tooltip]:focus-visible::after,
 .navPills[data-compact="true"] .pill[data-tooltip]:hover::after,
 .navPills[data-compact="true"] .pill[data-tooltip]:focus-visible::after { opacity: 1; }
+/* Anchor edge tooltips inward so icon-only compact nav never overflows its capsule width. */
+.topbarNavSlot.isCompact .pill[data-tooltip]:first-child::after,
+.navPills[data-compact="true"] .pill[data-tooltip]:first-child::after { left: 0; transform: none; }
+.topbarNavSlot.isCompact .pill[data-tooltip]:last-child::after,
+.navPills[data-compact="true"] .pill[data-tooltip]:last-child::after { left: auto; right: 0; transform: none; }
 
 .contextChip {
   display: flex; flex-direction: column; gap: 1px; padding: 6px 10px;
@@ -383,6 +388,9 @@ body:has(.bottomStatusBar) .appVersion--floating { display: none; }
   .brand { font-size: 0.95rem; max-width: 190px; line-height: 1.15; }
   .topbarProject { margin-left: 0; padding-left: 16px; }
   .topbarProjectName { max-width: 150px; }
+}
+@media (min-width: 1101px) {
+  .topbar { min-height: 79px; }
 }
 @media (max-width: 1100px) {
   .topbar { padding: 8px 14px; gap: 12px; }

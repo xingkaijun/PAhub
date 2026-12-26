@@ -15,6 +15,7 @@ import { PcfImageStore, mayHaveInlineImages } from './pcf-images.ts';
 import * as modelV26 from './pcf-v26.ts';
 import { validateJSON } from './pcf-schema.ts';
 import { initData, reconcile, roundNumber, roundLabel, registerFields, fail, type PcfData, type Actor, type RequestActor, type Op, applyOps } from './pcf-model.ts';
+import { clearRoundSignoffs, hasActiveSignoff } from './round-signoffs.ts';
 
 function fileSignature(file: string) {
   const s = statSync(file, { bigint: true });
@@ -118,9 +119,12 @@ export class PcfStorage {
     this.db.prepare('INSERT INTO pcf_index (project_id,drawing_id,document_id,rev,file_path,total_comments,open_comments,current_round,approval,rounds_json,updated_at,updated_by_client,updated_by_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,drawing_id) DO UPDATE SET document_id=excluded.document_id,rev=excluded.rev,file_path=excluded.file_path,total_comments=excluded.total_comments,open_comments=excluded.open_comments,current_round=excluded.current_round,approval=excluded.approval,rounds_json=excluded.rounds_json,updated_at=excluded.updated_at,updated_by_client=excluded.updated_by_client,updated_by_name=excluded.updated_by_name')
       .run(p, d, data.documentId, data.hub.rev, path.relative(this.dataDir, this.storedFile(p, d)).split(path.sep).join('/'), total, open, n, String(data.project.approval), JSON.stringify(rounds), data.updatedAt, change.clientId, change.clientName);
     this.db.prepare('UPDATE drawings SET manual_comments_count=?,manual_open_comments_count=?,current_round=?,version=? WHERE project_id=? AND id=?').run(total, open, roundLabel(n), row?.revision || before.version || '', p, d);
+    // A round change (direct PCF edit, round.add or history restore) must not inherit the old round's sign-offs (including APR).
+    const roundChanged = String(before.current_round || 'A') !== roundLabel(n);
+    const clearedSignoffs = roundChanged ? clearRoundSignoffs(this.db, p, d) : undefined;
     this.db.prepare('UPDATE projects SET last_updated=? WHERE id=?').run(data.updatedAt, p);
     const inserted = this.db.prepare('INSERT OR IGNORE INTO pcf_changes(project_id,drawing_id,rev,client_id,client_name,ip,ops_json,created_at) VALUES(?,?,?,?,?,?,?,?)').run(p, d, data.hub.rev, change.clientId, change.clientName, change.ip, JSON.stringify(change.ops), data.updatedAt);
-    if (inserted.changes) writeAudit(this.db,{table:'drawings',rowId:d,projectId:p,action:'COMMENTS',detail:{ customId: before.custom_id, drawingNo: before.drawing_no, from: { total: before.manual_comments_count, open: before.manual_open_comments_count }, to: { total, open }, source: 'PCF', rev: data.hub.rev, round: { from: before.current_round, to: roundLabel(n) }, version: row?.revision || before.version },createdAt:data.updatedAt,opTypes:change.ops.map((op:any)=>op.type)});
+    if (inserted.changes) writeAudit(this.db,{table:'drawings',rowId:d,projectId:p,action:'COMMENTS',detail:{ customId: before.custom_id, drawingNo: before.drawing_no, from: { total: before.manual_comments_count, open: before.manual_open_comments_count }, to: { total, open }, source: 'PCF', rev: data.hub.rev, round: { from: before.current_round, to: roundLabel(n) }, version: row?.revision || before.version, ...(clearedSignoffs && hasActiveSignoff(clearedSignoffs) ? { clearedSignoffs } : {}) },createdAt:data.updatedAt,opTypes:change.ops.map((op:any)=>op.type)});
   }
   private save(p: string, d: string, data: PcfData, actor: Actor, ops: unknown[], commit?: () => void, hooks?: CommitHooks) {
     // During migration fallback preserve the authoritative HTML, including its

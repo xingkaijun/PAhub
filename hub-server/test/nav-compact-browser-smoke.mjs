@@ -75,14 +75,16 @@ try {
       await page.evaluate(() => { document.documentElement.style.zoom = ''; });
       if (mode === 'kjx') {
         await page.evaluate(() => {
-          const account = [...document.querySelectorAll('header button')].find(button => button.textContent.includes('Account'));
-          account.previousElementSibling.firstChild.textContent = 'Kevin Very Long Display Name ';
+          const name = document.querySelector('header button.paIdentityBtn[aria-label^="Account:"] .paIdentityName');
+          if (!name) throw new Error('Account identity name element not found');
+          name.textContent = 'Kevin Very Long Display Name';
         });
         const longName = await inspect(1280);
         assert.equal(longName.inside, true); assert.equal(longName.separate, true);
         await page.evaluate(() => {
-          const account = [...document.querySelectorAll('header button')].find(button => button.textContent.includes('Account'));
-          account.previousElementSibling.firstChild.textContent = 'Kevin ';
+          const name = document.querySelector('header button.paIdentityBtn[aria-label^="Account:"] .paIdentityName');
+          if (!name) throw new Error('Account identity name element not found');
+          name.textContent = 'Kevin';
         });
       }
       // Mode transition must preserve the actual DOM button/focus and active highlight.

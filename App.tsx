@@ -1,5 +1,6 @@
 import { observeNavCompact } from './lib/nav-compact';
 import { apiClient } from './services/api/apiClient';
+import { pcfApi } from './services/api/pcfApi';
 import { isProjectNotFound, projectsApi } from './services/api/projectsApi';
 import { debounceEditSave, startAutosave } from './lib/auto-save';
 
@@ -92,6 +93,8 @@ const App: React.FC = () => {
   );
 
   const [showProjectSelector, setShowProjectSelector] = useState(true);
+  // Track which project has passed server authorization in this page session before opening realtime streams.
+  const [unlockedProjectId, setUnlockedProjectId] = useState<string | null>(null);
   // Project Access Hall: stays mounted while its opening motion plays over the workspace.
   const [lobbyLaunching, setLobbyLaunching] = useState(false);
   const [resumeProjectId, setResumeProjectId] = useState<string>();
@@ -195,6 +198,7 @@ const App: React.FC = () => {
         opts.signal.throwIfAborted();
         await loadProject(projectId, undefined, opts.signal);
         opts.signal.throwIfAborted();
+        setUnlockedProjectId(projectId);
         setShowProjectSelector(false);
         setActiveProject(projectId);
         setResumeProjectId(undefined);
@@ -243,7 +247,9 @@ const App: React.FC = () => {
   useEffect(() => {
     const locked = (event: Event) => {
       const id = (event as CustomEvent<{ projectId: string }>).detail?.projectId;
-      if (!id || lobbyVisible || id !== activeProjectId) return;
+      if (!id) return;
+      setUnlockedProjectId(prev => prev === id ? null : prev);
+      if (lobbyVisible || id !== activeProjectId) return;
       setResumeProjectId(id);
       setShowProjectSelector(true);
     };
@@ -252,12 +258,24 @@ const App: React.FC = () => {
   }, [activeProjectId, lobbyVisible]);
 
   useEffect(()=>{
-    const denied=()=>{setShowProjectSelector(true);setResumeProjectId(undefined);void useStore.getState().fetchProjectList();};
+    const denied=()=>{setUnlockedProjectId(null);setShowProjectSelector(true);setResumeProjectId(undefined);void useStore.getState().fetchProjectList();};
     window.addEventListener('pahub:project-access-denied',denied);
     return()=>window.removeEventListener('pahub:project-access-denied',denied);
   },[]);
   const handleOfflineMode = () => {
     setShowProjectSelector(false);
+  };
+
+  const handleLogoutAdmin = async () => {
+    await logoutAdmin();
+    const latest = useStore.getState();
+    const active = latest.data.projects.find(p => p.id === latest.activeProjectId);
+    if (active && (active.passwordProtected || active.conf?.passwordSet)) {
+      // Admin bypasses project passwords without setting an unlock cookie; re-verify access immediately on logout.
+      setUnlockedProjectId(null);
+      setResumeProjectId(active.id);
+      setShowProjectSelector(true);
+    }
   };
 
   // ... (handleProjectSwitch remains same)
@@ -285,14 +303,26 @@ const App: React.FC = () => {
   useEffect(() => {
     // One stream per open project, kept across tab switches (switching tabs used to drop and reopen it, refetching everything).
     setRemoteUpdateCount(0);
-    if (import.meta.env.MODE !== 'hub' || !activeProjectId) return;
+    if (import.meta.env.MODE !== 'hub' || !activeProjectId || unlockedProjectId !== activeProjectId) return;
     const projectId = activeProjectId;
     const url = projectsApi.eventsUrl(projectId);
     let closed = false, retryDelay = 1000, retryTimer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined, mergeTimer: ReturnType<typeof setTimeout> | undefined;
-    let controller: AbortController | undefined, source: EventSource | undefined;
+    let controller: AbortController | undefined, probeController: AbortController | undefined, source: EventSource | undefined;
+    let probing = false;
     const changedIds = new Set<string>(), foreignIds = new Set<string>();
-    const refreshPresence = () => { if (!document.hidden) void useStore.getState().refreshPcfPresence(projectId); };
+    const stopStream = () => {
+      closed = true; source?.close(); source = undefined; controller?.abort(); controller = undefined;
+      probeController?.abort(); probeController = undefined;
+      stopPoll();
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
+      if (mergeTimer) { clearTimeout(mergeTimer); mergeTimer = undefined; }
+    };
+    const revokeStream = () => {
+      stopStream();
+      setUnlockedProjectId(prev => prev === projectId ? null : prev);
+    };
+    const refreshPresence = () => { if (!closed && !document.hidden) void useStore.getState().refreshPcfPresence(projectId); };
     const enablePoll = () => {
       if (pollTimer || closed) return;
       pollTimer = setInterval(refreshPresence, document.hidden ? 60000 : 15000);
@@ -352,7 +382,11 @@ const App: React.FC = () => {
           }
         }
         if (!closed) throw Error('Project event stream ended');
-      } catch { if (!closed) reconnect(); }
+      } catch (err: any) {
+        if (closed) return;
+        if (err?.status === 401 || err?.status === 403) { revokeStream(); return; }
+        reconnect();
+      }
     };
     function connect() {
       if (closed) return;
@@ -362,22 +396,55 @@ const App: React.FC = () => {
       source.addEventListener('project-config-changed', () => fullRefresh());
       source.addEventListener('drawing-changed', e => { try { event('drawing-changed', JSON.parse((e as MessageEvent).data)); } catch {} });
       source.onopen = () => { retryDelay = 1000; stopPoll(); fullRefresh(); };
-      source.onerror = () => { source?.close(); source = undefined; if (useStore.getState().session?.mode === 'kjx') {void useStore.getState().refreshSession();void useStore.getState().fetchProjectList();} reconnect(); };
+      source.onerror = () => {
+        source?.close(); source = undefined;
+        if (closed || probing) return;
+        // Probe presence even when hidden or loading so any 401/403 stops reconnection immediately.
+        probing = true;
+        probeController?.abort();
+        probeController = new AbortController();
+        const signal = probeController.signal;
+        void pcfApi.refreshPresence(projectId, signal).then(result => {
+          if (closed) return;
+          if (useStore.getState().activeProjectId === projectId) {
+            useStore.setState({
+              pcfPresence: Object.fromEntries(Object.entries(result.drawings).map(([id, people]) => [id, (people as unknown[]).length])),
+            });
+          }
+          if (useStore.getState().session?.mode === 'kjx') { void useStore.getState().refreshSession(); void useStore.getState().fetchProjectList(); }
+          reconnect();
+        }, (err: any) => {
+          if (closed) return;
+          if (err?.status === 401 || err?.status === 403) { revokeStream(); return; }
+          if (useStore.getState().session?.mode === 'kjx') { void useStore.getState().refreshSession(); void useStore.getState().fetchProjectList(); }
+          reconnect();
+        }).finally(() => {
+          probing = false;
+          if (probeController?.signal === signal) probeController = undefined;
+        });
+      };
     }
     const onVisibility = () => {
       if (document.hidden) {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = setInterval(refreshPresence, 60000); }
       } else { fullRefresh(); if (pollTimer) { clearInterval(pollTimer); pollTimer = setInterval(refreshPresence, 15000); } }
     };
+    const onLocked = (event: Event) => {
+      if ((event as CustomEvent<{ projectId: string }>).detail?.projectId === projectId) revokeStream();
+    };
+    const onDenied = () => revokeStream();
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pahub:project-locked', onLocked);
+    window.addEventListener('pahub:project-access-denied', onDenied);
     // The project was just loaded; the first open of the stream does the (conditional) catch-up read.
     refreshPresence(); connect();
     return () => {
-      closed = true; source?.close(); controller?.abort(); stopPoll();
-      if (retryTimer) clearTimeout(retryTimer); if (mergeTimer) clearTimeout(mergeTimer);
+      stopStream();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pahub:project-locked', onLocked);
+      window.removeEventListener('pahub:project-access-denied', onDenied);
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, unlockedProjectId]);
 
 
   const handleGlobalRefresh = async () => {
@@ -402,6 +469,7 @@ const App: React.FC = () => {
         const saved = await saveProject(newProject.id, { manual: true });
         if (!saved) { alert('Workspace was not saved. Reload and try again.'); return; }
         await loadProject(newProject.id);
+        setUnlockedProjectId(newProject.id);
         setShowProjectSelector(false);
       } catch (error) {
         alert('Could not open the new workspace: ' + (error instanceof Error ? error.message : String(error)));
@@ -631,7 +699,7 @@ const App: React.FC = () => {
             {session?.mode !== 'kjx' && (
               <button
                 type="button"
-                onClick={() => isEditMode ? void logoutAdmin() : setShowAdminLogin(true)}
+                onClick={() => isEditMode ? void handleLogoutAdmin() : setShowAdminLogin(true)}
                 title={isEditMode ? 'Sign out of the administrator session' : 'Administrator permission required'}
                 aria-pressed={isEditMode}
                 data-admin-session={isEditMode ? 'admin' : 'reviewer'}
@@ -692,7 +760,7 @@ const App: React.FC = () => {
             )}
             {activeTab === 'tracker' && (
               <Suspense fallback={<LazyTabFallback />}>
-                <ReviewTracker />
+                <ReviewTracker onLogoutAdmin={handleLogoutAdmin} />
               </Suspense>
             )}
           </div>

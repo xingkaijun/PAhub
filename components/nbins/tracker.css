@@ -72,6 +72,35 @@
   color: #ffffff;
 }
 
+.paTrackerSelect {
+  flex-shrink: 0;
+}
+
+.paTrackerSendLimit {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid var(--nb-line);
+  border-radius: var(--nb-radius-pill);
+  background: var(--nb-card-soft);
+  color: var(--nb-ink-2);
+  font-family: var(--nb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.paTrackerSendLimitWarning {
+  flex-basis: 100%;
+  padding: 5px 9px;
+  border: 1px solid rgba(174, 58, 51, 0.32);
+  border-radius: var(--nb-radius-sm);
+  background: var(--nb-st-danger-bg);
+  color: var(--nb-st-danger);
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .paTrackerAlert {
   display: flex;
   align-items: center;

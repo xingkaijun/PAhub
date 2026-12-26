@@ -345,7 +345,7 @@
         throw new Error('Sign-in required');
       }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'API Error');
+      if (!res.ok) { const error = new Error(data.error || 'API Error'); error.data = data; throw error; }
       return data;
     }
 
@@ -682,7 +682,7 @@
     }
 
     function importFullDb() {
-      if (!confirm('Importing overwrites projects with the same ID in the database. Continue?')) return;
+      if (!confirm('Importing overwrites projects with the same ID in the database. Back up the data directory first. Any mismatch against live PCF-managed fields or live PCF drawings missing from the snapshot is rejected (409). Continue?')) return;
       document.getElementById('importFileInput').click();
     }
 
@@ -702,7 +702,8 @@
         // 刷新侧边栏
         init();
       } catch (e) {
-        alert('Import failed: ' + e.message);
+        const details = Array.isArray(e.data?.conflicts) ? e.data.conflicts.map(c => `${c.projectId}/${c.id}: ${c.fields.join(', ')}`).join('\n') : '';
+        alert('Import failed: ' + e.message + (details ? '\n\n' + details : ''));
       } finally {
         event.target.value = '';
       }

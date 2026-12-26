@@ -100,7 +100,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <p>头像、姓名和下拉勾选来自同一解析结果：优先账号 ID，唯一姓名兼容旧数据；同一人的 ID／姓名不重复显示。无法解析的 UUID 显示 <b>Unknown reviewer</b>，请项目管理人员重新分配正确账号，不要把 UUID 当姓名或手工猜测重名身份。</p>
 <h3 id="kjx-tracker">Tracker：本人勾选与代勾审计</h3>
 <p>reviewer 只能勾／取消自己实际被分配的账号那一栏。无权栏位置灰并提示 Only this reviewer or a project manager can change this mark。项目成员 manager 和 admin 可替任一已分配人员勾／取消；服务端同时记录实际操作人 Actor 与被操作人员 subjectId。viewer 不能勾选。旧负责人若只存姓名，须先改为正确 kjx 账号 ID 才能本人勾选。</p>
-<p>Ready 表示各负责人都完成，不等于已发出。manager／admin 的 Send All 按确认流程更新状态并打包；APR 为手动标记，不从 PCF 自动继承。船厂导出本身不改变状态，导回回复仅将 Waiting Reply 转回 Reviewing，其他状态不自动改变。</p>
+<p>Ready 表示各负责人都完成，不等于已发出。manager／admin 的 Send All 每批最多 <b>100 张</b>（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，不自动拆分，超过 100 时前端禁用且服务端整批零写入）；提交时由服务端原子校验版本、轮次、Reviewing 状态、非空责任人及全部完成／APR 状态，任一失效返回 409 且不改数据。成功后自动打包；提交未确认时点 <b>Retry Send</b> 按原批次 ID 幂等重放，打包失败时点 <b>Download Again</b> 重新下载该批次；点 <b>Discard Batch</b> 会先问服务端，已提交的批次改为下载归档，未提交的批次作废其 ID；重试返回 403 时批次保留。旧版已生成的超 100 张归档仅保留只读重下载；旧版超 100 张且从未打包的批次按每包 100 张拆成多个 ZIP 下载。进入新审图轮次会清空上一轮签核与 APR，过期页面的签核写入返回 409；批量撤销可在新轮无签核时还原原签核。APR 为手动标记，不从 PCF 自动继承。船厂导出本身不改变状态，导回回复仅将 Waiting Reply 转回 Reviewing，其他状态不自动改变。</p>
 <h3 id="kjx-team">Config、Team Setup 和专业默认人员</h3>
 <ol class="steps">
 <li><div><h3>进入成员项目的 Config 或 Team Setup</h3><p>manager／admin 可管理本项目人员。Config 可改常规项目设置；reviewer／viewer 看不到可编辑的 Config。Local Backup、Fix Deadline 及后台权限没有因此开放给 manager。</p></div></li>
@@ -111,13 +111,13 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 </ol>
 <h3 id="kjx-saving">自动保存、权限拒绝和 Daily Log</h3>
 <p>常规项目脏数据每 15 分钟自动保存一次，状态栏显示下次自动保存时间，Save Now 立即保存；保存不遮挡或打断编辑。隐藏页面/pagehide 尽力保存，保留关闭提醒与切换项目前先保存的阻止策略。失败以 3–60 秒退避独立重试；回读失败标“待确认”并保留待同步。本地存储满/禁用会告警，请保持页面打开并 Save Now。kjx 托管 PCF 同为 15 分钟，保留手动保存、离开提醒及 IndexedDB 恢复。Data Management 在 kjx 不再显示 Save to Cloud、Cloud Fetch、Local Restore。不要把输入完成或“正在自动保存”当作服务器已确认；查看待同步提示、成功结果或重新读取。</p>
-<p>无权限字段从一开始只读，不应产生本地修改。如果权限在编辑后变化、服务端返回 403，项目乐观修改会回滚到服务器值或编辑前快照、清除待同步标记，并提示无权限；<b>这次未获准的修改不会保留在浏览器待提交队列</b>。网络故障和 409 并发冲突另按页面提示处理，不等同于权限拒绝。</p>
+<p>无权限字段从一开始只读，不应产生本地修改。如果权限在编辑后变化、服务端返回 403，项目乐观修改会回滚到服务器值或编辑前快照、清除待同步标记，并提示无权限；<b>这次未获准的修改不会保留在浏览器待提交队列</b>。网络故障和 409 并发冲突另按页面提示处理，不等同于权限拒绝。并发保存时，<code>disciplineDefaults</code> 与 <code>defaultAssignees</code> 在 409 或在途编辑回包时按专业仅重放本地真正改过的条目，不覆盖他人修改的其他专业；批量新增后保存期间继续编辑的图纸会在创建回执中补上服务端版本号和旧值基线（缺失基线时先回读比对）。</p>
 <p>kjx Daily Log 只保留 Server，默认 Raw entries；Refresh 手动刷新，本项目 SSE 变更节流刷新；Load more 每页 500 条，不再 2000 条截断（导出仅含已加载记录）。Merged consecutive 只合并同日同一人同一图纸的相邻意见事件，中间其他人/图纸/状态修改会断开，未知操作人不合并。Server 查看实际落库记录；Actor 可选 All 或操作人，Copy／CSV／PDF 包含 Actor。旧日志、legacy 或没有请求用户的系统记录显示 “—”。导入船厂回复记 Builder Reply 行，计数没变也有记录。Tracker 勾选显示 In progress，Failed — Retry 保留原意图；回执丢失时以回读结果为准。</p>
 <h3 id="kjx-backup">Data Management、备份与项目删除</h3>
 <ul>
 <li><b>Local Backup：</b>仅 admin，下载当前单项目离线备份（包括项目数据与 Tracker）；不是完整服务器灾备，也不包含全部 PCF 文件、历史和交换基线。</li>
 <li><b>Fix Deadline：</b>仅 admin，确认后重算 Reviewing 图纸期限并走自动保存。提示正在保存后仍要等待成功；不需要再点已移除的 Save to Cloud。</li>
-<li><b>全库 JSON：</b>admin 可在管理后台（常称“/admin 后台”，PAhub 实际入口为 <a href="/api/admin"><code>/api/admin</code></a>）导出 JSON，包含该后台导出支持的全部项目数据；这不是 SQLite／PCF 全数据目录快照。完整灾备与恢复由运维按备份流程处理。</li>
+<li><b>全库 JSON：</b>admin 可在管理后台（常称“/admin 后台”，PAhub 实际入口为 <a href="/api/admin"><code>/api/admin</code></a>）导出或导入 JSON，包含该后台导出支持的全部项目数据；这不是 SQLite／PCF 全数据目录快照。导入时非 PCF 图纸忠实恢复状态、轮次、截止日和历史（不触发推进轮次）；任何与当前权威 PCF 托管字段不一致的条目或快照中缺失的现有 PCF 图纸都会在预检直接返回 409 且整批零写入。完整灾备与恢复由运维按备份流程处理。</li>
 <li><b>Local Restore：</b>kjx 无此本地恢复入口；不要用旧截图里的按钮恢复线上项目。需要恢复时联系管理员核对备份和影响。</li>
 <li><b>删除项目：</b>当前没有正式的用户项目删除功能，请联系管理员，不要将删除 reviewer 或删除图纸误认为删除项目。</li>
 </ul>
@@ -143,7 +143,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <thead><tr><th>状态变化</th><th>系统自动做的事</th></tr></thead>
 <tbody>
 <tr><td>任何状态 → Reviewing</td><td>按周期算截止日，只算工作日，跳过周末和节假日，按北京时间算</td></tr>
-<tr><td>Waiting Reply → Reviewing</td><td>轮次加一：A→B→…→Z→AA；PCF 里同时开出新一轮</td></tr>
+<tr><td>Waiting Reply → Reviewing</td><td>轮次加一：A→B→…→Z→AA；PCF 里同时开出新一轮；进入新轮次时自动清空上一轮签核与 APR（批量撤销可在新轮无签核时恢复；过期页面的旧轮次签核写入返回 409）</td></tr>
 <tr><td>离开 Reviewing</td><td>清掉截止日</td></tr>
 <tr><td>周期设置</td><td>A 轮默认 14 个工作日，之后每轮默认 7 个，在 Config 里改</td></tr>
 </tbody></table></div>
@@ -316,18 +316,18 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <tr><td>In Progress (N)</td><td>还没审完的图纸</td></tr>
 <tr><td>图纸标题</td><td>点它打开在线 PCF；过期的截止日显示红色</td></tr>
 </tbody></table></div>
-<h3>Send All 一键发送 <span class="tag">看代码推断</span></h3>
+<h3>Send All 一键发送</h3>
 <ol class="steps">
-<li><div><h3>把要发的图纸审完</h3><p>所有审图人都在 Tracker 勾了完成，图纸进入 Ready Drawings。要直接批准的，先点 APR。</p></div></li>
-<li><div><h3>点 Send All</h3><p>弹出确认：“Update the status of N Ready drawing(s): • a → Approved • w → Waiting Reply. After sending, a builder PCF archive for p drawing(s) downloads automatically (x without a PCF will be skipped). Continue?”。只有点了 APR 的转 Approved，其余全部转 Waiting Reply；压缩包里包括这些 Ready 图纸中所有有 PCF 的。</p></div></li>
-<li><div><h3>等它跑完</h3><p>按钮依次显示 Sending...、Verifying...、Packing...：先保存状态、清掉这些图纸的勾选和 APR，再从服务器回读核对，最后下载一个压缩包，里面是每张图纸的船厂版 HTML。</p></div></li>
-<li><div><h3>发邮件</h3><p>把压缩包发给船厂。压缩包没保存好，点顶部的 Download Again 重新生成。</p></div></li>
+<li><div><h3>把要发的图纸审完并确认数量</h3><p>所有审图人都在 Tracker 勾了完成，图纸进入 Ready Drawings。要直接批准的，先点 APR。每批最多 <b>100 张</b>（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，<b>不自动拆分</b>，也不自动截取前 100 张）。界面显示 <code>N / 100 selected</code>，可用每行复选框或筛选缩小本批范围；超过 100 张时按钮禁用且服务端整批零写入。</p></div></li>
+<li><div><h3>点 Send All</h3><p>先等待签核保存完成并保存待提交改动，再读取一次 PCF /index 计算打包数量，同时复核候选集、版本、轮次、负责人、完成勾选和 APR。弹出确认：“Update the status of N Ready drawing(s) (N/100 limit): • a → Approved • w → Waiting Reply. After sending, a builder PCF archive for p drawing(s) downloads automatically (x without a PCF will be skipped). Continue?”。</p></div></li>
+<li><div><h3>原子提交并打包</h3><p><b>Send All</b> 按钮依次显示 <code>Saving...</code>、<code>Sending...</code>，打包下载阶段由 <b>Retry Send</b>／<b>Download Again</b> 按钮显示 <code>Packing...</code>：先调用专用接口 <code>POST /api/projects/:id/send-all</code>，在同一事务内复核每张图的版本、轮次、Reviewing 状态、非空责任人、完成勾选和 APR；任一行失效即返回 409 且整批零写入。提交成功后才下载包含船厂版 HTML 和 <code>manifest.csv</code> 的压缩包。</p></div></li>
+<li><div><h3>发邮件或按原批次重试</h3><p>把压缩包发给船厂。批次信息按项目和账号保存在当前浏览器，刷新页面后仍可恢复：提交结果未确认时点 <b>Retry Send</b> 用同一批次 ID 幂等重放，不会重复推进状态；提交成功但打包失败时点 <b>Download Again</b> 重新下载。旧版已生成的超 100 张归档仅保留只读重下载，旧页面发出的超 100 张 PATCH 会被 400 整批拒绝。</p></div></li>
 </ol>
 <ul>
-<li><b>“Statuses were updated locally, but saving to the server failed. Click Save Now to retry.”：</b>状态只改在本地，没存到服务器。点右下角 Unsaved Changes 卡片上的 Save Now 重试（失败后按 3–60 秒退避重试；正常自动保存仍是 15 分钟）。</li>
-<li><b>“Saved, but the server write check failed …”：</b>点 Refresh 核对状态，需要时再点 Save Now。</li>
-<li><b>“Statuses were sent, but the archive download failed …”：</b>状态已经改了，点 Download Again 再下一次，或点 Dismiss 关掉提示。</li>
-<li><b>没有 PCF 的图纸：</b>状态照改，但不进压缩包。</li>
+<li><b>“Send All was not applied because the ready selection changed …”：</b>提交前有人撤回完成勾选、改派、改 APR 或改了轮次/版本；整批未写入，界面会刷新受影响图纸供复核后再试。</li>
+<li><b>“Send All could not be confirmed …”：</b>网络中断或响应丢失；批次保留，点 <b>Retry Send</b> 用原批次 ID 幂等重试。</li>
+<li><b>“Statuses were sent, but the archive download failed …”：</b>状态已经提交，点 <b>Download Again</b> 再下一次，或点 Dismiss 关掉提示。</li>
+<li><b>没有 PCF 的图纸：</b>同样计入 100 张上限，状态照改，但不进压缩包（manifest.csv 注明 skipped）。</li>
 </ul>
 
 <h2 id="comments">Comments 意见总表</h2>
@@ -579,7 +579,8 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <li><b>改的是不同字段：</b>比如一个人改标题、另一个改专业，两边都保留，不提示。</li>
 <li><b>改的是同一字段：</b>后保存的人这一批一条都不写入，页面顶部出现黄色提示条，例如 “Save conflict: DW-A-001 (Version) changed by someone else first. Nothing was saved this time. …”。</li>
 <li><b>冲突后的处理：</b>冲突的字段换成服务器上的最新值，你其他没冲突的改动保留，下次自动保存时再发。看一下换回来的值，需要的话重新改。</li>
-<li><b>项目设置冲突：</b>提示写 “Save conflict: project settings (Round A Cycle) changed by someone else first …”；专业负责人按专业分别比较。</li>
+<li><b>项目设置冲突：</b>提示写 “Save conflict: project settings (Round A Cycle) changed by someone else first …”；<code>disciplineDefaults</code> 与 <code>defaultAssignees</code> 在 409 或在途编辑回包时按专业仅重放本地真正改过的条目（含清空/删除），保留他人修改的其他专业。</li>
+<li><b>新建图纸基线保护：</b>批量新增后首次创建尚未返回时继续编辑的图纸，会在创建回执中为仍待保存字段补上服务端版本号和确认值作为基线；若缺少可靠版本，先回读比对再写入，避免覆盖他人更新。</li>
 <li><b>旧页面不受保护：</b>平台更新后，还开着旧页面没刷新的人保存时仍会直接覆盖。更新后让大家刷新一下。</li>
 </ul>
 <figure class="shot"><img src="/manual/img/banner-1.jpg" loading="lazy" decoding="async" alt="黄色保存冲突提示条"><figcaption>黄色保存冲突提示条（第 2 轮测试时在真浏览器里截的）</figcaption></figure>
@@ -664,7 +665,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <li><b>Dashboard：</b>概览。</li>
 <li><b>D1 控制台：</b>按表浏览数据库，可以添加行、编辑、删（软删除），分页。直接改库绕过了前端的所有检查，尽量少用。</li>
 <li><b>SQL：</b>只能查询，每次用只读连接执行，写入和建表语句会被拒绝。</li>
-<li><b>导出整库 / 导入整库：</b>导入前会问 “Importing overwrites projects with the same ID in the database. Continue?”。</li>
+<li><b>导出整库 / 导入整库：</b>导入前提示先备份完整数据目录，并会问 “Importing overwrites projects with the same ID in the database. Back up the data directory first. Any mismatch against live PCF-managed fields or live PCF drawings missing from the snapshot is rejected (409). Continue?”。导入时非 PCF 图纸按快照忠实恢复状态、轮次、截止日与历史（不触发推进轮次，校验不一致则回滚）；任何与当前权威 PCF 托管字段不一致的条目或快照中缺失的现有 PCF 图纸，预检都会直接返回 409 <code>IMPORT_CONFLICT</code> 并列出冲突项，整批零写入。</li>
 </ul>
 
 <h2 id="faq">小技巧和常见问题</h2>

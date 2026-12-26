@@ -9,6 +9,8 @@ import type { Drawing, Project } from '../../types';
 const initial = { id: 'd', customId: '001', drawingNo: 'D1', title: 'original', discipline: 'Hull', assignees: ['A'], status: 'Waiting Reply', currentRound: 'AA', version: 'old', manualCommentsCount: 1, manualOpenCommentsCount: 1, logs: [], remarks: [], statusHistory: [] } as Drawing;
 async function storeFixture() {
   const { useStore } = await import('../../store');
+  // The fixture drawing has no rev, so saves read it back first; the server has no copy of it yet.
+  projectsApi.loadDrawings = async () => ({ drawings: [], reviewTracker: {} } as any);
   useStore.setState({ activeProjectId: 'p', isEditMode: false, data: { ...useStore.getState().data, projects: [{ id: 'p', name: 'P', conf: { reviewers: [], disciplineDefaults: {}, roundACycle: 14, otherRoundsCycle: 7, holidays: [] }, drawings: [{ ...initial }] } as Project] }, _dirtyDrawingIds: new Set(), _dirtyDrawingFields: {}, _deletedDrawingIds: new Set(), _dirtyConf: false, _dirtyTracker: false, _dirtyTrackerDrawingIds: new Set(), isLoading: false });
   return useStore;
 }

@@ -142,14 +142,24 @@ try {
   assert.equal(await page.locator('.comments-register-page select').first().evaluate(el => getComputedStyle(el).backgroundColor), lightBackground, 'Comments page follows the global theme, not the OS dark scheme');
   await page.emulateMedia({ colorScheme: 'light' });
 
+  const statusCardGrid = page.locator('section[aria-label="Comment status filter cards"]');
+  const openStatusCard = statusCardGrid.getByRole('button', { name: /^Open\b/ });
+  const openStatusPromise = page.waitForResponse(response => {
+    const url = new URL(response.url()); return url.pathname === '/api/projects/' + projectId + '/comments' && url.searchParams.get('commentStatus') === 'open';
+  });
+  await openStatusCard.click();
+  const openOnly = await (await openStatusPromise).json();
+  assert.equal(openOnly.comments.length, 3, 'Open status card excludes the closed comment');
+  assert.equal(openOnly.comments.some(item => item.commentId === closed.commentId), false);
+  await page.waitForFunction(() => document.querySelector('section[aria-label="Comments register"]')?.getAttribute('aria-busy') === 'false');
+  assert.equal(await openStatusCard.getAttribute('aria-pressed'), 'true');
   await page.getByLabel('Discipline', { exact: true }).selectOption('Hull');
   await page.getByLabel('Drawing status', { exact: true }).selectOption('Under Review');
-  await page.getByLabel('Comment status', { exact: true }).selectOption('open');
   await page.getByLabel('Latest round', { exact: true }).selectOption('2');
   await page.getByLabel('Tag', { exact: true }).selectOption('Safety');
   await page.getByLabel('Search all round text', { exact: true }).fill('Phase9');
   const filteredPromise = page.waitForResponse(response => {
-    const url = new URL(response.url()); return url.pathname === '/api/projects/' + projectId + '/comments' && url.searchParams.get('discipline') === 'Hull';
+    const url = new URL(response.url()); return url.pathname === '/api/projects/' + projectId + '/comments' && url.searchParams.get('discipline') === 'Hull' && url.searchParams.get('commentStatus') === 'open';
   });
   await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
   const filtered = await (await filteredPromise).json();
@@ -173,7 +183,7 @@ try {
   const commentLink = register.getByRole('link', { name: 'Open comment 1 for ' + hullNo, exact: true });
   console.log('Focused-PCF row link:', await commentLink.getAttribute('href'));
   const popupPromise = page.waitForEvent('popup');
-  await commentLink.locator('xpath=ancestor::tr').getByRole('cell').nth(1).click();
+  await commentLink.click();
   const popup = await popupPromise;
   await popup.waitForLoadState('domcontentloaded');
   assert.equal(new URL(popup.url()).pathname, '/pcf/' + projectId + '/' + hullId);
@@ -225,16 +235,16 @@ try {
   assert.equal(nextResult.pagination.page, 2); assert.equal(nextResult.comments.length, 9);
   const firstPageIds = new Set(resetResult.comments.map(item => item.commentId));
   assert.ok(nextResult.comments.every(item => !firstPageIds.has(item.commentId)));
-  await register.getByText('26–34 of 34 comments', { exact: true }).waitFor();
+  await register.getByText('26–34 of 34', { exact: true }).waitFor();
   assert.equal(await register.locator('tbody tr').count(), 9);
   assert.equal(await page.getByRole('button', { name: 'Next page' }).isDisabled(), true);
   const listUrl = url => url.pathname === listPath;
   await page.route(listUrl, route => route.abort('failed'), { times: 1 });
   await page.getByRole('button', { name: 'Previous page' }).click();
   await page.getByText('Showing the previous successful results.', { exact: false }).waitFor();
-  assert.equal(await register.getByText('26–34 of 34 comments', { exact: true }).count(), 1);
+  assert.equal(await register.getByText('26–34 of 34', { exact: true }).count(), 1);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await register.getByText('1–25 of 34 comments', { exact: true }).waitFor();
+  await register.getByText('1–25 of 34', { exact: true }).waitFor();
   const paged = await context.newPage();
   await paged.goto(origin + '/pcf/' + projectId + '/' + pagedId + '#comment=' + pagedRows[29].commentId);
   await paged.locator('[data-comment-focus="true"]').waitFor();

@@ -4,7 +4,8 @@ import type { PresenceSlice, SliceCreator } from './types';
 export const createPresenceSlice: SliceCreator<PresenceSlice> = (set, get) => ({
   pcfPresence: {},
   refreshPcfPresence: async (projectId: string) => {
-    if (import.meta.env.MODE !== 'hub')
+    // Only the active, loaded project may ask for presence: never probe a project that is still locked or loading.
+    if (import.meta.env.MODE !== 'hub' || get().activeProjectId !== projectId || get().isLoading)
       return;
     try {
       const result = await pcfApi.refreshPresence(projectId);

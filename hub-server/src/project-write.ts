@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { drawingConflict, writeDrawingLocked } from './drawing-write.ts';
+import { drawingConflict, snapshotPcfConflicts, writeDrawingLocked, type SnapshotConflict } from './drawing-write.ts';
 import { readDrawing } from './drawing-revision.ts';
 import type { PcfStorage } from './pcf-storage.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
@@ -16,10 +16,11 @@ import {saveReceiptKey,replaySave,recordSave} from './project-save-receipts.ts';
 import type { NbwShips, LinkFailure, ShipLinkWarning } from './nbw-ships.ts';
 import { hasPermission } from './capabilities.ts';
 import {auditTracker} from './tracker-auth.ts';
+import { assertTrackerRounds } from './round-signoffs.ts';
 import {requireProjectAccess,saveProjectRoster,projectRoster,canAccessProject} from './project-membership.ts';
 
 export type RecordValue = Record<string, any>;
-export type Verification = { ok: boolean; checked: number; mismatched: { id: string; customId?: string; fields: string[] }[]; error?: string };
+export type Verification = { ok: boolean; checked: number; mismatched: { id: string; customId?: string; fields: string[] }[]; error?: string; conflicts?: SnapshotConflict[] };
 const skipped = (): Verification => ({ ok: true, checked: 0, mismatched: [] });
 
 function findDuplicateCustomIds(
@@ -196,9 +197,64 @@ export class ProjectWriter {
     return [...ids, ...this.storage.db.prepare('SELECT id FROM drawings WHERE project_id=?').all(projectId).map(row => String(row.id))];
   }
 
+  private trackerDiffers(db: DatabaseSync, projectId: string, drawingId: string, incoming: unknown): boolean {
+    const normalize = (entries: Record<string, any>) => JSON.stringify(
+      Object.entries(entries)
+        .map(([reviewer, info]) => [String(reviewer), booleanValue(info?.done) ? 1 : 0, info?.doneAt ? String(info.doneAt) : null] as const)
+        .filter(([, done, doneAt]) => done !== 0 || doneAt !== null)
+        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+    );
+    const live: Record<string, { done: number; doneAt: string | null }> = {};
+    for (const row of db.prepare('SELECT reviewer_id,done,done_at FROM review_tracker WHERE project_id=? AND drawing_id=? AND IFNULL(_deleted,0)!=1').all(projectId, drawingId)) {
+      live[String(row.reviewer_id)] = { done: Number(row.done), doneAt: row.done_at == null ? null : String(row.done_at) };
+    }
+    if (incoming === undefined || incoming === null) return normalize({}) !== normalize(live);
+    if (typeof incoming !== 'object' || Array.isArray(incoming)) return false;
+    return normalize(incoming as Record<string, any>) !== normalize(live);
+  }
+
+  private missingLivePcfDrawings(db: DatabaseSync, projectId: string, incomingIds: ReadonlySet<string>) {
+    const missing: Array<{ projectId: string; id: string; customId?: string; fields: string[] }> = [];
+    for (const row of db.prepare(`SELECT p.drawing_id,d.custom_id FROM pcf_index p JOIN drawings d ON d.project_id=p.project_id AND d.id=p.drawing_id WHERE p.project_id=? AND IFNULL(d._deleted,0)!=1`).all(projectId)) {
+      const id = String(row.drawing_id);
+      if (incomingIds.has(id)) continue;
+      missing.push({ projectId, id, customId: row.custom_id ? String(row.custom_id) : undefined, fields: ['missingFromSnapshot'] });
+    }
+    return missing;
+  }
+
+  // Admin preflight: reject stale PCF snapshots or missing live PCF drawings before any write instead of
+  // forcing old-round workflow fields onto the authoritative PCF round or orphaning pcf_index rows.
+  preflightImport(entries: unknown[]): Array<{ projectId: string; id: string; customId?: string; fields: string[] }> {
+    const db = this.storage.db, conflicts: Array<{ projectId: string; id: string; customId?: string; fields: string[] }> = [];
+    for (const entry of entries as any[]) {
+      const project = entry?.project, tracker = entry?.reviewTracker;
+      if (!project || typeof project.id !== 'string' || !Array.isArray(project.drawings)) continue;
+      let projectId: string;
+      try { projectId = safeId(project.id); } catch { continue; }
+      const incomingIds = new Set<string>();
+      for (const drawing of project.drawings) {
+        if (!drawing || typeof drawing !== 'object' || typeof drawing.id !== 'string') continue;
+        let id: string;
+        try { id = safeId(drawing.id); } catch { continue; }
+        incomingIds.add(id);
+        try {
+          const fields = snapshotPcfConflicts(db, projectId, drawing);
+          const hasPcf = !!db.prepare('SELECT 1 FROM pcf_index WHERE project_id=? AND drawing_id=?').get(projectId, id);
+          const incoming = tracker && typeof tracker === 'object' ? tracker[drawing.id] : null;
+          if (hasPcf && this.trackerDiffers(db, projectId, id, incoming) && !fields.includes('reviewTracker')) fields.push('reviewTracker');
+          if (!fields.length) continue;
+          conflicts.push({ projectId, id, customId: typeof drawing.customId === 'string' ? drawing.customId : undefined, fields });
+        } catch { continue; }
+      }
+      conflicts.push(...this.missingLivePcfDrawings(db, projectId, incomingIds));
+    }
+    return conflicts;
+  }
+
   // Online restore is an all-or-nothing batch, unlike replaying individual
   // project replaces. A bad row in any project must not affect the live data.
-  async importProjects(entries: unknown[], onSuccess: (imported: number) => void): Promise<number> {
+  async importProjects(entries: unknown[], onSuccess: (imported: number) => void, rejectPcfConflicts = false): Promise<number> {
     const db = this.storage.db, ids = new Set<string>(), projectIds = new Set<string>();
     const projects = entries.map((value: any) => {
       const p = value?.project, tracker = value?.reviewTracker ?? {};
@@ -224,8 +280,13 @@ export class ProjectWriter {
           if (owner && owner.project_id !== projectId) fail('An imported drawing belongs to another project',409);
         }
         for (const {projectId,project,tracker} of projects) {
-          const result = this.saveLocked(projectId,project,tracker,'import',hooks);
+          const result = this.saveLocked(projectId,project,tracker,'import',hooks,rejectPcfConflicts);
           if (!result.ok) fail('Project import verification failed for ' + projectId,409);
+          if (rejectPcfConflicts && result.conflicts?.length) {
+            throw Object.assign(new Error('Import conflicts with PCF-managed fields; nothing was imported'), {
+              status: 409, body: { code: 'IMPORT_CONFLICT', conflicts: result.conflicts.map(conflict => ({ projectId, ...conflict })) },
+            });
+          }
         }
         onSuccess(projects.length);
         return projects.length;
@@ -234,25 +295,52 @@ export class ProjectWriter {
     return run(0);
   }
 
-  private saveLocked(projectId: string, project: RecordValue, tracker: RecordValue, source: string, hooks: CommitHooks): Verification {
+  private saveLocked(projectId: string, project: RecordValue, tracker: RecordValue, source: string, hooks: CommitHooks, rejectPcfConflicts = false): Verification {
     const db = this.storage.db;
+    const valid = new Set<string>(project.drawings.map((d: RecordValue) => String(d.id)));
+    const conflicts: SnapshotConflict[] = [];
+    if (rejectPcfConflicts) {
+      for (const missing of this.missingLivePcfDrawings(db, projectId, valid)) {
+        conflicts.push({ id: missing.id, customId: missing.customId, fields: missing.fields });
+      }
+      if (conflicts.length) return { ok: true, checked: 0, mismatched: [], conflicts };
+    }
     db.prepare("INSERT INTO projects(id,name,storage_path,last_updated) VALUES(?,?,?,datetime('now')) ON CONFLICT(id) DO UPDATE SET name=excluded.name,storage_path=excluded.storage_path,last_updated=excluded.last_updated").run(projectId,String(project.name || projectId),String(project.storagePath || ''));
-    const valid = new Set(project.drawings.map((d: RecordValue) => String(d.id)));
     for (const row of db.prepare('SELECT id FROM drawings WHERE project_id=?').all(projectId)) if (!valid.has(String(row.id))) this.removeLocked(projectId,String(row.id),hooks);
     if (project.conf) this.configuration(projectId,project.conf,true,hooks);
     const written: RecordValue[] = [];
-    for (const drawing of project.drawings) written.push(writeDrawingLocked(this.storage,this.realtime,projectId,{...drawing,id:safeId(drawing.id || randomUUID())},source,hooks));
+    for (const drawing of project.drawings) {
+      const result = writeDrawingLocked(this.storage,this.realtime,projectId,{...drawing,id:safeId(drawing.id || randomUUID())},source,hooks);
+      written.push(result);
+      if (Array.isArray(result.__conflicts) && result.__conflicts.length) conflicts.push({ id: String(result.id), customId: result.customId || undefined, fields: result.__conflicts });
+    }
+    const conflictById = new Map(conflicts.map(conflict => [conflict.id, conflict]));
     const sanitized: RecordValue = {};
     for (const drawing of project.drawings) {
-      const incoming = tracker?.[drawing.id]; if (!incoming || typeof incoming !== 'object') continue;
+      const id = String(drawing.id);
+      const hasPcf = !!db.prepare('SELECT 1 FROM pcf_index WHERE project_id=? AND drawing_id=?').get(projectId, id);
+      const incoming = tracker?.[id];
+      const trackerChanged = hasPcf && this.trackerDiffers(db, projectId, id, incoming);
+      // A stale PCF snapshot (or differing PCF tracker/APR) must not replace the live round's tracker/APR.
+      if (conflictById.has(id) || trackerChanged) {
+        if (trackerChanged) {
+          const conflict: SnapshotConflict = conflictById.get(id) || { id, customId: typeof drawing.customId === 'string' ? drawing.customId : undefined, fields: [] };
+          if (!conflict.fields.includes('reviewTracker')) conflict.fields.push('reviewTracker');
+          if (!conflictById.has(id)) { conflicts.push(conflict); conflictById.set(id, conflict); }
+        }
+        continue;
+      }
+      if (!incoming || typeof incoming !== 'object') continue;
       const allowed = new Set([...(drawing.assignees || []).map(String),'__approved__']);
       const entry = Object.fromEntries(Object.entries(incoming).filter(([reviewer]) => allowed.has(reviewer)));
-      if (Object.keys(entry).length) sanitized[drawing.id] = entry;
+      if (Object.keys(entry).length) sanitized[id] = entry;
     }
     db.prepare('DELETE FROM review_tracker WHERE project_id=? AND drawing_id NOT IN (SELECT id FROM drawings WHERE project_id=?)').run(projectId,projectId);
-    const fullTracker = Object.fromEntries(project.drawings.filter((d: RecordValue) => d.id).map((d: RecordValue) => [d.id,sanitized[d.id] || {}]));
+    const fullTracker = Object.fromEntries(project.drawings.filter((d: RecordValue) => d.id && !conflictById.has(String(d.id))).map((d: RecordValue) => [d.id,sanitized[d.id] || {}]));
     writeTracker(db,projectId,fullTracker,true,this.realtime,hooks);
-    return verifyProjectWrite(db,projectId,written,sanitized);
+    const verification = verifyProjectWrite(db,projectId,written,sanitized);
+    if (!verification.ok) fail('Project import verification failed for ' + projectId + ': ' + verification.mismatched.map(m => m.id + '[' + m.fields.join(',') + ']').join('; '), 409);
+    return conflicts.length ? { ...verification, conflicts } : verification;
   }
   async patch(projectId: string, body: RecordValue, user?: RequestUser) {
     safeId(projectId);
@@ -308,6 +396,14 @@ export class ProjectWriter {
           new Error(`Duplicate drawing ID: ${duplicateCustomIds.map(d => d.customId).join(', ')}`),
           { status: 409, body: { code: 'DUPLICATE_CUSTOM_ID', duplicates: duplicateCustomIds } },
         );
+      }
+      // Sign-offs that travel with a PATCH are bound to the round the page loaded, exactly like the
+      // round-scoped tracker PUT: a stale round rejects the whole batch before anything is written.
+      if (body.trackerRounds !== undefined) {
+        const tracker = body.reviewTracker && typeof body.reviewTracker === 'object' && !Array.isArray(body.reviewTracker) ? body.reviewTracker : {};
+        const rounds = body.trackerRounds;
+        if (!rounds || typeof rounds !== 'object' || Array.isArray(rounds)) fail('Invalid expected review rounds');
+        assertTrackerRounds(db, projectId, Object.fromEntries(Object.entries(tracker).filter(([id]) => Object.hasOwn(rounds, id))), rounds);
       }
       for (const id of deleted) this.removeLocked(projectId,id,hooks);
       // Legacy delta response counted only the final tracker/timestamp group:
