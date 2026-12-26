@@ -760,7 +760,7 @@ const App: React.FC = () => {
             )}
             {activeTab === 'tracker' && (
               <Suspense fallback={<LazyTabFallback />}>
-                <ReviewTracker />
+                <ReviewTracker onLogoutAdmin={handleLogoutAdmin} />
               </Suspense>
             )}
           </div>

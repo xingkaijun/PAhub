@@ -38,6 +38,7 @@ import { mergeProjectPreservingDirty } from '../lib/merge-project';
 import { SAVE_TIMEOUT_MS, withSaveTimeout } from '../lib/save-control';
 import { MAX_SEND_ALL_DRAWINGS, type SendAllRow } from '../lib/send-all';
 import {
+  legacyArchiveChunks,
   readStoredSendBatch,
   sameSendAllRows,
   validateSendAllRows,
@@ -151,7 +152,12 @@ function sameDrawingOrder(left: Drawing[], right: Drawing[]) {
   return left.length === right.length && left.every((drawing, index) => drawing.id === right[index]?.id);
 }
 
-export const ReviewTracker: React.FC = () => {
+export interface ReviewTrackerProps {
+  /** App-level logout that also re-locks password-protected projects; falls back to the store action. */
+  onLogoutAdmin?: () => void | Promise<void>;
+}
+
+export const ReviewTracker: React.FC<ReviewTrackerProps> = ({ onLogoutAdmin }) => {
   const toast = useToast();
   const session = useStore(state => state.session);
   const can = useStore(state => state.can);
@@ -423,7 +429,13 @@ export const ReviewTracker: React.FC = () => {
       const status = error instanceof ApiError ? error.status : typeof error?.status === 'number' ? error.status : undefined;
       const timedOut = error?.name === 'TimeoutError';
       const reason = timedOut ? 'the request timed out; confirmation is unknown' : error?.message || 'unknown error';
-      if (status === 400 || status === 403 || status === 404 || status === 409) {
+      // 400/404/409 are only returned before anything is committed. 403 is not: access can be revoked
+      // after the batch committed, so the batch is kept and only an explicit, server-checked Discard clears it.
+      if (status === 403) {
+        if (useStore.getState().activeProjectId === batch.projectId) {
+          setPackError('Send All was refused: ' + reason + '. The batch was kept because it may already have been sent; sign in with the original account and click Retry Send, or Discard Batch.');
+        }
+      } else if (status === 400 || status === 404 || status === 409) {
         rememberBatch(null, batch.projectId, batch.actorId);
         if (useStore.getState().activeProjectId === batch.projectId) {
           if (status === 409) {
@@ -442,6 +454,11 @@ export const ReviewTracker: React.FC = () => {
       return;
     }
 
+    await finishCommittedBatch(batch, response);
+  };
+
+  // Apply a committed receipt, remember the batch as committed and pack its archive.
+  const finishCommittedBatch = async (batch: StoredSendBatch, response: SendAllResponse) => {
     const applied = await applySendAllReceipt(batch, response);
     const committed: StoredSendBatch = { ...batch, state: 'committed' };
     rememberBatch(committed, batch.projectId, batch.actorId);
@@ -466,7 +483,18 @@ export const ReviewTracker: React.FC = () => {
     try {
       if (batch.state === 'committed') {
         setSendPhase('packing');
-        await downloadBatch(batch.projectId, batch.drawingIds, batch.batchId);
+        try {
+          await downloadBatch(batch.projectId, batch.drawingIds, batch.batchId);
+        } catch (error) {
+          // A pre-limit legacy batch above the cap that never got its archive cannot be packed in one ZIP
+          // any more (an archive generated before the cap still replays above). Pack it in capped chunks.
+          if (!(batch.legacy && batch.drawingIds.length > MAX_SEND_ALL_DRAWINGS && error instanceof ApiError && error.status === 400)) throw error;
+          const chunks = legacyArchiveChunks(batch.batchId, batch.drawingIds);
+          for (const chunk of chunks) await downloadBatch(batch.projectId, chunk.drawingIds, chunk.batchId);
+          if (useStore.getState().activeProjectId === batch.projectId) {
+            setPackError(`This batch predates the ${MAX_SEND_ALL_DRAWINGS}-drawing limit, so its archive was downloaded as ${chunks.length} ZIP files.`);
+          }
+        }
         return;
       }
       // Pending batches carry a frozen snapshot ({ id, rev, currentRound, approved }).
@@ -482,11 +510,48 @@ export const ReviewTracker: React.FC = () => {
     }
   };
 
-  const discardPendingBatch = () => {
+  // The pending batch may already be committed (a lost response). Ask the server: it either returns the
+  // receipt, and the batch is finished and packed instead of being lost, or closes the batch ID for good.
+  const discardPendingBatch = async () => {
     if (!pendingSendBatch || sendBusy.current || !isEditMode || !canSend) return;
     if (session?.mode === 'kjx' && pendingSendBatch.actorId !== currentActorId) return;
-    rememberBatch(null, pendingSendBatch.projectId, pendingSendBatch.actorId);
+    const batch = pendingSendBatch;
+    sendBusy.current = true;
     setPackError(null);
+    setSendPhase('sending');
+    try {
+      let outcome: Awaited<ReturnType<typeof pcfApi.discardSendAll>>;
+      try {
+        outcome = await withSaveTimeout(signal => pcfApi.discardSendAll(batch.projectId, batch.batchId, signal));
+      } catch (error: any) {
+        const reason = error?.name === 'TimeoutError' ? 'the request timed out' : error?.message || 'unknown error';
+        if (useStore.getState().activeProjectId !== batch.projectId) return;
+        const force = window.confirm(
+          'The server could not confirm whether this Send All batch was already applied (' + reason + ').\n' +
+          'If it was applied, discarding it now loses its PCF archive download.\n' +
+          'Discard the batch on this device anyway?');
+        if (force) rememberBatch(null, batch.projectId, batch.actorId);
+        else setPackError('Discard could not be confirmed: ' + reason + '. The batch was kept; try again when the server is reachable.');
+        return;
+      }
+      if (!('committed' in outcome)) {
+        rememberBatch(null, batch.projectId, batch.actorId);
+        return;
+      }
+      const response = outcome.committed;
+      const received = new Set(response?.drawings?.map(drawing => drawing.id) || []);
+      if (response?.success !== true || !Array.isArray(response.drawings) || !response.reviewTracker || batch.drawingIds.some(id => !received.has(id))) {
+        setPackError('This batch was already sent, but the server returned an incomplete receipt. The batch was kept; click Retry Send.');
+        return;
+      }
+      if (useStore.getState().activeProjectId === batch.projectId) {
+        setPackError('This batch had already been sent, so it was not discarded. Its PCF archive is being downloaded.');
+      }
+      await finishCommittedBatch(batch, response);
+    } finally {
+      setSendPhase(null);
+      sendBusy.current = false;
+    }
   };
 
   // Send All submits one explicit snapshot to the dedicated endpoint, then only packages the committed batch.
@@ -814,10 +879,10 @@ export const ReviewTracker: React.FC = () => {
               {pendingSendBatch && (
                 <button
                   type="button"
-                  onClick={discardPendingBatch}
+                  onClick={() => void discardPendingBatch()}
                   disabled={isSending}
                   className="nbButton"
-                  title="Discard this pending Send All batch so you can prepare a new one"
+                  title="Ask the server to cancel this pending Send All batch (an already-sent batch is downloaded instead) so you can prepare a new one"
                 >
                   Discard Batch
                 </button>
@@ -837,7 +902,7 @@ export const ReviewTracker: React.FC = () => {
           {session?.mode !== 'kjx' && (
             <button
               type="button"
-              onClick={() => (isEditMode ? void logoutAdmin() : setShowAdminLogin(true))}
+              onClick={() => (isEditMode ? void (onLogoutAdmin ? onLogoutAdmin() : logoutAdmin()) : setShowAdminLogin(true))}
               disabled={isSending}
               title={isEditMode ? 'Sign out of the administrator session' : ADMIN_REQUIRED}
               aria-pressed={isEditMode}

@@ -481,3 +481,53 @@ test('M8: unversioned-base recovery builds remarkOps so keepMyConflictValues pre
     projectsApi.saveDelta = originalSave;
   }
 });
+
+test('R6 recovery: a failed read-back fails the attempt instead of sending an unversioned write', async () => {
+  const initial = { id: 'd', customId: '001', drawingNo: 'D1', title: 'original', discipline: 'Hull', assignees: ['A'], status: 'Pending', currentRound: 'A', version: 'A', manualCommentsCount: 0, manualOpenCommentsCount: 0, logs: [], remarks: [], statusHistory: [], rev: 'rev-1' } as Drawing;
+  openProject({ id: 'p', name: 'P', conf: { reviewers: [], disciplineDefaults: {}, holidays: [], roundACycle: 14, otherRoundsCycle: 7 } as unknown as ProjectConfig, drawings: [{ ...initial, title: 'mine' }] } as Project, {
+    _dirtyDrawingIds: new Set(['d']), _dirtyDrawingFields: { d: new Set(['title']) }, _dirtyDrawingBase: { d: { rev: undefined, values: { title: 'original' } } },
+  });
+  const originalLoad = projectsApi.loadDrawings, originalSave = projectsApi.saveDelta;
+  let writes = 0;
+  try {
+    projectsApi.loadDrawings = (async () => { throw new TypeError('Failed to fetch'); }) as typeof projectsApi.loadDrawings;
+    projectsApi.saveDelta = (async () => { writes++; return { success: true } as SaveResult; }) as typeof projectsApi.saveDelta;
+    assert.equal(await useStore.getState().saveProject('p', { manual: true }), false);
+    assert.equal(writes, 0, 'no PATCH without a confirmed base revision');
+    const status = useStore.getState().saveStatuses.p;
+    assert.equal(status?.phase, 'failed');
+    assert.ok(status?.retryAt, 'the attempt is retried later');
+    assert.equal(useStore.getState()._dirtyDrawingIds.has('d'), true);
+    assert.equal(useStore.getState().data.projects[0].drawings[0].title, 'mine');
+  } finally { projectsApi.loadDrawings = originalLoad; projectsApi.saveDelta = originalSave; }
+});
+
+test('R2 PATCH tracker: sign-offs carry their round, and a stale round drops them and refreshes the drawing', async () => {
+  const f = await hubFixture();
+  try {
+    const initial = await f.read();
+    const drawing = initial.drawings.find(d => d.rev && d.currentRound)!;
+    const reviewer = 'stale_round_reviewer';
+    openProject(initial, {
+      reviewTracker: { [drawing.id]: { [reviewer]: { done: true, doneAt: '2026-01-01T00:00:00.000Z' } } },
+      _dirtyTracker: true, _dirtyTrackerDrawingIds: new Set([drawing.id]),
+    });
+    const originalSave = projectsApi.saveDelta;
+    const payloads: any[] = [];
+    projectsApi.saveDelta = (async (id: string, payload: any, signal?: AbortSignal) => { payloads.push(structuredClone(payload)); return originalSave(id, payload, signal); }) as typeof projectsApi.saveDelta;
+    try {
+      // A colleague moves the drawing to the next round before this page saves its sign-off.
+      f.hub.db.prepare("UPDATE drawings SET current_round='ZZ' WHERE project_id=? AND id=?").run(PROJECT, drawing.id);
+      assert.equal(await useStore.getState().saveProject(PROJECT, { manual: true }), false);
+      assert.deepEqual(payloads[0].trackerRounds, { [drawing.id]: drawing.currentRound });
+      const state = useStore.getState();
+      assert.equal(state._dirtyTrackerDrawingIds.has(drawing.id), false, 'the stale sign-off is dropped');
+      assert.equal(state._dirtyTracker, false);
+      assert.match(state.projectNotice?.message || '', /review round changed/);
+      const row: any = f.hub.db.prepare('SELECT done FROM review_tracker WHERE project_id=? AND drawing_id=? AND reviewer_id=?').get(PROJECT, drawing.id, reviewer);
+      assert.notEqual(Number(row?.done ?? 0), 1, 'nothing was written');
+      for (let i = 0; i < 50 && useStore.getState().data.projects[0].drawings.find(d => d.id === drawing.id)?.currentRound !== 'ZZ'; i++) await new Promise(r => setTimeout(r, 10));
+      assert.equal(useStore.getState().data.projects[0].drawings.find(d => d.id === drawing.id)?.currentRound, 'ZZ', 'the drawing was refreshed');
+    } finally { projectsApi.saveDelta = originalSave; }
+  } finally { await f.cleanup(); }
+});

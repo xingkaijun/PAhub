@@ -15,6 +15,8 @@ export function authorizeProjectPatch(db: DatabaseSync, project: string, body: R
   for (const [key, value] of Object.entries(body)) {
     switch (key) {
       case 'saveRequestId': break;
+      // A precondition for reviewTracker (rounds the page loaded); it writes nothing itself.
+      case 'trackerRounds': break;
       case 'projectName':
         // Every browser delta carries this unchanged label; PATCH never renames an existing project.
         if (existingProject && value !== existingProject.name) require('settings.write');

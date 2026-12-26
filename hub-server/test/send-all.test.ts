@@ -998,7 +998,7 @@ test('M1: Retry Send replays a pending batch directly without calling saveProjec
   });
 });
 
-test('M4: Retry/Download Again respects permissions, clears on 403/404, allows Discard, and resets manual selection on commit', async () => {
+test('M4: Retry/Download Again respects permissions, clears on 404 but keeps on 403, discards through the server, and resets manual selection on commit', async () => {
   const batchId = randomUUID();
   const rows = [{ id: 'd1', rev: 'rev-1', currentRound: 'A', approved: false }];
   const pending = JSON.stringify({
@@ -1028,37 +1028,94 @@ test('M4: Retry/Download Again respects permissions, clears on 403/404, allows D
     assert.equal(findButton(dom, 'Download Again'), undefined);
     assert.equal(findButton(dom, 'Retry Send'), undefined);
   });
-  // 403 and 404 clear a stuck pending batch so Send All is usable again.
-  for (const status of [403, 404]) {
-    await withTrackerUi({
-      project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
-      tracker: { d1: { Engineer: { done: 1 } } } as any,
-      storage: { 'pahub.lastSendBatch.m4-project': pending },
-      fetch: async (url) => {
-        if (url.endsWith('/m4-project/send-all')) return Response.json({ error: 'denied ' + status }, { status });
-        assert.fail('Unexpected request: ' + url);
-      },
-    }, async ({ dom, act }) => {
-      assert.equal(findButton(dom, 'Send All')!.disabled, true);
-      await act(async () => { findButton(dom, 'Retry Send')!.click(); });
-      assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), null);
-      assert.equal(findButton(dom, 'Retry Send'), undefined);
-      assert.equal(findButton(dom, 'Send All')!.disabled, false);
-    });
-  }
-  // Discard Batch clears a stuck pending batch locally without network calls.
+  // 404 can only come from an uncommitted request: it clears a stuck pending batch so Send All is usable again.
   await withTrackerUi({
     project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
     tracker: { d1: { Engineer: { done: 1 } } } as any,
     storage: { 'pahub.lastSendBatch.m4-project': pending },
-    fetch: async () => assert.fail('Discard must not call network'),
+    fetch: async (url) => {
+      if (url.endsWith('/m4-project/send-all')) return Response.json({ error: 'missing' }, { status: 404 });
+      assert.fail('Unexpected request: ' + url);
+    },
   }, async ({ dom, act }) => {
     assert.equal(findButton(dom, 'Send All')!.disabled, true);
+    await act(async () => { findButton(dom, 'Retry Send')!.click(); });
+    assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), null);
+    assert.equal(findButton(dom, 'Retry Send'), undefined);
+    assert.equal(findButton(dom, 'Send All')!.disabled, false);
+  });
+  // 403 may arrive after the batch committed (revoked access, other account): the batch is kept.
+  await withTrackerUi({
+    project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: { 'pahub.lastSendBatch.m4-project': pending },
+    fetch: async (url) => {
+      if (url.endsWith('/m4-project/send-all')) return Response.json({ error: 'denied' }, { status: 403 });
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, act }) => {
+    await act(async () => { findButton(dom, 'Retry Send')!.click(); });
+    assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), pending);
+    assert.ok(findButton(dom, 'Retry Send'));
+    assert.equal(findButton(dom, 'Send All')!.disabled, true);
+    assert.match(dom.window.document.body.innerHTML, /may already have been sent/);
+  });
+  // Discard asks the server; an uncommitted batch is closed and cleared without any other request.
+  await withTrackerUi({
+    project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: { 'pahub.lastSendBatch.m4-project': pending },
+    fetch: async (url, init) => {
+      if (url.endsWith('/m4-project/send-all/' + batchId + '/discard') && init?.method === 'POST') return Response.json({ discarded: true });
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, act, confirmations }) => {
+    assert.equal(findButton(dom, 'Send All')!.disabled, true);
     await act(async () => { findButton(dom, 'Discard Batch')!.click(); });
+    assert.equal(confirmations.length, 0);
     assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), null);
     assert.equal(findButton(dom, 'Discard Batch'), undefined);
     assert.equal(findButton(dom, 'Send All')!.disabled, false);
   });
+  // A batch that had committed behind a lost response is finished and packed instead of being lost.
+  let discardExports = 0;
+  await withTrackerUi({
+    project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+    tracker: { d1: { Engineer: { done: 1 } } } as any,
+    storage: { 'pahub.lastSendBatch.m4-project': pending },
+    fetch: async (url) => {
+      if (url.endsWith('/discard')) return Response.json({ discarded: false, committed: makeReceipt(rows) });
+      if (url.endsWith('/exports/batch')) { discardExports++; return new Response(new Blob(['zip'])); }
+      assert.fail('Unexpected request: ' + url);
+    },
+  }, async ({ dom, useStore, act }) => {
+    await act(async () => { findButton(dom, 'Discard Batch')!.click(); });
+    assert.equal(discardExports, 1);
+    assert.equal(JSON.parse(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project')!).state, 'committed');
+    assert.ok(findButton(dom, 'Download Again'));
+    assert.equal(findButton(dom, 'Discard Batch'), undefined);
+    assert.equal(useStore.getState().data.projects[0].drawings[0].status, 'Waiting Reply');
+    assert.match(dom.window.document.body.innerHTML, /already been sent/);
+  });
+  // When the server cannot answer, the batch is only dropped after an explicit confirmation.
+  for (const force of [false, true]) {
+    await withTrackerUi({
+      project: makeProject('m4-project', [makeDrawing('d1', 'rev-1')]),
+      tracker: { d1: { Engineer: { done: 1 } } } as any,
+      storage: { 'pahub.lastSendBatch.m4-project': pending },
+      confirm: () => force,
+      fetch: async (url) => {
+        if (url.endsWith('/discard')) return Response.json({ error: 'down' }, { status: 503 });
+        assert.fail('Unexpected request: ' + url);
+      },
+    }, async ({ dom, act, confirmations }) => {
+      await act(async () => { findButton(dom, 'Discard Batch')!.click(); });
+      assert.equal(confirmations.length, 1);
+      assert.match(confirmations[0], /could not confirm/);
+      assert.equal(dom.window.localStorage.getItem('pahub.lastSendBatch.m4-project'), force ? null : pending);
+      assert.equal(Boolean(findButton(dom, 'Discard Batch')), !force);
+    });
+  }
   // Partial send resets manualSelection to null so remaining/newly-ready drawings default to selected.
   await withTrackerUi({
     project: makeProject('m4-select', [makeDrawing('a', 'rev-a'), makeDrawing('b', 'rev-b')]),
@@ -1133,4 +1190,35 @@ test('M2: refreshAfterStaleRound updates rev and assignees on clean drawings whi
     assert.equal(afterDirty.title, 'Local unsaved title');
     assert.equal(state._dirtyDrawingBase.dirty.rev, 'rev-old-dirty');
   });
+});
+
+test('Download Again packs a never-packed legacy batch above the limit in capped, deterministic chunks', async () => {
+  const batchId = randomUUID();
+  const ids = Array.from({ length: 101 }, (_, index) => 'l' + index);
+  const legacy = JSON.stringify({ projectId: 'chunk-project', drawingIds: ids, batchId });
+  const calls: Array<{ batchId: string; count: number }> = [];
+  const run = () => withTrackerUi({
+    project: makeProject('chunk-project', [makeDrawing('l0', 'rev-0')]),
+    tracker: {} as any,
+    storage: { 'pahub.lastSendBatch.chunk-project': legacy },
+    fetch: async (url, _init, body) => {
+      if (!url.endsWith('/exports/batch')) assert.fail('Unexpected request: ' + url);
+      calls.push({ batchId: body.batchId, count: body.drawingIds.length });
+      if (body.drawingIds.length > 100) return Response.json({ error: 'drawingIds must contain 1 to 100 drawings' }, { status: 400 });
+      return new Response(new Blob(['zip']));
+    },
+  }, async ({ dom, act }) => {
+    await act(async () => { findButton(dom, 'Download Again')!.click(); });
+    for (let i = 0; i < 100 && !/downloaded as 2 ZIP files/.test(dom.window.document.body.innerHTML); i++) await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+    assert.match(dom.window.document.body.innerHTML, /downloaded as 2 ZIP files/);
+  });
+  await run();
+  assert.deepEqual(calls.map(call => call.count), [101, 100, 1]);
+  assert.equal(calls[0].batchId, batchId);
+  assert.notEqual(calls[1].batchId, calls[2].batchId);
+  for (const call of calls.slice(1)) assert.match(call.batchId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const first = calls.slice(1).map(call => call.batchId);
+  calls.length = 0;
+  await run();
+  assert.deepEqual(calls.slice(1).map(call => call.batchId), first, 'a repeated download replays the same chunk archives');
 });

@@ -9,6 +9,8 @@ export function initializeIdentitySchema(db: DatabaseSync) {
   const columns = db.prepare('PRAGMA table_info(audit_log)').all().map(row => row.name);
   for (const column of ['actor_id', 'actor_name', 'source', 'op_types']) if (!columns.includes(column)) db.exec('ALTER TABLE audit_log ADD COLUMN ' + column + ' TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS audit_log_actor ON audit_log(actor_id)');
+  // Send All receipts and discard markers are looked up by (project, table, batch ID) on every send and export.
+  db.exec('CREATE INDEX IF NOT EXISTS audit_log_row ON audit_log(project_id,table_name,row_id)');
 }
 export function writeAudit(db: DatabaseSync, row: AuditRow, actor: AuditActor | null | undefined = auditContext.getStore()?.actor) {
   return db.prepare("INSERT INTO audit_log(table_name,row_id,project_id,action,detail,created_at,actor_id,actor_name,source,op_types) VALUES(?,?,?,?,?,COALESCE(?,datetime('now')),?,?,?,?)").run(

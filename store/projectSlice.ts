@@ -652,11 +652,10 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         return !!drawing && hasUnversionedBase(_dirtyDrawingBase[id]);
       });
       if (!pending && recoveryIds.length) {
-        let serverRows: Drawing[] = [];
-        try {
-          const readBack = await projectsApi.loadDrawings(projectId, recoveryIds);
-          serverRows = readBack?.drawings || [];
-        } catch { /* Read-back unavailable: keep the existing retry path. */ }
+        // A failed read-back must fail this attempt (the outer catch schedules the retry). Falling
+        // through would send the edit without baseRev and skip the conflict check entirely.
+        const readBack = await projectsApi.loadDrawings(projectId, recoveryIds);
+        const serverRows: Drawing[] = readBack?.drawings || [];
         if (serverRows.length && get().activeProjectId === projectId) {
           const rows = new Map(serverRows.map(row => [row.id, row]));
           const conflicts: DrawingConflict[] = [];
@@ -763,7 +762,18 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
             const stored = await withSaveTimeout(signal=>projectsApi.loadReviewTracker(projectId,signal));
             for (const id of Object.keys(trackerSlice)) if (sameValue(trackerSlice[id], stored[id] || {})) delete trackerSlice[id];
           }
-          if (Object.keys(trackerSlice).length) payload.reviewTracker = trackerSlice;
+          if (Object.keys(trackerSlice).length) {
+            payload.reviewTracker = trackerSlice;
+            // Bind each sign-off row to the round it was made in (the saved round when this save also edits it).
+            const trackerRounds: Record<string, string> = {};
+            for (const id of Object.keys(trackerSlice)) {
+              const drawing = project.drawings.find(d => d.id === id);
+              const base = _dirtyDrawingBase[id];
+              const round = base && Object.hasOwn(base.values, 'currentRound') ? base.values.currentRound : drawing?.currentRound;
+              if (drawing?.rev && typeof round === 'string' && round) trackerRounds[id] = round;
+            }
+            if (Object.keys(trackerRounds).length) payload.trackerRounds = trackerRounds;
+          }
         }
       }
       const request=pending?.payload || payload;
@@ -928,6 +938,21 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => {
         status({ phase: 'failed', failure: 'conflict', reason, lastSuccess: previousStatus?.lastSuccess,
           ...(unresolved ? { attempts } : { attempts: 0, retryAt: Date.now() + 3000 }) });
       };
+      if (err instanceof ApiError && err.status === 409 && err.data?.code === 'TRACKER_ROUND_STALE') {
+        // Nothing in the PATCH was written. Sign-offs from an ended round can never become valid:
+        // drop them, reload those drawings and their tracker rows, and let the rest of the edits retry.
+        const staleIds: string[] = Array.isArray(err.data.drawingIds) && err.data.drawingIds.length ? err.data.drawingIds.map(String) : [...dirtyTrackerSnapshot];
+        const message = 'The review round changed before these sign-offs were saved, so they were not applied. The affected drawings and tracker were refreshed.';
+        set(state => {
+          if (state.activeProjectId !== projectId) return state;
+          const ids = new Set(state._dirtyTrackerDrawingIds);
+          for (const id of staleIds) ids.delete(id);
+          return { _dirtyTrackerDrawingIds: ids, _dirtyTracker: ids.size > 0 ? state._dirtyTracker : false, projectNotice: { message, projectId, at: Date.now() } };
+        });
+        void get().refreshDrawingsPreservingDirty(projectId, staleIds).catch(e => console.warn('[Save] Refresh after stale tracker round failed', e));
+        settleConflict(message);
+        return false;
+      }
       if (err instanceof ApiError && err.status === 409 && err.data?.code === 'DUPLICATE_CUSTOM_ID') {
         const duplicates = Array.isArray(err.data.duplicates) ? err.data.duplicates as Array<{ id: string; customId?: string }> : [];
         const ids = [...new Set(duplicates.map(d => d.customId).filter(Boolean))];

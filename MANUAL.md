@@ -23,7 +23,7 @@ GUIDE 的中文页是主要操作手册，English 提供对应快速说明。以
 
 reviewer/viewer 主表保持常规小字号、列样式、状态徽标，未授权字段不能进入编辑态。Assignees 使用同样头像圆点，悬停查看姓名；有权限时点击下拉勾选，纯只读时无勾选入口。ID 优先解析、唯一旧姓名兼容；不能解析的 UUID 显示 **Unknown reviewer**，请管理人员重新分配，不自动猜测重名身份。
 
-reviewer 只能勾/取消自己实际分配的账号 ID；其他栏置灰。项目成员 manager 与 admin 可代勾已分配人员，审计记录 Actor 和被操作人。旧姓名不是 kjx sub，须重新分配正确 ID 才可本人勾选。Ready 不是已发送；APR 是手动标记。Send All 每批最多 **100 张**（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，不自动拆分，超过 100 时前端禁用且服务端整批零写入）；提交时由服务端原子校验图纸版本、轮次、Reviewing 状态、非空责任人及全部完成/APR 状态，任一失效即返回 409 且不改任何数据。提交成功后自动打包；提交未确认时点 **Retry Send** 按原批次 ID 幂等重放，提交成功但打包失败时点 **Download Again** 重新下载该批次；旧版已生成的超 100 张归档仅保留只读重下载。进入新审图轮次时自动清空上一轮签核和 APR；过期页面的轮次签核写入会被 409 拒绝；批量撤销可恢复原签核，但新轮已有新签核时拒绝覆盖。单张导出默认不改状态；用导出菜单里的 Export and set Waiting Reply 才会把 Reviewing 的图纸转为 Waiting Reply（并清空审图人勾选，其它状态不动）。船厂回复导回仅 Waiting Reply → Reviewing。Tracker 右上角 Shipyard 可查看等待回复的图纸及已等天数，并重新下载以前的 Send All 压缩包。
+reviewer 只能勾/取消自己实际分配的账号 ID；其他栏置灰。项目成员 manager 与 admin 可代勾已分配人员，审计记录 Actor 和被操作人。旧姓名不是 kjx sub，须重新分配正确 ID 才可本人勾选。Ready 不是已发送；APR 是手动标记。Send All 每批最多 **100 张**（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，不自动拆分，超过 100 时前端禁用且服务端整批零写入）；提交时由服务端原子校验图纸版本、轮次、Reviewing 状态、非空责任人及全部完成/APR 状态，任一失效即返回 409 且不改任何数据。提交成功后自动打包；提交未确认时点 **Retry Send** 按原批次 ID 幂等重放，提交成功但打包失败时点 **Download Again** 重新下载该批次；点 **Discard Batch** 会先问服务端：批次其实已提交时改为下载归档，未提交时作废该批次 ID（之后迟到的同 ID 提交返回 409）；服务端无法确认时需再次确认才会只在本机丢弃。重试返回 403 时批次保留，不自动清除。旧版已生成的超 100 张归档仅保留只读重下载；旧版超 100 张且从未打包的批次，Download Again 会按每包 100 张拆成多个 ZIP 下载。进入新审图轮次时自动清空上一轮签核和 APR；过期页面的轮次签核写入（Tracker `PUT` 和随整项目保存 `PATCH` 一起发送的签核）会被 409 拒绝；批量撤销可恢复原签核，但新轮已有新签核时拒绝覆盖。单张导出默认不改状态；用导出菜单里的 Export and set Waiting Reply 才会把 Reviewing 的图纸转为 Waiting Reply（并清空审图人勾选，其它状态不动）。船厂回复导回仅 Waiting Reply → Reviewing。Tracker 右上角 Shipyard 可查看等待回复的图纸及已等天数，并重新下载以前的 Send All 压缩包。
 
 ### Team Setup 与 Config
 

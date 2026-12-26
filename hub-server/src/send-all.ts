@@ -15,6 +15,7 @@ import { MAX_SEND_ALL_DRAWINGS, type SendAllRow } from '../../lib/send-all.ts';
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const RECEIPT_TABLE = 'send_all';
 const RECEIPT_ACTION = 'COMMIT';
+const DISCARD_ACTION = 'DISCARD';
 
 // Archive request hash used by pcf_export_batches (order-sensitive, exactly like exports/batch).
 export function sendAllArchiveHash(ids: string[]) {
@@ -37,6 +38,12 @@ export function findSendAllReceipt(db: DatabaseSync, project: string, batchId: s
   if (!row) return null;
   const detail = JSON.parse(String(row.detail));
   return { actorId: row.actor_id ?? null, requestHash: String(detail.requestHash), rows: detail.rows, result: detail.result };
+}
+
+// A discarded batch ID is closed for good: a delayed POST that reaches the server after the user
+// discarded the batch must not commit it behind their back.
+function sendAllDiscarded(db: DatabaseSync, project: string, batchId: string) {
+  return !!db.prepare('SELECT 1 FROM audit_log WHERE project_id=? AND table_name=? AND row_id=? AND action=? LIMIT 1').get(project, RECEIPT_TABLE, batchId, DISCARD_ACTION);
 }
 
 // Old pages run Send All as a project PATCH: move ready drawings to Waiting Reply/Approved and clear
@@ -98,6 +105,7 @@ export function registerSendAllRoutes(router: Router, writer: ProjectWriter) {
       // An archive that predates this protocol (no receipt) is only re-downloadable through the export
       // endpoint; a new Send All must never claim it, even when it lists the same drawings.
       if (db.prepare('SELECT 1 FROM pcf_export_batches WHERE project_id=? AND batch_id=?').get(project, batchId)) fail('Send All batch ID already belongs to an export archive', 409);
+      if (sendAllDiscarded(db, project, batchId)) throw Object.assign(new Error('This Send All batch was discarded; prepare a new batch.'), { status: 409, body: { code: 'SEND_ALL_DISCARDED' } });
 
       const trackerStmt = db.prepare('SELECT reviewer_id,done FROM review_tracker WHERE project_id=? AND drawing_id=? AND IFNULL(_deleted,0)!=1');
       const plans = rows.map(row => {
@@ -136,6 +144,30 @@ export function registerSendAllRoutes(router: Router, writer: ProjectWriter) {
       writeAudit(db, { table: RECEIPT_TABLE, rowId: batchId, projectId: project, action: RECEIPT_ACTION, detail: { requestHash, rows, result: committed } });
       return committed;
     }));
+    return Response.json(result);
+  } });
+
+  // Discarding an unconfirmed batch must ask the server first: the POST may have committed while its
+  // response was lost. One transaction either returns the committed receipt (the client then keeps the
+  // batch and packs it) or records a discard marker that makes every later POST with this ID a 409.
+  router.add({ pattern: /^\/api\/projects\/([^/]+)\/send-all\/([^/]+)\/discard$/, methods: ['POST'], admin: true, policies: [{ method: 'POST', capability: 'drawing.update' }], handle: async ctx => {
+    const project = safeId(ctx.params[0]);
+    const batchId = ctx.params[1];
+    if (!UUID.test(batchId)) fail('Invalid Send All batch ID');
+    const user = router.kjx ? requestUser(ctx.request) : undefined;
+    const db = writer.storage.db;
+    const result = coordinatedTransaction(db, 'send_all_discard', () => {
+      if (!db.prepare('SELECT 1 FROM projects WHERE id=?').get(project)) fail('Project not found', 404);
+      if (router.kjx) requireProjectAccess(db, project, user);
+      const receipt = findSendAllReceipt(db, project, batchId);
+      if (receipt) {
+        if (receipt.actorId !== (user?.id ?? null)) fail('Send All batch belongs to another editor', 403);
+        return { discarded: false as const, committed: receipt.result };
+      }
+      if (db.prepare('SELECT 1 FROM pcf_export_batches WHERE project_id=? AND batch_id=?').get(project, batchId)) fail('Send All batch ID already belongs to an export archive', 409);
+      if (!sendAllDiscarded(db, project, batchId)) writeAudit(db, { table: RECEIPT_TABLE, rowId: batchId, projectId: project, action: DISCARD_ACTION, detail: {} });
+      return { discarded: true as const };
+    });
     return Response.json(result);
   } });
 }

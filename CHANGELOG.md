@@ -28,6 +28,15 @@
 - **R7 / R8 — NBW 船期容错与已删除持久化（`hub-server/src/nbw-ships.ts`）：**
   - 校验日期时先检查有限时间戳再比对年月日，非法月份/非闰年 2 月 29 日/无效必填日期改为逐行跳过并记日志，不再使整次搜索返回 502。
   - `nbw_ship_snapshots` 新增 `missing` 列（启动时自动兼容旧库补列），持久化 NB Workbench 已确认删除的 `not_found` 状态；后续断网或重启仍保持 `not_found` 并隐藏旧日期，直到收到同 ID 有效船期或解绑。
+- **PR #23 审查跟进：**
+  - **Discard Batch 不再丢失已提交批次**：新增 `POST /api/projects/:id/send-all/:batchId/discard`，在一个事务内要么返回已提交批次的原回执（前端转为 committed 并打包下载），要么写入 `audit_log` 作废标记（动作 `DISCARD`），之后同 ID 的 `POST /send-all` 返回 409 `SEND_ALL_DISCARDED`。服务端无法确认时需用户再次确认才在本机丢弃。
+  - **重试返回 403 时保留批次**：403 可能发生在批次已提交之后（权限被收回、换了账号），只有 400/404/409 才清除批次。
+  - **回读失败不再退回无版本写入**：未确认版本的图纸回读失败时本次保存失败并按网络错误重试，不发出不带 `baseRev` 的 PATCH。
+  - **Tracker 页退出管理员也会重新上锁**受密码保护的项目（与顶栏退出走同一处理）。
+  - **整项目 PATCH 中的签核绑定轮次**：前端随 `reviewTracker` 发送 `trackerRounds`，服务端在写入前校验，轮次已变则整批 409 `TRACKER_ROUND_STALE`；前端丢弃这些过期签核并刷新相关图纸，其余修改继续重试。
+  - **回执查询加索引**：`audit_log(project_id,table_name,row_id)` 新增索引 `audit_log_row`，避免每次发图/打包扫描整个项目的审计记录。
+  - **旧版超 100 张未打包批次**：Download Again 改为按每包 100 张拆分下载（分包批次 ID 由原批次 ID 确定性派生，重复下载会重放同一归档）。
+  - 删除过期的 `docs/HANDOFF_ANTIGRAVITY_2026-12-26.md`。
 
 ### 文档与 CI
 

@@ -149,3 +149,28 @@ export function sameSendAllRows(left: SendAllRow[], right: SendAllRow[]): boolea
       && row.approved === other.approved;
   });
 }
+
+/**
+ * Splits a pre-limit legacy batch (more than MAX_SEND_ALL_DRAWINGS drawings, never packed) into
+ * archive chunks. Chunk IDs are derived deterministically from the original batch ID so a repeated
+ * download replays the same archives instead of exporting new ones. Not a security boundary: plain
+ * FNV-1a, which also works on plain-HTTP LAN pages where crypto.subtle is unavailable.
+ */
+export function legacyArchiveChunks(batchId: string, drawingIds: string[]): Array<{ batchId: string; drawingIds: string[] }> {
+  const chunks: Array<{ batchId: string; drawingIds: string[] }> = [];
+  for (let start = 0, index = 0; start < drawingIds.length; start += MAX_SEND_ALL_DRAWINGS, index++) {
+    chunks.push({ batchId: derivedBatchId(batchId + ':chunk:' + index), drawingIds: drawingIds.slice(start, start + MAX_SEND_ALL_DRAWINGS) });
+  }
+  return chunks;
+}
+
+function derivedBatchId(seed: string): string {
+  let hex = '';
+  for (let part = 0; part < 4; part++) {
+    let hash = 0x811c9dc5 ^ part;
+    for (let i = 0; i < seed.length; i++) hash = Math.imul(hash ^ seed.charCodeAt(i), 0x01000193);
+    hex += (hash >>> 0).toString(16).padStart(8, '0');
+  }
+  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-4' + hex.slice(13, 16) + '-' + variant + hex.slice(17, 20) + '-' + hex.slice(20, 32);
+}

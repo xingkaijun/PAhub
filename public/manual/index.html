@@ -100,7 +100,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <p>头像、姓名和下拉勾选来自同一解析结果：优先账号 ID，唯一姓名兼容旧数据；同一人的 ID／姓名不重复显示。无法解析的 UUID 显示 <b>Unknown reviewer</b>，请项目管理人员重新分配正确账号，不要把 UUID 当姓名或手工猜测重名身份。</p>
 <h3 id="kjx-tracker">Tracker：本人勾选与代勾审计</h3>
 <p>reviewer 只能勾／取消自己实际被分配的账号那一栏。无权栏位置灰并提示 Only this reviewer or a project manager can change this mark。项目成员 manager 和 admin 可替任一已分配人员勾／取消；服务端同时记录实际操作人 Actor 与被操作人员 subjectId。viewer 不能勾选。旧负责人若只存姓名，须先改为正确 kjx 账号 ID 才能本人勾选。</p>
-<p>Ready 表示各负责人都完成，不等于已发出。manager／admin 的 Send All 每批最多 <b>100 张</b>（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，不自动拆分，超过 100 时前端禁用且服务端整批零写入）；提交时由服务端原子校验版本、轮次、Reviewing 状态、非空责任人及全部完成／APR 状态，任一失效返回 409 且不改数据。成功后自动打包；提交未确认时点 <b>Retry Send</b> 按原批次 ID 幂等重放，打包失败时点 <b>Download Again</b> 重新下载该批次；旧版已生成的超 100 张归档仅保留只读重下载。进入新审图轮次会清空上一轮签核与 APR，过期页面的签核写入返回 409；批量撤销可在新轮无签核时还原原签核。APR 为手动标记，不从 PCF 自动继承。船厂导出本身不改变状态，导回回复仅将 Waiting Reply 转回 Reviewing，其他状态不自动改变。</p>
+<p>Ready 表示各负责人都完成，不等于已发出。manager／admin 的 Send All 每批最多 <b>100 张</b>（按勾选的 Ready 总数计算，包含无 PCF 和 APR 图纸，不自动拆分，超过 100 时前端禁用且服务端整批零写入）；提交时由服务端原子校验版本、轮次、Reviewing 状态、非空责任人及全部完成／APR 状态，任一失效返回 409 且不改数据。成功后自动打包；提交未确认时点 <b>Retry Send</b> 按原批次 ID 幂等重放，打包失败时点 <b>Download Again</b> 重新下载该批次；点 <b>Discard Batch</b> 会先问服务端，已提交的批次改为下载归档，未提交的批次作废其 ID；重试返回 403 时批次保留。旧版已生成的超 100 张归档仅保留只读重下载；旧版超 100 张且从未打包的批次按每包 100 张拆成多个 ZIP 下载。进入新审图轮次会清空上一轮签核与 APR，过期页面的签核写入返回 409；批量撤销可在新轮无签核时还原原签核。APR 为手动标记，不从 PCF 自动继承。船厂导出本身不改变状态，导回回复仅将 Waiting Reply 转回 Reviewing，其他状态不自动改变。</p>
 <h3 id="kjx-team">Config、Team Setup 和专业默认人员</h3>
 <ol class="steps">
 <li><div><h3>进入成员项目的 Config 或 Team Setup</h3><p>manager／admin 可管理本项目人员。Config 可改常规项目设置；reviewer／viewer 看不到可编辑的 Config。Local Backup、Fix Deadline 及后台权限没有因此开放给 manager。</p></div></li>

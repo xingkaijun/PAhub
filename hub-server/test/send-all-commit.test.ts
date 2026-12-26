@@ -583,3 +583,69 @@ test('kjx Send All: manager with project membership only, operator-bound receipt
     assert.equal(Number(f.db.prepare("SELECT COUNT(*) AS n FROM review_tracker WHERE drawing_id LIKE 'kjxold-%' AND done=1").get()!.n), 101);
   } finally { await f.cleanup(); }
 });
+test('Send All discard: closes an uncommitted batch for good and returns the receipt of a committed one', async () => {
+  const f = await legacyFixture('send-all-admin');
+  try {
+    await f.login();
+    addReady(f.db, [{ id: 'disc-a' }, { id: 'disc-b' }]);
+    const getJson = (url: string) => f.get(url).then(response => response.json());
+    // Uncommitted: the discard marker makes a delayed POST with the same ID a 409 that writes nothing.
+    const closedId = randomUUID();
+    const rowsA = await sendAllRows(getJson, ['disc-a']);
+    const discarded = await f.post('/api/projects/' + P + '/send-all/' + closedId + '/discard', {});
+    assert.equal(discarded.status, 200, await discarded.clone().text());
+    assert.deepEqual(await discarded.json(), { discarded: true });
+    const again = await f.post('/api/projects/' + P + '/send-all/' + closedId + '/discard', {});
+    assert.deepEqual(await again.json(), { discarded: true }, 'discard is idempotent');
+    const late = await f.post('/api/projects/' + P + '/send-all', { batchId: closedId, rows: rowsA });
+    assert.equal(late.status, 409);
+    assert.equal((await late.json()).code, 'SEND_ALL_DISCARDED');
+    assert.equal(f.db.prepare("SELECT status FROM drawings WHERE id='disc-a'").get()!.status, 'Reviewing');
+    assert.equal(Number(f.db.prepare("SELECT COUNT(*) AS n FROM review_tracker WHERE drawing_id='disc-a' AND done=1").get()!.n), 1);
+    // Committed (response lost on the client): discard returns the original receipt and changes nothing.
+    const sentId = randomUUID();
+    const rowsB = await sendAllRows(getJson, ['disc-b']);
+    const sent = await f.post('/api/projects/' + P + '/send-all', { batchId: sentId, rows: rowsB });
+    assert.equal(sent.status, 200, await sent.clone().text());
+    const receipt = await sent.json();
+    const auditBefore = Number(f.db.prepare('SELECT COUNT(*) AS n FROM audit_log').get()!.n);
+    const lost = await f.post('/api/projects/' + P + '/send-all/' + sentId + '/discard', {});
+    assert.equal(lost.status, 200);
+    assert.deepEqual(await lost.json(), { discarded: false, committed: receipt });
+    assert.equal(Number(f.db.prepare('SELECT COUNT(*) AS n FROM audit_log').get()!.n), auditBefore, 'no discard marker for a committed batch');
+    const replay = await f.post('/api/projects/' + P + '/send-all', { batchId: sentId, rows: rowsB });
+    assert.deepEqual(await replay.json(), receipt, 'the committed batch still replays');
+    const invalid = await f.post('/api/projects/' + P + '/send-all/not-a-uuid/discard', {});
+    assert.equal(invalid.status, 400);
+    // Receipt lookups by batch ID use an index instead of scanning the project audit log.
+    const plan = f.db.prepare("EXPLAIN QUERY PLAN SELECT actor_id,detail FROM audit_log WHERE project_id=? AND table_name=? AND row_id=? AND action=? ORDER BY id DESC LIMIT 1").all(P, 'send_all', sentId, 'COMMIT') as any[];
+    assert.ok(plan.some(row => /USING INDEX audit_log_row/.test(String(row.detail))), JSON.stringify(plan));
+  } finally { await f.cleanup(); }
+});
+
+test('project PATCH binds reviewTracker rows to trackerRounds and rejects a stale round without writing anything', async () => {
+  const f = await legacyFixture('send-all-admin');
+  try {
+    await f.login();
+    addReady(f.db, [{ id: 'round-x', done: false, round: 'B' }]);
+    const stale = await f.patch('/api/projects/' + P, {
+      projectName: String(f.db.prepare('SELECT name FROM projects WHERE id=?').get(P)!.name),
+      reviewTracker: { 'round-x': { engineer_b: { done: true, doneAt: '2026-01-01T00:00:00.000Z' } } },
+      trackerRounds: { 'round-x': 'A' },
+    });
+    assert.equal(stale.status, 409, await stale.clone().text());
+    const body = await stale.json();
+    assert.equal(body.code, 'TRACKER_ROUND_STALE');
+    assert.deepEqual(body.drawingIds, ['round-x']);
+    assert.equal(Number(f.db.prepare("SELECT done FROM review_tracker WHERE drawing_id='round-x' AND reviewer_id='engineer_b'").get()!.done), 0);
+    const current = await f.patch('/api/projects/' + P, {
+      projectName: String(f.db.prepare('SELECT name FROM projects WHERE id=?').get(P)!.name),
+      reviewTracker: { 'round-x': { engineer_b: { done: true, doneAt: '2026-01-01T00:00:00.000Z' } } },
+      trackerRounds: { 'round-x': 'B' },
+    });
+    assert.equal(current.status, 200, await current.clone().text());
+    assert.equal(Number(f.db.prepare("SELECT done FROM review_tracker WHERE drawing_id='round-x' AND reviewer_id='engineer_b'").get()!.done), 1);
+    const malformed = await f.patch('/api/projects/' + P, { reviewTracker: {}, trackerRounds: ['B'] });
+    assert.equal(malformed.status, 400);
+  } finally { await f.cleanup(); }
+});

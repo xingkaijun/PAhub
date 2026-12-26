@@ -16,6 +16,7 @@ import {saveReceiptKey,replaySave,recordSave} from './project-save-receipts.ts';
 import type { NbwShips, LinkFailure, ShipLinkWarning } from './nbw-ships.ts';
 import { hasPermission } from './capabilities.ts';
 import {auditTracker} from './tracker-auth.ts';
+import { assertTrackerRounds } from './round-signoffs.ts';
 import {requireProjectAccess,saveProjectRoster,projectRoster,canAccessProject} from './project-membership.ts';
 
 export type RecordValue = Record<string, any>;
@@ -395,6 +396,14 @@ export class ProjectWriter {
           new Error(`Duplicate drawing ID: ${duplicateCustomIds.map(d => d.customId).join(', ')}`),
           { status: 409, body: { code: 'DUPLICATE_CUSTOM_ID', duplicates: duplicateCustomIds } },
         );
+      }
+      // Sign-offs that travel with a PATCH are bound to the round the page loaded, exactly like the
+      // round-scoped tracker PUT: a stale round rejects the whole batch before anything is written.
+      if (body.trackerRounds !== undefined) {
+        const tracker = body.reviewTracker && typeof body.reviewTracker === 'object' && !Array.isArray(body.reviewTracker) ? body.reviewTracker : {};
+        const rounds = body.trackerRounds;
+        if (!rounds || typeof rounds !== 'object' || Array.isArray(rounds)) fail('Invalid expected review rounds');
+        assertTrackerRounds(db, projectId, Object.fromEntries(Object.entries(tracker).filter(([id]) => Object.hasOwn(rounds, id))), rounds);
       }
       for (const id of deleted) this.removeLocked(projectId,id,hooks);
       // Legacy delta response counted only the final tracker/timestamp group:
