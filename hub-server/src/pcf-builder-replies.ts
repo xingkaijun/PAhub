@@ -1,6 +1,6 @@
 import { writeAudit } from './audit.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import type { PcfStorage } from './pcf-storage.ts';
@@ -18,6 +18,17 @@ const MAX_UNPACKED = Number(process.env.MAX_BUILDER_REPLY_UNPACKED_BYTES || 1536
 const MIB = 1024 * 1024;
 const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 type Input = { name: string; bytes: Buffer; lastModified: number };
+// Rename over the manifest so a killed hub never leaves it half written.
+function writeManifest(file: string, manifest: unknown) {
+  writeFileSync(file + '.tmp', JSON.stringify(manifest, null, 2));
+  renameSync(file + '.tmp', file);
+}
+// Persist one row on top of the current file, so progress survives a restart and other rows are not overwritten.
+function saveRow(file: string, row: any) {
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  manifest.rows = manifest.rows.map((old: any) => old.id === row.id ? row : old);
+  writeManifest(file, manifest);
+}
 const replyReason = {
   duplicate: 'This reply content or version was already imported.',
   superseded: 'A newer reply from the same browser supersedes this file.',
@@ -182,7 +193,7 @@ export class PcfBuilderReplies {
         Object.assign(row, { category: 'superseded', reason: `Newer file in this upload: ${group[0].fileName}`, statusNote: `status unchanged (${row.papcStatus})` });
       }
     }
-    writeFileSync(path.join(root, 'manifest.json'), JSON.stringify({ projectId, setId, rows }, null, 2));
+    writeManifest(path.join(root, 'manifest.json'), { projectId, setId, createdAt: Date.now(), rows });
     return { importSetId: setId, files: rows };
   }
   getFile(projectId: string, setId: string, fileId: string) {
@@ -195,17 +206,25 @@ export class PcfBuilderReplies {
   pending(projectId: string) {
     const root = path.join(this.storage.dataDir, 'pcf', projectId, 'imports');
     if (!existsSync(root)) return [];
-    return readdirSync(root, { withFileTypes: true }).filter(x => x.isDirectory()).flatMap(x => { try { const m = JSON.parse(readFileSync(path.join(root, x.name, 'manifest.json'), 'utf8')); return m.rows.filter((r: any) => {
+    // The same reply uploaded again (for example after a lost preview response) is listed once, from the newest upload.
+    const sets = readdirSync(root, { withFileTypes: true }).filter(x => x.isDirectory()).flatMap(x => { try {
+      const file = path.join(root, x.name, 'manifest.json'), m = JSON.parse(readFileSync(file, 'utf8'));
+      return [{ name: x.name, m, at: Number(m.createdAt) || statSync(file).mtimeMs }];
+    } catch { return []; } }).sort((a, b) => b.at - a.at);
+    const seen = new Set<string>();
+    return sets.flatMap(({ name, m }) => { try { return m.rows.filter((r: any) => {
+      const key = r.exportId && r.contentHash ? r.exportId + '|' + r.contentHash : '';
+      if (key && r.category !== 'superseded') { if (seen.has(key)) return false; seen.add(key); }
       // A reply the user skipped stays skipped; importing the file again brings it back.
       if (!['conflict','owner-tampered'].includes(r.category)) return false;
       if (r.exportId && r.contentHash && this.exchange.builderRepeat(r.exportId, r)) return false;
       if (r.exportId && !r.contentHash) {
         // Manifests from before reply versioning have no content hash to query.
-        const html = this.getFile(projectId, x.name, r.id).html;
+        const html = this.getFile(projectId, name, r.id).html;
         if (this.exchange.preview(projectId, r.drawingId, { html }).repeated) return false;
       }
       return true;
-    }).map((r: any) => ({ ...r, importSetId: x.name })); } catch { return []; } });
+    }).map((r: any) => ({ ...r, importSetId: name })); } catch { return []; } });
   }
   async apply(projectId: string, setId: string, ids: string[], batchId: string, authorize = () => {}) {
     const file = path.join(this.dir(projectId, setId), 'manifest.json'), manifest = JSON.parse(readFileSync(file, 'utf8'));
@@ -216,7 +235,10 @@ export class PcfBuilderReplies {
       if (row?.category === 'applied') { results.push({ id, category: 'applied', applied: row.applied, status: row.result }); continue; }
       if (!row || !['clean','owner-tampered'].includes(row.category)) { results.push({ id, category: row?.category || 'unmatched', reason: row?.reason || 'File is not clean and cannot be applied automatically' }); continue; }
       if (row.htmlPath !== row.id + '.html') { results.push({ id, category: 'failed', reason: 'Invalid stored reply path' }); continue; }
-      const html = readFileSync(path.join(this.dir(projectId, setId), row.id + '.html'), 'utf8'), receiptId = bulkReceipt(batchId, row.id);
+      // An apply cut short by a hub restart left its batch ID on the row. Reusing it lets the exchange receipt
+      // finish the remaining steps (drawing status, audit) instead of treating the file as a new import.
+      const attempt = validUuid(row.applyingBatchId) ? row.applyingBatchId : batchId;
+      const html = readFileSync(path.join(this.dir(projectId, setId), row.id + '.html'), 'utf8'), receiptId = bulkReceipt(attempt, row.id);
       try {
         await this.storage.serial(projectId, row.drawingId, () => {
           authorize();
@@ -228,10 +250,11 @@ export class PcfBuilderReplies {
           }
           if (fresh?.conflicts.length) { row.category = 'conflict'; row.conflicts = fresh.conflicts.length; row.previewToken = fresh.previewToken; results.push({ id, category: 'conflict', conflicts: fresh.conflicts.length }); return; }
           if (fresh && !fresh.automatic.length) { row.category = 'unchanged'; results.push({ id, category: 'unchanged' }); return; }
-          const outcome = this.exchange.apply(projectId, row.drawingId, { step: 'apply', html, previewToken: fresh?.previewToken, batchId, ignoreOwner: true, adminPassword: this.adminPassword }, { clientId: 'builder-import', clientName: `Builder import (${row.exportId})`, ip: '127.0.0.1' }, applied => {
+          row.applyingBatchId = attempt; saveRow(file, row);
+          const outcome = this.exchange.apply(projectId, row.drawingId, { step: 'apply', html, previewToken: fresh?.previewToken, batchId: attempt, ignoreOwner: true, adminPassword: this.adminPassword }, { clientId: 'builder-import', clientName: `Builder import (${row.exportId})`, ip: '127.0.0.1' }, applied => {
             completeBuilderReplyImport(this.storage, this.realtime, projectId, row.drawingId, applied, 'bulk');
           }, receiptId);
-          const info = { exportId: row.exportId, receiptId, batchId, firstImport: false, ops: [] };
+          const info = { exportId: row.exportId, receiptId, batchId: attempt, firstImport: false, ops: [] };
           const audit = builderAudit(this.storage, projectId, row.drawingId, info);
           const status = audit ? String(audit.status).endsWith('-> Reviewing') ? 'Reviewing' : `status ${audit.status}` : `status unchanged (${row.papcStatus})`;
           if (!outcome.replayed && outcome.result.applied.length) {
@@ -239,18 +262,19 @@ export class PcfBuilderReplies {
             this.realtime.changed(projectId + '/' + row.drawingId, { ...outcome.result, rev: latest.rev, data: this.storage.publicData(latest.data) }, outcome.actor);
             this.realtime.projectChanged(projectId, row.drawingId, ['builder-reply', 'status']);
           }
-          row.category = 'applied'; row.result = status; row.applied = outcome.result.applied.length;
+          row.category = 'applied'; row.result = status; row.applied = outcome.result.applied.length; delete row.applyingBatchId;
           results.push({ id, category: 'applied', applied: row.applied, status });
         });
-      } catch (e: any) { results.push({ id, category: e.replyCategory || 'failed', reason: e.message || 'Apply failed' }); }
+      } catch (e: any) { delete row.applyingBatchId; results.push({ id, category: e.replyCategory || 'failed', reason: e.message || 'Apply failed' }); }
+      saveRow(file, row);
     }
-    writeFileSync(file, JSON.stringify(manifest, null, 2)); return { results };
+    return { results };
   }
   skip(projectId: string, setId: string, id: string) {
     const file = path.join(this.dir(projectId, setId), 'manifest.json'), manifest = JSON.parse(readFileSync(file, 'utf8'));
     if (manifest.projectId !== projectId) throw Error('Import set does not belong to this project');
     const row = manifest.rows.find((r: any) => r.id === id);
     if (!row || !['clean','conflict','owner-tampered','skipped'].includes(row.category)) throw Error('This reply cannot be skipped');
-    row.category = 'skipped'; writeFileSync(file, JSON.stringify(manifest, null, 2)); return { id, category: 'skipped' };
+    row.category = 'skipped'; writeManifest(file, manifest); return { id, category: 'skipped' };
   }
 }

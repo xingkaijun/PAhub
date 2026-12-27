@@ -3,7 +3,9 @@ import type { Drawing, ReviewTrackerData } from '../types';
 
 // CSV 字段转义：含逗号/引号/换行时用双引号包裹，内部引号翻倍
 export const csvCell = (value: string | number | null | undefined): string => {
-    const s = String(value ?? '');
+    const raw = String(value ?? '');
+    // Text that a spreadsheet would run as a formula gets a leading apostrophe; a lone "-" is our empty placeholder.
+    const s = typeof value === 'string' && /^\s*[=+\-@]/.test(raw) && raw !== '-' ? "'" + raw : raw;
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

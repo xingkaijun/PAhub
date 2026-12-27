@@ -54,6 +54,21 @@ const four = (drawing: any) => ({
   statusHistory: drawing.statusHistory,
 });
 
+test('import preview lists drawings changed or added since the export and writes nothing', async () => {
+  const f = await fixture();
+  try {
+    const P = 'proj-test-001';
+    const drawings = async () => (await f.call(`/api/projects/${P}`, 'POST', {})).drawings as any[];
+    const snapshot = await f.call('/api/admin/api/export');
+    assert.deepEqual((await f.call('/api/admin/api/import/preview', 'POST', snapshot)).changes, []);
+    const target = (await drawings()).find(d => d.id === 'dwg-002');
+    await f.call(`/api/projects/${P}`, 'PATCH', { updatedDrawings: [{ id: target.id, title: 'edited after export', rev: target.rev }, { id: 'dwg-after-export', title: 'added later' }] });
+    const preview = await f.call('/api/admin/api/import/preview', 'POST', snapshot);
+    assert.deepEqual(preview.changes.map((c: any) => [c.id, c.action]).sort(), [['dwg-002', 'overwrite'], ['dwg-after-export', 'delete']]);
+    assert.equal((await drawings()).find(d => d.id === 'dwg-002').title, 'edited after export');
+  } finally { await f.cleanup(); }
+});
+
 test('admin export overwrite restores non-PCF status/round/deadline/history exactly and repeat import is idempotent', async () => {
   const f = await fixture();
   try {

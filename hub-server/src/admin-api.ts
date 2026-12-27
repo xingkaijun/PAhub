@@ -103,6 +103,23 @@ export class AdminApi {
       reader.close();
     }
   }
+  // Read-only: the existing drawings an import would overwrite or delete, so the operator can confirm first.
+  private importChanges(entries: any[]) {
+    const changes: { projectId: string; id: string; customId: string; action: 'overwrite' | 'delete' }[] = [];
+    for (const entry of entries) {
+      const projectId = String(entry?.project?.id || '');
+      if (!projectId || !Array.isArray(entry.project.drawings) || !this.db.prepare('SELECT 1 FROM projects WHERE id=?').get(projectId)) continue;
+      const incoming = new Map<string, any>(entry.project.drawings.map((d: any) => [String(d?.id), d]));
+      const tracker = getReviewTracker(this.db, projectId);
+      const marks = (value: any) => JSON.stringify(Object.entries(value || {}).filter(([, m]: any) => m?.done).map(([who]) => who).sort());
+      for (const current of getProjectDetail(this.db, projectId)!.drawings as any[]) {
+        const next = incoming.get(String(current.id));
+        const action = !next ? 'delete' : next.rev !== current.rev || marks(entry.reviewTracker?.[current.id]) !== marks(tracker[current.id]) ? 'overwrite' : null;
+        if (action) changes.push({ projectId, id: String(current.id), customId: String(current.customId || ''), action });
+      }
+    }
+    return changes;
+  }
   async handle(request: Request): Promise<Response> {
     const url=new URL(request.url),pathname=url.pathname.replace(/^\/api/,'');
     const kjx = Boolean(requestUser(request));
@@ -239,6 +256,10 @@ export class AdminApi {
         'Cache-Control':'no-store',
         'X-Content-Type-Options':'nosniff',
       }});
+    }
+    if (pathname==='/admin/api/import/preview' && request.method==='POST') {
+      const data=await body();if(!Array.isArray(data.projects))return errorResponse('Invalid import format; expected { projects: [...] }',400);
+      return Response.json({conflicts:this.writer.preflightImport(data.projects),changes:this.importChanges(data.projects)},{headers:{'Cache-Control':'no-store'}});
     }
     if (pathname==='/admin/api/import' && request.method==='POST') {
       const data=await body();if(!Array.isArray(data.projects))return errorResponse('Invalid import format; expected { projects: [...] }',400);
