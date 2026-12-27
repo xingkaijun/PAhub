@@ -14,7 +14,7 @@ import { historyEntries, prepareHistory } from './pcf-history.ts';
 import { PcfImageStore, mayHaveInlineImages } from './pcf-images.ts';
 import * as modelV26 from './pcf-v26.ts';
 import { validateJSON } from './pcf-schema.ts';
-import { initData, reconcile, roundNumber, roundLabel, registerFields, fail, type PcfData, type Actor, type RequestActor, type Op, applyOps } from './pcf-model.ts';
+import { initData, reconcile, roundNumber, roundLabel, registerFields, fail, type PcfData, type Actor, type RequestActor, type Op, type ApplyOptions, applyOps } from './pcf-model.ts';
 import { clearRoundSignoffs, hasActiveSignoff } from './round-signoffs.ts';
 
 function fileSignature(file: string) {
@@ -210,7 +210,7 @@ export class PcfStorage {
   }
   publicData(data: PcfData) { const copy = structuredClone(data); delete copy.hub.receipts; return copy; }
   ops(p: string, d: string, body: any, actor: Actor, requestActor?: RequestActor) { return this.opsBatch(p, d, body, actor, requestActor).result; }
-  opsBatch(p: string, d: string, body: any, actor: Actor, requestActor?: RequestActor) {
+  opsBatch(p: string, d: string, body: any, actor: Actor, requestActor?: RequestActor, options?: ApplyOptions & { hooks?: CommitHooks }) {
     if (!Number.isSafeInteger(body.baseRev) || body.baseRev < 1 || !Array.isArray(body.ops) || body.ops.length > 10000) fail('Invalid ops request');
     if (body.batchId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.batchId)) fail('batchId must be UUID');
     const { data, rev } = this.load(p, d);
@@ -224,9 +224,9 @@ export class PcfStorage {
       return { replayed: true, result: { ...prior.result, data: this.publicData(historical) } };
     }
     if (body.baseRev > rev) fail('Future document revision', 409);
-    const result = applyOps(data, body.ops as Op[], actor, rev + 1, requestActor);
+    const result = applyOps(data, body.ops as Op[], actor, rev + 1, requestActor, options);
     if (body.batchId) data.hub.receipts = [...receipts, { id: body.batchId, hash, at: Date.now(), result: { rev: result.applied.length ? rev + 1 : rev, ...result } }].slice(-1000);
-    const nextRev = result.applied.length ? this.save(p, d, data, actor, result.applied.map(({ entity: _e, entityRev: _r, ...summary }: any) => summary)) : rev;
+    const nextRev = result.applied.length ? this.save(p, d, data, actor, result.applied.map(({ entity: _e, entityRev: _r, ...summary }: any) => summary), undefined, options?.hooks) : rev;
     // Receipt-only acknowledgement stays in the authoritative JSON, never in SQLite body columns.
     if (!result.applied.length && body.batchId) {
       const file = this.storedFile(p, d);
@@ -255,6 +255,23 @@ export class PcfStorage {
     if (body.importJSON) { validateJSON(data); const { cleanupLegacyImport } = modelV26; cleanupLegacyImport(data); }
     data = initData(data);
     if (data.documentId !== latest.data.documentId) fail('documentId mismatch', 409);
+    // An offline copy cannot select a source export or supply its own merge baselines.
+    if (historyRev === undefined) {
+      const originals = new Map<string, any>(latest.data.comments.map((c: any) => [c.id, c]));
+      for (const c of data.comments) {
+        const original = originals.get(c.id);
+        delete c.builderPage;
+        if (original?.builderPage !== undefined) c.builderPage = original.builderPage;
+        const rounds = new Map<string, any>((original?.rounds || []).map((r: any) => [r.id, r]));
+        for (const r of c.rounds) {
+          const saved = rounds.get(r.id);
+          for (const key of ['builderSource', 'builderHash']) {
+            delete r[key];
+            if (saved?.[key] !== undefined) r[key] = saved[key];
+          }
+        }
+      }
+    }
     // Full replacement invalidates ALL editable entity clocks, including tombstones.
     data.hub = structuredClone(latest.data.hub);
     const keys = new Set(Object.keys(data.hub.entities));

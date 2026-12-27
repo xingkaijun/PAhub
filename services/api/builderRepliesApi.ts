@@ -3,7 +3,7 @@ import { projectResource } from './projectsApi';
 
 export interface BuilderReplyRow {
   id: string; fileName: string; importSetId?: string; drawingId?: string; drawingNo?: string; title?: string;
-  tags?: string[]; round?: number | string; newReplies?: number; automatic?: number; conflicts?: number;
+  tags?: string[]; round?: number | string; newReplies?: number; newComments?: number; newRounds?: number; notImported?: number; automatic?: number; conflicts?: number;
   noReply?: number[]; papcStatus?: string; statusNote?: string; category: string; reason?: string; ownerTampered?: boolean;
   replyClientId?: string | null; replySeq?: number | null; original?: boolean;
 }

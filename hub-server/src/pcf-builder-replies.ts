@@ -4,11 +4,12 @@ import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, rename
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import type { PcfStorage } from './pcf-storage.ts';
-import type { PcfExchange, BuilderApplyInfo } from './pcf-exchange.ts';
+import { isAwaitedBuilderExport, type PcfExchange, type BuilderApplyInfo } from './pcf-exchange.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
 import { parseHTML } from './pcf-storage.ts';
-import { roundNumber } from './pcf-model.ts';
 import { transitionDrawingStatus } from './drawing-status.ts';
+import { afterCommit } from './commit-hooks.ts';
+import { clearRoundSignoffs, hasActiveSignoff, type TrackerSnapshot } from './round-signoffs.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
 
 // Matches Send All, which exports up to 500 drawings in one batch.
@@ -29,6 +30,7 @@ function saveRow(file: string, row: any) {
   manifest.rows = manifest.rows.map((old: any) => old.id === row.id ? row : old);
   writeManifest(file, manifest);
 }
+const reopenWarning = 'Approved drawing. Review the new Builder items individually before reopening.';
 const replyReason = {
   duplicate: 'This reply content or version was already imported.',
   superseded: 'A newer reply from the same browser supersedes this file.',
@@ -42,14 +44,6 @@ function bulkReceipt(batchId: string, fileId: string) {
 
 // A historical Builder reply is valid correspondence, but it must not close
 // the waiting cycle of a different dispatch or advance the live drawing round.
-function isAwaitedBuilderExport(storage: PcfStorage, projectId: string, drawingId: string, exportId: string, status: string, currentRound: string) {
-  if (status !== 'Waiting Reply') return false;
-  const awaiting = storage.db.prepare(`SELECT e.export_id FROM pcf_exports e
-    WHERE e.project_id=? AND e.drawing_id=? AND e.round=? AND e.status='exported'
-    AND NOT EXISTS (SELECT 1 FROM pcf_complete_exports c WHERE c.export_id=e.export_id)
-    ORDER BY e.exported_at DESC,e.rowid DESC LIMIT 1`).get(projectId, drawingId, roundNumber(currentRound));
-  return awaiting?.export_id === exportId;
-}
 export function updateBuilderReplyPapcStatus(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, exportId: string) {
   const row: any = storage.db.prepare('SELECT status,current_round FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(projectId, drawingId);
   if (!row) throw Error('PAPC drawing no longer exists');
@@ -59,7 +53,7 @@ export function updateBuilderReplyPapcStatus(storage: PcfStorage, realtime: PcfR
 }
 
 // One BUILDER_REPLY audit row per applied Builder reply import, so the Daily Log (Server) shows imports that
-// change no comment counts and no status. Status rule is unchanged: only Waiting Reply -> Reviewing.
+// change no comment counts and no status.
 // Idempotent per drawing + export + internal file receipt; retain the external batch ID for audit correlation.
 function builderAudit(storage: PcfStorage, projectId: string, drawingId: string, info: BuilderApplyInfo) {
   return storage.db.prepare(`SELECT json_extract(detail,'$.status') AS status FROM audit_log
@@ -67,30 +61,37 @@ function builderAudit(storage: PcfStorage, projectId: string, drawingId: string,
       AND COALESCE(json_extract(detail,'$.receiptId'),json_extract(detail,'$.batchId'))=?`)
     .get(projectId, drawingId, info.exportId, info.receiptId);
 }
-export function recordBuilderReplyImport(storage: PcfStorage, projectId: string, drawingId: string, info: BuilderApplyInfo, statusBefore: string, via: 'bulk' | 'pcf') {
+export function recordBuilderReplyImport(storage: PcfStorage, projectId: string, drawingId: string, info: BuilderApplyInfo, statusBefore: string, via: 'bulk' | 'pcf', cleared?: TrackerSnapshot) {
   const db = storage.db;
   if (builderAudit(storage, projectId, drawingId, info)) return false;
   const row: any = db.prepare('SELECT custom_id,drawing_no,status FROM drawings WHERE project_id=? AND id=?').get(projectId, drawingId) || {};
   const exported: any = db.prepare('SELECT round FROM pcf_exports WHERE project_id=? AND export_id=?').get(projectId, info.exportId);
-  const replies = new Set((info.ops || []).filter((op: any) => op?.type === 'content.set' && op.side === 'reply').map((op: any) => op.roundId)).size;
+  const replies = new Set((info.ops || []).filter((op: any) => op?.type === 'builder.import' || (op?.type === 'content.set' && op.side === 'reply')).map((op: any) => op.roundId)).size;
   const statusAfter = String(row.status || statusBefore || '');
   const status = statusBefore !== statusAfter ? `${statusBefore} -> ${statusAfter}` : `unchanged (${statusAfter})`;
   const detail = {
     customId: row.custom_id || '', drawingNo: row.drawing_no || '', exportId: info.exportId, batchId: info.batchId, receiptId: info.receiptId,
     round: exported ? roundToLetters(Number(exported.round)) : '', replies, status, statusFrom: statusBefore, statusTo: statusAfter,
     via, source: via === 'bulk' ? 'Builder reply import (bulk)' : 'Builder reply import (PCF)',
+    ...(info.reopen && { reopened: info.reopen, reason: 'Approved drawing reopened for new Builder comments or rounds' }),
+    ...(cleared && hasActiveSignoff(cleared) && { clearedSignoffs: cleared }),
   };
   writeAudit(db,{table:'drawings',rowId:drawingId,projectId,action:'BUILDER_REPLY',detail,createdAt:new Date().toISOString()});
   return true;
 }
 
-// Caller holds storage.serial(projectId, drawingId): status update and its audit row are written back to back
-// with nothing interleaved. They are not wrapped in one SQL savepoint because a round change also rewrites the
-// PCF JSON file, which a rollback could not undo.
+// Caller holds storage.serial(projectId, drawingId). Confirmed reopens also pass rollback hooks for PCF writes.
 export function completeBuilderReplyImport(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, info: BuilderApplyInfo, via: 'bulk' | 'pcf') {
   const prior = builderAudit(storage, projectId, drawingId, info);
   if (prior) return String(prior.status).endsWith('-> Reviewing') ? 'Reviewing' : `status ${prior.status}`;
   const before: any = storage.db.prepare('SELECT status FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(projectId, drawingId);
+  if (info.reopen) {
+    const cleared = clearRoundSignoffs(storage.db, projectId, drawingId);
+    transitionDrawingStatus(storage, realtime, projectId, drawingId, 'Reviewing', `Reopened for Builder additions (${info.exportId})`, undefined, info.hooks);
+    recordBuilderReplyImport(storage, projectId, drawingId, info, before.status, via, cleared);
+    afterCommit(info.hooks, () => realtime.projectChanged(projectId, drawingId, ['status', 'reviewTracker', 'currentRound', 'reviewDeadline']));
+    return 'Reviewing';
+  }
   const state = info.firstImport ? updateBuilderReplyPapcStatus(storage, realtime, projectId, drawingId, info.exportId) : `status unchanged (${before?.status || ''})`;
   recordBuilderReplyImport(storage, projectId, drawingId, info, String(before?.status || ''), via);
   return state;
@@ -175,9 +176,9 @@ export class PcfBuilderReplies {
         const tags = [...new Set<string>(this.storage.load(projectId, rec.drawing_id).data.comments.flatMap((c: any) => c.tags || []))];
         const changed = [...preview.automatic, ...preview.conflicts];
         const replies = new Set(changed.map((item: any) => `${item.commentId}:${item.roundId}`)).size;
-        const category = preview.repeatCategory || (preview.conflicts.length ? 'conflict' : preview.ownerTampered && replies ? 'owner-tampered' : replies ? 'clean' : 'unchanged');
+        const category = preview.repeatCategory || (preview.reopen ? 'reopen' : preview.conflicts.length ? 'conflict' : preview.ownerTampered && replies ? 'owner-tampered' : replies ? 'clean' : 'unchanged');
         const { replyClientId, replySeq, replyGeneratedAt, contentHash, changed: hasChanges } = preview.version;
-        const row = { id, fileName: file.name, drawingId: rec.drawing_id, drawingNo: rec.drawing_no, title: rec.title, tags, exportId: preview.exportId, round: roundToLetters(preview.round), newReplies: replies, automatic: preview.automatic.length, conflicts: preview.conflicts.length, noReply: preview.unanswered.map((x: any) => x.commentNumber).sort((a: number, b: number) => a - b), papcStatus: rec.papc_status, statusNote: replies && !preview.repeated && !preview.previouslyImported && isAwaitedBuilderExport(this.storage, projectId, rec.drawing_id, preview.exportId, rec.papc_status, rec.papc_round) ? 'will change to Reviewing' : `status unchanged (${rec.papc_status})`, category, previewToken: preview.previewToken, ownerTampered: preview.ownerTampered, reason: replyReason[preview.repeatCategory as keyof typeof replyReason] || '', htmlPath: path.basename(target), replyClientId, replySeq, contentHash, original: !hasChanges, time: replyGeneratedAt ?? file.lastModified, lastModified: file.lastModified };
+        const row = { id, fileName: file.name, drawingId: rec.drawing_id, drawingNo: rec.drawing_no, title: rec.title, tags, exportId: preview.exportId, round: roundToLetters(preview.round), newReplies: replies, newComments: changed.filter((item: any) => item.field === 'new-comment').length, newRounds: changed.filter((item: any) => item.field === 'new-round').length, notImported: preview.ignored.filter((item: any) => item.path.startsWith('comments.') && !item.reason.startsWith('Read-only')).length, automatic: preview.automatic.length, conflicts: preview.conflicts.length, noReply: preview.unanswered.map((x: any) => x.commentNumber).sort((a: number, b: number) => a - b), papcStatus: rec.papc_status, statusNote: preview.reopen ? 'Approval requires review' : replies && !preview.repeated && !preview.previouslyImported && isAwaitedBuilderExport(this.storage, projectId, rec.drawing_id, preview.exportId, rec.papc_status, rec.papc_round) ? 'will change to Reviewing' : `status unchanged (${rec.papc_status})`, category, previewToken: preview.previewToken, ownerTampered: preview.ownerTampered, reason: preview.reopen ? reopenWarning : replyReason[preview.repeatCategory as keyof typeof replyReason] || '', htmlPath: path.basename(target), replyClientId, replySeq, contentHash, original: !hasChanges, time: replyGeneratedAt ?? file.lastModified, lastModified: file.lastModified };
         rows.push(row);
         if (replyClientId && replySeq) {
           const key = preview.exportId + '|' + replyClientId;
@@ -216,7 +217,7 @@ export class PcfBuilderReplies {
       const key = r.exportId && r.contentHash ? r.exportId + '|' + r.contentHash : '';
       if (key && r.category !== 'superseded') { if (seen.has(key)) return false; seen.add(key); }
       // A reply the user skipped stays skipped; importing the file again brings it back.
-      if (!['conflict','owner-tampered'].includes(r.category)) return false;
+      if (!['conflict','owner-tampered','reopen'].includes(r.category)) return false;
       if (r.exportId && r.contentHash && this.exchange.builderRepeat(r.exportId, r)) return false;
       if (r.exportId && !r.contentHash) {
         // Manifests from before reply versioning have no content hash to query.
@@ -248,6 +249,11 @@ export class PcfBuilderReplies {
             row.category = fresh.repeatCategory; row.reason = replyReason[row.category as keyof typeof replyReason];
             results.push({ id, category: row.category, reason: row.reason }); return;
           }
+          if (fresh?.reopen) {
+            Object.assign(row, { category: 'reopen', reason: reopenWarning, statusNote: 'Approval requires review', conflicts: fresh.conflicts.length });
+            results.push({ id, category: row.category, reason: row.reason, status: row.statusNote, conflicts: row.conflicts });
+            return;
+          }
           if (fresh?.conflicts.length) { row.category = 'conflict'; row.conflicts = fresh.conflicts.length; row.previewToken = fresh.previewToken; results.push({ id, category: 'conflict', conflicts: fresh.conflicts.length }); return; }
           if (fresh && !fresh.automatic.length) { row.category = 'unchanged'; results.push({ id, category: 'unchanged' }); return; }
           row.applyingBatchId = attempt; saveRow(file, row);
@@ -274,7 +280,7 @@ export class PcfBuilderReplies {
     const file = path.join(this.dir(projectId, setId), 'manifest.json'), manifest = JSON.parse(readFileSync(file, 'utf8'));
     if (manifest.projectId !== projectId) throw Error('Import set does not belong to this project');
     const row = manifest.rows.find((r: any) => r.id === id);
-    if (!row || !['clean','conflict','owner-tampered','skipped'].includes(row.category)) throw Error('This reply cannot be skipped');
+    if (!row || !['clean','conflict','owner-tampered','reopen','skipped'].includes(row.category)) throw Error('This reply cannot be skipped');
     row.category = 'skipped'; writeManifest(file, manifest); return { id, category: 'skipped' };
   }
 }

@@ -153,6 +153,25 @@ try {
   const live = await (await hosted.request.get(origin + pcf + 'data')).json();
   assert.equal(live.data.comments[0].rounds[0].reply.text, 'Ready for return');
   assert.equal(live.data.comments[0].rounds[0].reply.images.length, 1);
+  // A later file can add a new point after approval. Bulk apply must leave the decision to the owner.
+  hub.db.prepare("UPDATE drawings SET status='Approved' WHERE id='dwg-001'").run();
+  await builder.locator('#add-btn').click();
+  await builder.locator('.comment:last-child .editor[data-side="reply"]').fill('New point after approval');
+  const thirdPath = path.join(temp, 'reply3.html');
+  await createReply(builder, thirdPath);
+  await hosted.getByRole('button', { name: 'New import', exact: true }).click();
+  await hosted.locator('input[accept*="application/zip"]').setInputFiles(thirdPath);
+  await hosted.getByRole('button', { name: 'Preview replies', exact: true }).click();
+  await hosted.getByRole('alert').filter({ hasText: 'new Builder items on approved drawings' }).waitFor();
+  assert.equal(await hosted.getByRole('button', { name: 'Apply all clean', exact: true }).isDisabled(), true);
+  const [review] = await Promise.all([
+    hosted.waitForEvent('popup'),
+    hosted.getByRole('button', { name: 'Review & reopen…' }).click()
+  ]);
+  await review.locator('#import-reopen-warning').waitFor();
+  await review.locator('#import-apply').click();
+  await hosted.getByText('Applied', { exact: true }).waitFor();
+  assert.equal(hub.db.prepare("SELECT status FROM drawings WHERE id='dwg-001'").get().status, 'Reviewing');
   assert.deepEqual(errors, []);
   console.log('Builder file://: profile restart restored text + image, newer embedded data won, discard removed draft, policy fallback worked, reply-02 won bulk preview/apply, pageerrors=0');
 } finally {

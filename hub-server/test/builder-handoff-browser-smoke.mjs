@@ -74,6 +74,22 @@ try {
       await page.locator('#import-apply').click();
       await page.waitForFunction(()=>!document.querySelector('#modal').open);
       assert.equal(await page.locator('.editor[data-side="reply"]').first().innerText(),'Handoff Builder reply');
+      // An approved drawing needs an explicit choice in the hosted preview, even for a clean new item.
+      hub.db.prepare("UPDATE drawings SET status='Approved' WHERE id=?").run(D);
+      data.comments.push({id:'shipyard-new',rounds:[{id:'shipyard-round',reply:{text:'New point',html:'New point',images:[]}}]});
+      const revised='<script id="pcf-data" type="application/json">'+JSON.stringify(data)+'</script>';
+      const review=await manager.request.post(origin+'/api/projects/'+P+'/builder-replies/preview',{headers:{Origin:origin},multipart:{files:{name:'new.html',mimeType:'text/html',buffer:Buffer.from(revised)}}});
+      const pending=await review.json();
+      assert.equal(pending.files[0].category,'reopen');
+      await page.goto(origin+'/pcf/'+P+'/'+D+'?builderReplySet='+pending.importSetId+'&builderReplyFile='+pending.files[0].id);
+      await page.locator('#import-reopen-warning').waitFor();
+      assert.match(await page.locator('#import-reopen-warning').innerText(),/New comments: 1/);
+      assert.equal(await page.locator('#import-apply').textContent(),'Confirm import and reopen');
+      assert.equal(hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(D).status,'Approved');
+      await page.locator('#import-apply').click();
+      await page.waitForFunction(()=>!document.querySelector('#modal').open);
+      assert.equal(hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(D).status,'Reviewing');
+      assert.equal(await page.locator('.editor[data-side="reply"]').last().innerText(),'New point');
       assert.deepEqual(errors,[]);
       console.log(mode+': evidence navigates as attachment without executing uploaded script; fetch/blob handoff opens preview and applies Builder reply');
     } finally {
