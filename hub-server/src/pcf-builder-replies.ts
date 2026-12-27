@@ -4,10 +4,9 @@ import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, rename
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import type { PcfStorage } from './pcf-storage.ts';
-import type { PcfExchange, BuilderApplyInfo } from './pcf-exchange.ts';
+import { isAwaitedBuilderExport, type PcfExchange, type BuilderApplyInfo } from './pcf-exchange.ts';
 import type { PcfRealtime } from './pcf-realtime.ts';
 import { parseHTML } from './pcf-storage.ts';
-import { roundNumber } from './pcf-model.ts';
 import { transitionDrawingStatus } from './drawing-status.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
 
@@ -42,14 +41,6 @@ function bulkReceipt(batchId: string, fileId: string) {
 
 // A historical Builder reply is valid correspondence, but it must not close
 // the waiting cycle of a different dispatch or advance the live drawing round.
-function isAwaitedBuilderExport(storage: PcfStorage, projectId: string, drawingId: string, exportId: string, status: string, currentRound: string) {
-  if (status !== 'Waiting Reply') return false;
-  const awaiting = storage.db.prepare(`SELECT e.export_id FROM pcf_exports e
-    WHERE e.project_id=? AND e.drawing_id=? AND e.round=? AND e.status='exported'
-    AND NOT EXISTS (SELECT 1 FROM pcf_complete_exports c WHERE c.export_id=e.export_id)
-    ORDER BY e.exported_at DESC,e.rowid DESC LIMIT 1`).get(projectId, drawingId, roundNumber(currentRound));
-  return awaiting?.export_id === exportId;
-}
 export function updateBuilderReplyPapcStatus(storage: PcfStorage, realtime: PcfRealtime, projectId: string, drawingId: string, exportId: string) {
   const row: any = storage.db.prepare('SELECT status,current_round FROM drawings WHERE project_id=? AND id=? AND COALESCE(_deleted,0)=0').get(projectId, drawingId);
   if (!row) throw Error('PAPC drawing no longer exists');
@@ -72,7 +63,7 @@ export function recordBuilderReplyImport(storage: PcfStorage, projectId: string,
   if (builderAudit(storage, projectId, drawingId, info)) return false;
   const row: any = db.prepare('SELECT custom_id,drawing_no,status FROM drawings WHERE project_id=? AND id=?').get(projectId, drawingId) || {};
   const exported: any = db.prepare('SELECT round FROM pcf_exports WHERE project_id=? AND export_id=?').get(projectId, info.exportId);
-  const replies = new Set((info.ops || []).filter((op: any) => op?.type === 'content.set' && op.side === 'reply').map((op: any) => op.roundId)).size;
+  const replies = new Set((info.ops || []).filter((op: any) => op?.type === 'builder.import' || (op?.type === 'content.set' && op.side === 'reply')).map((op: any) => op.roundId)).size;
   const statusAfter = String(row.status || statusBefore || '');
   const status = statusBefore !== statusAfter ? `${statusBefore} -> ${statusAfter}` : `unchanged (${statusAfter})`;
   const detail = {
@@ -177,7 +168,7 @@ export class PcfBuilderReplies {
         const replies = new Set(changed.map((item: any) => `${item.commentId}:${item.roundId}`)).size;
         const category = preview.repeatCategory || (preview.conflicts.length ? 'conflict' : preview.ownerTampered && replies ? 'owner-tampered' : replies ? 'clean' : 'unchanged');
         const { replyClientId, replySeq, replyGeneratedAt, contentHash, changed: hasChanges } = preview.version;
-        const row = { id, fileName: file.name, drawingId: rec.drawing_id, drawingNo: rec.drawing_no, title: rec.title, tags, exportId: preview.exportId, round: roundToLetters(preview.round), newReplies: replies, automatic: preview.automatic.length, conflicts: preview.conflicts.length, noReply: preview.unanswered.map((x: any) => x.commentNumber).sort((a: number, b: number) => a - b), papcStatus: rec.papc_status, statusNote: replies && !preview.repeated && !preview.previouslyImported && isAwaitedBuilderExport(this.storage, projectId, rec.drawing_id, preview.exportId, rec.papc_status, rec.papc_round) ? 'will change to Reviewing' : `status unchanged (${rec.papc_status})`, category, previewToken: preview.previewToken, ownerTampered: preview.ownerTampered, reason: replyReason[preview.repeatCategory as keyof typeof replyReason] || '', htmlPath: path.basename(target), replyClientId, replySeq, contentHash, original: !hasChanges, time: replyGeneratedAt ?? file.lastModified, lastModified: file.lastModified };
+        const row = { id, fileName: file.name, drawingId: rec.drawing_id, drawingNo: rec.drawing_no, title: rec.title, tags, exportId: preview.exportId, round: roundToLetters(preview.round), newReplies: replies, newComments: changed.filter((item: any) => item.field === 'new-comment').length, newRounds: changed.filter((item: any) => item.field === 'new-round').length, notImported: preview.ignored.filter((item: any) => item.path.startsWith('comments.') && !item.reason.startsWith('Read-only')).length, automatic: preview.automatic.length, conflicts: preview.conflicts.length, noReply: preview.unanswered.map((x: any) => x.commentNumber).sort((a: number, b: number) => a - b), papcStatus: rec.papc_status, statusNote: replies && !preview.repeated && !preview.previouslyImported && isAwaitedBuilderExport(this.storage, projectId, rec.drawing_id, preview.exportId, rec.papc_status, rec.papc_round) ? 'will change to Reviewing' : `status unchanged (${rec.papc_status})`, category, previewToken: preview.previewToken, ownerTampered: preview.ownerTampered, reason: replyReason[preview.repeatCategory as keyof typeof replyReason] || '', htmlPath: path.basename(target), replyClientId, replySeq, contentHash, original: !hasChanges, time: replyGeneratedAt ?? file.lastModified, lastModified: file.lastModified };
         rows.push(row);
         if (replyClientId && replySeq) {
           const key = preview.exportId + '|' + replyClientId;

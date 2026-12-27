@@ -701,6 +701,8 @@ test('kjx: model and multiplexed HTTP handlers cannot silently grow past policy 
   const src=path.join(process.cwd(),'hub-server/src');
   const model=await readFile(path.join(src,'pcf-model.ts'),'utf8');
   const implemented=new Set([...model.matchAll(/case '([a-zA-Z]+\.[a-zA-Z]+)'/g)].map(match=>match[1]));
+  // builder.import exists only for the reply exchange (ApplyOptions.builderImport), never for a client.
+  assert.ok(implemented.delete('builder.import'));
   assert.deepEqual(implemented,new Set(Object.keys(OP_CAPABILITIES)));
   const api=await readFile(path.join(src,'pcf-api.ts'),'utf8');
   const {PCF_POLICIES}=await import('../src/capabilities.ts');

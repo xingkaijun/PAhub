@@ -8,7 +8,7 @@ import { scriptJSON } from './pcf-html.ts';
 import { createZipAsync } from './zip.ts';
 import { currentTemplate, splitDataBlock } from './pcf-template.ts';
 import { comparableImages } from './pcf-images.ts';
-import { cleanContent, entity, applyOps, fail, safeId, cleanupLegacyImport, initData, type Actor, type PcfData, type Op } from './pcf-model.ts';
+import { cleanContent, entity, applyOps, fail, safeId, cleanupLegacyImport, initData, builderContentHash, roundNumber, type Actor, type PcfData, type Op } from './pcf-model.ts';
 import { validateJSON } from './pcf-schema.ts';
 import { completeData, completeExport, mergeComplete, restoreServerClocks } from './pcf-complete-merge.ts';
 import { roundToLetters } from '../../lib/rounds.ts';
@@ -41,8 +41,8 @@ export function externalData(source: PcfData): PcfData {
     schemaVersion: source.schemaVersion, appVersion: '2.6', documentId: source.documentId, updatedAt: source.updatedAt,
     project: { ...pick(source.project, ['name','planTitle','planNo','revision','approval','currentRound']), folder: '' },
     comments: source.comments.map((c: any) => ({ ...pick(c, ['id','number','page','tags','status','createdAt','updatedAt']),
-      ...Object.fromEntries(['closedBy','closedById'].filter(k => c[k] !== undefined).map(k => [k, structuredClone(c[k])])),
-      rounds: c.rounds.map((r: any) => ({ ...pick(r, ['id','number','initiator','responder','minHeight','createdAt','updatedAt']), ...Object.fromEntries(['initiatorId','responderId'].filter(k => r[k] !== undefined).map(k => [k, structuredClone(r[k])])), owner: cleanContent(r.owner), reply: cleanContent(r.reply) })) })),
+      ...Object.fromEntries(['closedBy','closedById','origin'].filter(k => c[k] !== undefined).map(k => [k, structuredClone(c[k])])),
+      rounds: c.rounds.map((r: any) => ({ ...pick(r, ['id','number','initiator','responder','minHeight','createdAt','updatedAt']), ...Object.fromEntries(['initiatorId','responderId','origin'].filter(k => r[k] !== undefined).map(k => [k, structuredClone(r[k])])), owner: cleanContent(r.owner), reply: cleanContent(r.reply) })) })),
     nextCommentNumber: source.nextCommentNumber, deleted: [], circulation: [], approvalHistory: [],
     roundRegister: source.roundRegister.map((r: any) => pick(r, ['id','round','revision','ownerRef','ownerDate','replyRef','replyDate'])),
     approvalControl: pick(source.approvalControl, ['lastOpen','source','reason']), settings: pick(source.settings, ['fontSize','autoSaveSeconds']),
@@ -77,6 +77,7 @@ function readonlyPart(data: PcfData, round: number) {
   const copy: any = { ...data };
   delete copy.updatedAt;
   const writable = new Set<string>(Array.isArray(copy.export?.writableRounds) ? copy.export.writableRounds : []);
+  const locked = new Set<string>(Array.isArray(copy.export?.lockedRounds) ? copy.export.lockedRounds : []);
   if (copy.export) {
     const exp: any = { ...copy.export };
     delete exp.ownerHmac;
@@ -92,7 +93,7 @@ function readonlyPart(data: PcfData, round: number) {
         commentCopy.rounds = commentCopy.rounds.map((r: any) => {
           const roundCopy: any = { ...r };
           delete roundCopy.updatedAt;
-          if (c.status === 'open' && (r.number === round || writable.has(r.id))) delete roundCopy.reply;
+          if (c.status === 'open' && !locked.has(r.id) && (r.number === round || writable.has(r.id))) delete roundCopy.reply;
           return roundCopy;
         });
       }
@@ -106,8 +107,59 @@ function ignoredDiff(base: any, returned: any, prefix = ''): string[] {
   if (!base || !returned || typeof base !== 'object' || typeof returned !== 'object') return [prefix];
   return [...new Set([...Object.keys(base), ...Object.keys(returned)])].flatMap(k => ignoredDiff(base[k], returned[k], prefix ? prefix + '.' + k : k)).slice(0, 500);
 }
+const MAX_BUILDER_COMMENTS = 50;
+type Addition = { isNew: boolean; commentId: string; roundId: string; number: number; page: string; responder: string; content: ReturnType<typeof cleanContent> };
+// Separates records the Builder added from the signed export content. Anything that does not follow
+// the rules (one comment round each, at most one follow-up round per open comment, a reply required)
+// is reported and dropped. Only whitelisted fields are read from the returned file.
+function splitAdditions(base: PcfData, returned: PcfData, round: number) {
+  const baseComments = new Map<string, any>(base.comments.map((c: any) => [c.id, c]));
+  const baseRoundIds = new Set<string>(base.comments.flatMap((c: any) => c.rounds.map((r: any) => r.id)));
+  const additions: Addition[] = [], ignored: Array<{ path: string; reason: string }> = [];
+  const text = (v: unknown) => typeof v === 'string' ? v.slice(0, 100) : '';
+  let created = 0;
+  const take = (commentId: string, r: any, isNew: boolean, number: number, page: unknown, path: string) => {
+    let content: ReturnType<typeof cleanContent>;
+    try { content = cleanContent(r.reply); } catch { ignored.push({ path, reason: 'Added record has invalid content' }); return; }
+    if (!hasReplyContent({ reply: content })) { ignored.push({ path, reason: 'Added record is empty' }); return; }
+    additions.push({ isNew, commentId, roundId: r.id, number, page: text(page), responder: text(r.responder), content });
+  };
+  const comments: any[] = [];
+  for (const c of returned.comments) {
+    const bc = baseComments.get(c.id);
+    if (!bc) {
+      const path = 'comments.' + c.id;
+      if (c.rounds.length !== 1 || baseRoundIds.has(c.rounds[0].id)) ignored.push({ path, reason: 'A new comment must have exactly one new round' });
+      else if (++created > MAX_BUILDER_COMMENTS) ignored.push({ path, reason: 'Too many new comments in one file' });
+      else take(c.id, c.rounds[0], true, round, c.page, path);
+      continue;
+    }
+    const own = new Set(bc.rounds.map((r: any) => r.id));
+    comments.push({ ...c, rounds: c.rounds.filter((r: any) => own.has(r.id)) });
+    const extra = c.rounds.filter((r: any) => !own.has(r.id));
+    if (!extra.length) continue;
+    const path = 'comments.' + c.id + '.rounds', last = bc.rounds.reduce((a: any, b: any) => !a || b.number > a.number ? b : a, null);
+    const answered = last && (replied(last) || replied(c.rounds.find((r: any) => r.id === last.id)));
+    if (extra.length > 1 || baseRoundIds.has(extra[0].id)) ignored.push({ path, reason: 'Only one new round per comment is accepted' });
+    else if (bc.status !== 'open') ignored.push({ path, reason: 'Comment was closed when exported' });
+    else if (!answered) ignored.push({ path, reason: 'The latest round has no reply yet' });
+    else take(c.id, extra[0], false, last.number < round ? round : last.number + 1, '', path);
+  }
+  return { stripped: { ...returned, comments }, additions, ignored };
+}
+// A Builder reply closes the waiting cycle only when it answers the newest open export of the current round.
+export function isAwaitedBuilderExport(storage: PcfStorage, projectId: string, drawingId: string, exportId: string, status: string, currentRound: string) {
+  if (status !== 'Waiting Reply') return false;
+  const awaiting = storage.db.prepare(`SELECT e.export_id FROM pcf_exports e
+    WHERE e.project_id=? AND e.drawing_id=? AND e.round=? AND e.status='exported'
+    AND NOT EXISTS (SELECT 1 FROM pcf_complete_exports c WHERE c.export_id=e.export_id)
+    ORDER BY e.exported_at DESC,e.rowid DESC LIMIT 1`).get(projectId, drawingId, roundNumber(currentRound));
+  return awaiting?.export_id === exportId;
+}
 export type UnansweredItem = { commentId: string; roundId: string; commentNumber: number; round: number };
-export type MergeItem = { id: string; commentId: string; roundId: string; commentNumber: number; field: 'body'|'images'|'deleted'; base: any; builder: any; server: any; reason: string };
+export type MergeItem = { id: string; commentId: string; roundId: string; commentNumber: number; field: 'body'|'images'|'deleted'|'new-comment'|'new-round'|'addition'; base: any; builder: any; server: any; reason: string;
+  // Builder-raised records only: the round to create, or the existing round that receives the text instead.
+  round?: number; page?: string; responder?: string; targetRoundId?: string };
 // What a Builder reply apply wrote, for callers that log or react to it (status, audit).
 export type BuilderApplyInfo = { exportId: string; batchId: string; receiptId: string; firstImport: boolean; ops: any[] };
 
@@ -192,7 +244,12 @@ export class PcfExchange {
     const external = externalData(data);
     this.storage.images.hydrateInPlace(p, external, imageCache);
     const writableRounds = unansweredPastRounds(external, round);
-    external.export = { exportId, documentId: data.documentId, baseRev: rev, round, exportedAt, mode: 'builder', ...(writableRounds.length ? { writableRounds } : {}) };
+    // Approved drawings take no new Builder comments. APR may only set the drawing status, so check both.
+    const status = this.storage.db.prepare('SELECT status FROM drawings WHERE project_id=? AND id=?').get(p, d)?.status;
+    const allowAdditions = data.project.approval !== 'Approved' && !(status === 'Approved' && data.project.approval !== 'Approved with comments');
+    // What the Builder raised earlier is history now; a follow-up goes into a new round.
+    const lockedRounds = external.comments.flatMap((c: any) => c.rounds.filter((r: any) => r.origin === 'builder' && replied(r)).map((r: any) => r.id));
+    external.export = { exportId, documentId: data.documentId, baseRev: rev, round, exportedAt, mode: 'builder', ...(writableRounds.length ? { writableRounds } : {}), ...(lockedRounds.length ? { lockedRounds } : {}), ...(allowAdditions ? { allowAdditions } : {}) };
     external.export.ownerHmac = this.mac(readonlyPart(external, round));
     // Remove the complete hosted adapter, not merely its live credential injection.
     const htmlBuffer = Buffer.from(standaloneHTML(external), 'utf8');
@@ -403,20 +460,24 @@ export class PcfExchange {
     const ids = new Set();
     for (const c of returned.comments) { safeId(c.id); if (ids.has(c.id) || !Array.isArray(c.rounds)) fail('Invalid or duplicate comment ID'); ids.add(c.id); for (const r of c.rounds) { safeId(r.id); if (ids.has(r.id)) fail('Duplicate round ID'); ids.add(r.id); } }
     const expected = this.mac(readonlyPart(base, round));
+    const split = base.export.allowAdditions ? splitAdditions(base, returned, round) : { stripped: returned, additions: [] as Addition[], ignored: [] };
+    const signed = split.stripped;
     if (!this.matches(base.export.ownerHmac, expected)) fail('Stored export baseline integrity check failed', 500);
-    const ownerTampered = !this.matches(returned.export.ownerHmac, expected) || !this.matches(this.mac(readonlyPart(returned, round)), expected);
-    const ignored = ignoredDiff(readonlyPart(base, round), readonlyPart(returned, round)).map(path => ({ path, reason: 'Read-only change ignored' }));
+    const ownerTampered = !this.matches(returned.export.ownerHmac, expected) || !this.matches(this.mac(readonlyPart(signed, round)), expected);
+    const ignored = ignoredDiff(readonlyPart(base, round), readonlyPart(signed, round)).map(path => ({ path, reason: 'Read-only change ignored' }));
+    ignored.push(...split.ignored);
     if (!this.matches(returned.export.ownerHmac, expected)) ignored.push({ path: 'export.ownerHmac', reason: 'Signature changed or missing' });
     const automatic: MergeItem[] = [], conflicts: MergeItem[] = [];
     // Signatures above are over the offline (inline) form both copies share. Business comparisons with the
     // stored document use the reference form, so an inline image equals the stored reference of the same bytes.
     const baseRefs = comparableImages(base), returnedRefs = comparableImages(returned);
     const writable = new Set<string>(Array.isArray(base.export?.writableRounds) ? base.export.writableRounds : []);
+    const locked = new Set<string>(Array.isArray(base.export?.lockedRounds) ? base.export.lockedRounds : []);
     const unanswered: UnansweredItem[] = [], replies: Array<[string, string, ReturnType<typeof cleanContent>]> = [];
     const returnedComments = new Map(returnedRefs.comments.map((c: any) => [c.id, new Map(c.rounds.map((r: any) => [r.id, r]))])) as Map<string, Map<string, any>>;
     let changed = false;
     for (const bc of baseRefs.comments) for (const br of bc.rounds) {
-      if (bc.status !== 'open' || (br.number !== round && !writable.has(br.id))) continue;
+      if (bc.status !== 'open' || locked.has(br.id) || (br.number !== round && !writable.has(br.id))) continue;
       const rr = returnedComments.get(bc.id)?.get(br.id);
       // Missing rows carry no edit: identify them by their baseline reply.
       const builder = cleanContent(rr ? rr.reply : br.reply);
@@ -435,6 +496,46 @@ export class PcfExchange {
         if (equal(b, mine) || equal(server, mine)) continue;
         const item: MergeItem = { id: br.id + ':' + field, commentId: bc.id, roundId: br.id, commentNumber: sc.number, field, base: b, builder: mine, server, reason: sc.status === 'closed' ? 'Server closed this comment; reopen it before accepting Builder' : 'Both sides changed this reply' };
         (equal(b, server) && sc.status === 'open' ? automatic : conflicts).push(item);
+      }
+    }
+    if (split.additions.length) {
+      const drawing: any = this.storage.db.prepare('SELECT status,current_round FROM drawings WHERE project_id=? AND id=?').get(p, d);
+      const awaited = isAwaitedBuilderExport(this.storage, p, d, record.export_id, drawing?.status, drawing?.current_round);
+      const server = comparableImages(live.data);
+      const serverIds = new Set<string>([...(live.data.hub?.tombstones || []).map((t: any) => t.id),
+        ...(live.data.deleted || []).flatMap((t: any) => [t.data?.id, ...(t.data?.rounds || []).map((r: any) => r.id)])]);
+      const usedIds = new Set<string>(server.comments.flatMap((c: any) => [c.id, ...c.rounds.map((r: any) => r.id)]));
+      for (const added of split.additions) {
+        const sc = server.comments.find((c: any) => c.id === added.commentId), sr = sc?.rounds.find((r: any) => r.id === added.roundId);
+        const mine = cleanContent((returnedRefs.comments.find((c: any) => c.id === added.commentId) as any).rounds.find((r: any) => r.id === added.roundId).reply);
+        replies.push([added.commentId, added.roundId, mine]); changed = true;
+        const path = 'comments.' + added.commentId;
+        const item: MergeItem = { id: added.roundId + ':add', commentId: added.commentId, roundId: added.roundId, commentNumber: sc?.number ?? 0, field: added.isNew ? 'new-comment' : 'new-round', round: added.number, page: added.page, responder: added.responder, base: null, builder: mine, server: null, reason: 'Raised by the Builder' };
+        const conflict = (reason: string) => conflicts.push({ ...item, reason });
+        if (sr) {
+          // Imported before from this export.
+          if (sr.origin !== 'builder') { ignored.push({ path, reason: 'Added record ID is already in use' }); continue; }
+          const current = cleanContent(sr.reply);
+          if (builderContentHash(current) === builderContentHash(mine)) continue;
+          item.field = 'addition'; item.server = current; item.reason = 'Builder changed this entry after it was imported';
+          if (sc.status === 'closed') conflict('Server closed this comment; reopen it before accepting Builder');
+          else if (builderContentHash(current) === sr.builderHash) automatic.push(item);
+          else conflict('Both sides changed this reply');
+        } else if (serverIds.has(added.roundId) || (added.isNew && (serverIds.has(added.commentId) || usedIds.has(added.commentId)))) {
+          ignored.push({ path, reason: 'Added record was deleted on the server or its ID is in use; it is not restored' });
+        } else if (usedIds.has(added.roundId)) {
+          ignored.push({ path, reason: 'Added record ID is already in use' });
+        } else if (!added.isNew && !sc) {
+          ignored.push({ path, reason: 'The server deleted this comment; the new round was not imported' });
+        } else {
+          const same = sc?.rounds.find((r: any) => r.number === added.number);
+          if (sc?.status === 'closed') conflict('Server closed this comment; reopen it before accepting Builder');
+          else if (same) { item.targetRoundId = same.id; item.server = cleanContent(same.reply); conflict('The server already has this round; choosing Builder writes into its reply'); }
+          else if (sc?.rounds.some((r: any) => r.number > added.number)) conflict('The server already has a later round');
+          else if (live.data.project.approval === 'Approved') conflict('The drawing has been approved since this export');
+          else if (added.number > live.data.project.currentRound && !awaited) conflict('This reply does not answer the pending export; accepting Builder advances the drawing round');
+          else automatic.push(item);
+        }
       }
     }
     const byId = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -595,8 +696,22 @@ export class PcfExchange {
         return [{ item, value: choice.choice === 'merge' ? choice.value : item.builder }];
       })];
       const live = this.storage.load(p, d), ops: Op[] = [], restored = new Set(), updates = new Map<string, any>(), repliedRounds = new Set<number>();
+      let advanceTo = 0;
       for (const { item, value } of selected) {
         let c = live.data.comments.find((c: any) => c.id === item.commentId), r = c?.rounds.find((r: any) => r.id === item.roundId);
+        if (['new-comment', 'new-round', 'addition'].includes(item.field)) {
+          if (c?.status === 'closed') fail('Reopen the server comment before accepting Builder', 409);
+          if (item.targetRoundId) {
+            ops.push({ type: 'content.set', commentId: item.commentId, roundId: item.targetRoundId, side: 'reply', value: cleanContent(value), baseRev: entity(live.data, 'round:' + item.targetRoundId + ':reply').rev });
+          } else {
+            ops.push({ type: 'builder.import', commentId: item.commentId, roundId: item.roundId, number: item.round, page: item.page, responder: item.responder, value: cleanContent(value) });
+            // Only an administrator's conflict decision can add a round beyond the drawing round
+            // without the status transition that normally advances it.
+            if (preview.conflicts.includes(item) && item.round > live.data.project.currentRound) advanceTo = Math.max(advanceTo, item.round);
+          }
+          repliedRounds.add(preview.round);
+          continue;
+        }
         if (item.field === 'deleted') {
           const t = live.data.deleted.find((t: any) => t.type === 'comment' ? t.data.id === item.commentId : t.parentId === item.commentId && t.data.id === item.roundId);
           if (!t) fail('Deleted record cannot be restored; choose Server or recover it separately', 409);
@@ -623,8 +738,14 @@ export class PcfExchange {
         if (live.data.roundRegister.find((x: any) => x.round === number)?.replyDate) continue;
         ops.push({ type: 'roundRegister.set', round: number, value: { replyDate }, baseRev: entity(live.data, 'register:' + number).rev });
       }
+      if (advanceTo) {
+        const drawing: any = this.storage.db.prepare('SELECT status,current_round FROM drawings WHERE project_id=? AND id=?').get(p, d);
+        // The awaited export still advances through Waiting Reply -> Reviewing after this apply.
+        if (!isAwaitedBuilderExport(this.storage, p, d, preview.exportId, drawing?.status, drawing?.current_round))
+          ops.push({ type: 'project.set', field: 'currentRound', value: advanceTo, baseRev: entity(live.data, 'project:currentRound').rev });
+      }
       const actor = { clientId: requestedBy.clientId, clientName: 'Builder import (' + preview.exportId + ')', ip: requestedBy.ip };
-      const check = applyOps(structuredClone(live.data), ops, actor, live.rev + 1);
+      const check = applyOps(structuredClone(live.data), ops, actor, live.rev + 1, undefined, { builderImport: true });
       if (check.conflicts.length) fail('Import cannot be applied atomically; preview again or restore/reopen the record first', 409);
       prepared = { hash: requestHash, exportId: preview.exportId, version: preview.version, actor, batchId, body: { baseRev: live.rev, batchId: receiptId, ops } };
       atomicWrite(file, JSON.stringify(prepared));
@@ -637,7 +758,7 @@ export class PcfExchange {
       // version on retry. If it already committed, only replay its actual receipt.
       if (category && !this.storage.hasOpsReceipt(p, d, receiptId)) rejectBuilderRepeat(category);
     }
-    const outcome = this.storage.opsBatch(p, d, prepared.body, prepared.actor);
+    const outcome = this.storage.opsBatch(p, d, prepared.body, prepared.actor, undefined, { builderImport: true });
     if (outcome.result.conflicts.length) fail('Server changed while recovering import; manual recovery required', 409);
     if (outcome.result.applied.length && afterApply) {
       // Recovery also runs this callback after an ops receipt replay. The audit

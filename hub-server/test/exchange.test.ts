@@ -58,11 +58,11 @@ test('Builder export/offline save and authenticated three-way import through ops
     const browser=offline(exported);let returnedHTML='';
     try {
       assert.deepEqual(browser.errors,[]);assert.match(browser.w.document.querySelector('#builder-notice')!.textContent!,/create and email the new HTML file/);
-      for(const selector of ['.editor[data-side="owner"]','.page-field','.tag-toggle','.person-input','.pcf-date','#panel-lock','#add-btn']){
+      for(const selector of ['.editor[data-side="owner"]','.page-field','.tag-toggle','.person-input','.pcf-date','#panel-lock']){
         const element:any=browser.w.document.querySelector(selector);assert.ok(element);assert.ok(element.disabled||element.getAttribute('contenteditable')==='false');
       }
       for(const code of ["state.comments[0].rounds[0].owner.text='BAD'","state.comments[0].tags.push('BAD')","state.comments.push({})","state.comments.length=0","state.comments[0].tags.length=7","state.project.planNo='BAD'","state.export.mode='owner'","state.comments[0].status='closed'","state.roundRegister[0].replyDate='2000-01-01'","Object.defineProperty(state.comments[0],'page',{value:'BAD'})"]){assert.throws(()=>browser.w.eval("'use strict';"+code),/read only|not extensible|Cannot|redefine/i);}
-      browser.w.eval('addComment();setCommentStatus(state.comments[0],"closed");');assert.equal(browser.w.eval('state.comments.length'),4);assert.equal(browser.w.eval('state.comments[0].status'),'open');
+      browser.w.eval('setCommentStatus(state.comments[0],"closed");');assert.equal(browser.w.eval('state.comments.length'),4);assert.equal(browser.w.eval('state.comments[0].status'),'open');
       const owner=browser.w.document.querySelector<HTMLElement>('.editor[data-side="owner"]')!;owner.setAttribute('contenteditable','true');owner.textContent='CONSOLE_BYPASS';owner.dispatchEvent(new browser.w.Event('input',{bubbles:true}));
       assert.equal(browser.w.eval('state.comments[0].rounds[0].owner.text'),'OWNER_SENTINEL_1');
       for(const [id,text]of [['r1','Builder first reply'],['r2','Builder second reply']]){const editor=browser.w.document.querySelector<HTMLElement>('.editor[data-rid="'+id+'"][data-side="reply"]')!;editor.textContent=text;editor.dispatchEvent(new browser.w.Event('input',{bubbles:true}));}

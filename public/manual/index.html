@@ -165,6 +165,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <tr><td>导入船厂回复（批量）、导入 JSON、Send All</td><td>不能</td><td>能</td><td>—</td></tr>
 <tr><td>新建项目、改项目设置</td><td>不能</td><td>能</td><td>—</td></tr>
 <tr><td>在本轮未关闭的意见下填回复、附图</td><td>—</td><td>—</td><td>能</td></tr>
+<tr><td>新增意见、给已有回复的意见加一轮（图纸未批准时）</td><td>—</td><td>—</td><td>能</td></tr>
 <tr><td>改船东意见、旧轮次内容</td><td>—</td><td>—</td><td>不能，只读；改了导回时也会被忽略</td></tr>
 </tbody></table></div>
 <ul>
@@ -519,6 +520,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <ol class="steps">
 <li><div><h3>打开文件</h3><p>把邮件里的 HTML 保存到电脑，双击用浏览器打开，推荐 Chrome 或 Edge，不需要联网。</p></div></li>
 <li><div><h3>写回复</h3><p>填写解锁的 Builder 栏，可贴图。草稿保存在当前浏览器，重新打开同一份附件可以继续。船东意见、图纸控制区和轮次登记不能更改。浏览器不能存草稿时，请经常生成回复文件。</p></div></li>
+<li><div><h3>需要时新增意见或轮次</h3><p>点 <b>+ Add comment</b> 提出新问题；在已有回复的 open 意见上点 <b>+ Round</b> 追加一轮跟进（每条意见每个文件一轮）。只写 Builder 栏，新增项标 “Raised by Builder”，发出前可以删除。新意见的编号是临时的，导回后由平台分配正式编号。已批准（Approved）的图纸不能新增。</p></div></li>
 <li><div><h3>生成并发送</h3><p>点击 <b>Create reply file</b>，把浏览器下载的 <code>_reply-01.html</code> 等新文件发回，多张可打成 ZIP。不要发回原邮件附件。Chrome / Edge 用户也可在保存菜单中选择 <b>Save into this file (Chrome/Edge)</b>。</p></div></li>
 </ol>
 <h3>船东：批量导回 Import Builder Replies（管理员）</h3>
@@ -529,6 +531,7 @@ pre.cmd{font-family:var(--mono);font-size:13px;line-height:1.6;background:#0f172
 <li><div><h3>点 Apply all clean</h3><p>导回没有冲突的文件。写入前会再预览，这期间别人改过的回复可能变成 Conflict。同一导出只有首次实际应用回复才会把 Waiting Reply 转回 Reviewing 并进入下一轮。每份应用了回复的文件在 Log 里记一条 Builder Reply。</p></div></li>
 <li><div><h3>处理冲突</h3><p>Conflict 行点 Resolve…，会打开那张图纸的 PCF 逐条处理；不想处理点 Skip。没处理的冲突、跳过的、船东内容被改的，下次打开窗口还会列出来。点 New import 重新开始。</p></div></li>
 </ol>
+<p>船厂新增的意见和轮次在列表的 New replies 列显示为 “+1 new comment / +1 new round”，和回复一起合并；业主在同一轮的业主栏回应。新增项和平台改动撞车时（例如业主已经开了同一轮，或图纸已批准）进 Conflict。显示 “not imported” 的项目（例如业主已删除），在图纸 PCF 里用 Import Builder Reply 打开该文件可看原因。</p>
 <figure class="shot"><img src="/manual/img/builder-4.jpg" loading="lazy" decoding="async" alt="批量导回预览"><figcaption>批量导回的预览结果</figcaption></figure>
 <div class="tablewrap"><table>
 <thead><tr><th>预览结果</th><th>意思</th><th>怎么办</th></tr></thead>

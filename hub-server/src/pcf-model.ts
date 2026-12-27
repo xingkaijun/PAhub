@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lettersToRound, roundToLetters } from '../../lib/rounds.ts';
 import { countOpen, reconcileApproval, roundCleanupPlan, pruneRounds, cleanupLegacyImport, nextCommentNumber } from './pcf-v26.ts';
 export { countOpen, reconcileApproval, roundCleanupPlan, pruneRounds, cleanupLegacyImport, nextCommentNumber } from './pcf-v26.ts';
@@ -94,7 +94,7 @@ export function summarize(op: Op) {
   const out: Record<string, unknown> = { type: op.type };
   const allowed: Record<string, string[]> = {
     'comment.add': ['id', 'roundIdNew'], 'round.add': ['commentId', 'id'],
-    'content.set': ['commentId', 'roundId', 'side'], 'comment.status': ['commentId'],
+    'content.set': ['commentId', 'roundId', 'side'], 'builder.import': ['commentId', 'roundId'], 'comment.status': ['commentId'],
     'comment.meta': ['commentId'], 'round.meta': ['commentId', 'roundId', 'field'],
     'project.set': ['field'], 'settings.set': ['field'], 'roundRegister.set': [], 'history.set': ['field'], 'rounds.addAll': ['number'],
     'record.delete': ['commentId', 'roundId', 'deleteId'], 'record.restore': ['deleteId'],
@@ -104,13 +104,19 @@ export function summarize(op: Op) {
   if (op.type === 'comment.meta' || op.type === 'roundRegister.set') out.fields = Object.keys(op.value || {});
   return out;
 }
-export function applyOps(d: PcfData, ops: Op[], actor: Actor, rev: number, requestActor?: RequestActor) {
+// Fingerprint of a Builder-authored reply as it was last imported, so a newer file from the same
+// export can update it silently only while nobody on the Hub has changed it.
+export const builderContentHash = (v: any): string => createHash('sha256')
+  .update(JSON.stringify([v.text, v.html, v.fill || '', v.images.map((im: any) => im.hash ?? im.data)])).digest('hex');
+// builderImport is set only by the reply exchange; the public ops routes never pass it.
+export type ApplyOptions = { builderImport?: boolean };
+export function applyOps(d: PcfData, ops: Op[], actor: Actor, rev: number, requestActor?: RequestActor, options: ApplyOptions = {}) {
   // kjx IDs are server-owned; legacy retains its existing invalid-field rejection.
   if (requestActor) ops = ops.filter(op => !(op?.type === 'round.meta' && ['initiatorId', 'responderId'].includes(op.field)));
   // Validate identifiers/field names before mutation; extra body properties never enter logs.
   for (const op of ops) {
-    if (!op || !['comment.add', 'round.add', 'content.set', 'comment.status', 'comment.meta', 'round.meta', 'project.set', 'settings.set', 'roundRegister.set', 'record.delete', 'record.restore', 'rounds.addAll', 'history.set'].includes(op.type)) fail('Unsupported op');
-    const required: Record<string, string[]> = { 'comment.add': ['id'], 'round.add': ['commentId', 'id'], 'content.set': ['commentId', 'roundId'], 'comment.status': ['commentId'], 'comment.meta': ['commentId'], 'round.meta': ['commentId', 'roundId'], 'record.delete': ['commentId'], 'record.restore': ['deleteId'] };
+    if (!op || !['comment.add', 'round.add', 'content.set', 'comment.status', 'comment.meta', 'round.meta', 'project.set', 'settings.set', 'roundRegister.set', 'record.delete', 'record.restore', 'rounds.addAll', 'history.set'].includes(op.type) && !(options.builderImport && op.type === 'builder.import')) fail('Unsupported op');
+    const required: Record<string, string[]> = { 'builder.import': ['commentId', 'roundId'], 'comment.add': ['id'], 'round.add': ['commentId', 'id'], 'content.set': ['commentId', 'roundId'], 'comment.status': ['commentId'], 'comment.meta': ['commentId'], 'round.meta': ['commentId', 'roundId'], 'record.delete': ['commentId'], 'record.restore': ['deleteId'] };
     for (const k of required[op.type] || []) safeId(op[k]);
     for (const k of ['id', 'commentId', 'roundId', 'roundIdNew', 'deleteId']) if (op[k] !== undefined) safeId(op[k]);
     if (op.type === 'project.set' && !projectFields.includes(op.field)) fail('Invalid project field');
@@ -136,10 +142,30 @@ export function applyOps(d: PcfData, ops: Op[], actor: Actor, rev: number, reque
       const value = op.type === 'content.set' ? r?.[op.side] : op.type === 'round.meta' ? r?.[op.field] : op.type === 'project.set' ? d.project[op.field] : op.type === 'settings.set' ? d.settings[op.field] : op.type === 'roundRegister.set' ? d.roundRegister.find((x: any) => x.round === op.round) : op.type === 'comment.status' ? c?.status : op.type === 'comment.meta' ? { page: c?.page, tags: c?.tags } : r || c || d.deleted.find((x: any) => x.id === op.deleteId);
       conflict('Entity changed', value); continue;
     }
-    if (op.commentId && !c) { conflict('Comment deleted or missing', null, entity(d, 'comment:' + op.commentId + ':record')); continue; }
-    if (op.roundId && !r) { conflict('Round deleted or missing', null, entity(d, 'round:' + op.roundId + ':record')); continue; }
+    if (op.commentId && !c && op.type !== 'builder.import') { conflict('Comment deleted or missing', null, entity(d, 'comment:' + op.commentId + ':record')); continue; }
+    if (op.roundId && !r && op.type !== 'builder.import') { conflict('Round deleted or missing', null, entity(d, 'round:' + op.roundId + ':record')); continue; }
     if (c?.status === 'closed' && !['comment.status', 'record.restore'].includes(op.type)) { conflict('Reopen this comment before editing', c.status, entity(d, 'comment:' + c.id + ':status')); continue; }
+    if (op.type === 'builder.import') {
+      // Creates or refreshes a comment/round raised by the Builder. It never moves the drawing round:
+      // the Waiting Reply -> Reviewing transition that follows the import does that.
+      const at = new Date().toISOString(), value = cleanContent(op.value);
+      if (!r) {
+        if (exists(op.roundId!) || (!c && (exists(op.commentId!) || op.commentId === op.roundId))) { conflict('ID already exists', null); continue; }
+        if (!Number.isSafeInteger(op.number) || op.number < 1 || op.number > 9999) fail('Invalid round');
+        if (c?.rounds.some((x: any) => x.number === op.number)) { conflict('Round number already used', null); continue; }
+        const previous = c?.rounds.at(-1);
+        if (!c) {
+          c = { id: op.commentId, number: d.nextCommentNumber++, page: String(op.page || '').slice(0, 100), tags: [], status: 'open', origin: 'builder', createdAt: at, updatedAt: at, rounds: [] };
+          d.comments.push(c);
+        }
+        // The Owner side stays empty; the previous Owner participant is kept so they can answer in this row.
+        r = { id: op.roundId, number: op.number, origin: 'builder', initiator: previous?.initiator || '', ...(previous?.initiatorId ? { initiatorId: previous.initiatorId } : {}), responder: String(op.responder || '').slice(0, 100), owner: blankContent(), reply: blankContent(), minHeight: 0, createdAt: at, updatedAt: at };
+        c.rounds.push(r); c.rounds.sort((a: any, b: any) => a.number - b.number); ensureRound(d, op.number);
+      } else if (r.origin !== 'builder') { conflict('Round was not raised by the Builder', null); continue; }
+      r.reply = value; r.replyRev = rev; r.builderHash = builderContentHash(value);
+    }
     switch (op.type) {
+      case 'builder.import': stamp('round:' + r.id + ':reply'); break;
       case 'comment.add': {
         const id = safeId(op.id), roundId = safeId(op.roundIdNew || randomUUID());
         if (exists(id) || exists(roundId) || id === roundId) { conflict('ID already exists', null); continue; }
