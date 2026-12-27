@@ -326,7 +326,7 @@ header.banner{padding:16px;gap:14px}
 @media print{.brand-logo{display:contents}.brand h1{text-transform:none}.brand h1 span{color:inherit}.brand p{display:none}}
 
 @media screen{
-.banner #save-btn{--banner-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.7%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M5%203h11l3%203v15H5zM8%203v6h8V3M8%2021v-8h8v8%22%2F%3E%3C%2Fsvg%3E")}
+.banner #save-btn,.banner #builder-save-in-place{--banner-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.7%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M5%203h11l3%203v15H5zM8%203v6h8V3M8%2021v-8h8v8%22%2F%3E%3C%2Fsvg%3E")}
 .banner #save-as-btn{--banner-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.7%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M11%204H5v17h14v-8M15%203l6%206M10%2014l2-5%206-6%203%203-6%206z%22%2F%3E%3C%2Fsvg%3E")}
 .banner #export-json-btn{--banner-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.7%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M8%203H6v7l-3%202%203%202v7h2M16%203h2v7l3%202-3%202v7h-2M12%207v10m-3-3%203%203%203-3%22%2F%3E%3C%2Fsvg%3E")}
 .banner #import-json-btn{--banner-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.7%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M8%203H6v7l-3%202%203%202v7h2M16%203h2v7l3%202-3%202v7h-2M12%2017V7m-3%203%203-3%203%203%22%2F%3E%3C%2Fsvg%3E")}
@@ -366,6 +366,10 @@ header.banner{padding:16px;gap:14px}
 .banner .banner-save-group{border-radius:999px;background:#f5fcf8;gap:0}
 .banner .banner-save-group>#save-btn{border-radius:999px 0 0 999px;padding:0 11px;box-shadow:none}
 .banner .banner-save-group>#save-menu-btn{border-radius:0 999px 999px 0;border-left:1px solid #176e652b;color:#176e65;width:28px;padding:0;gap:0}
+/* The id outranks the theme-wide button.primary:hover, which painted the label dark on dark. */
+.banner .banner-nav #save-btn.primary:hover{background:#dff4e9;color:#105a51;border-color:#dff4e9}
+/* Fit the longest entry instead of the narrow Save group. */
+.banner #save-menu-panel{width:max-content}
 .banner #save-menu-btn::before{display:none}
 .banner #save-menu-btn .menu-chevron{width:12px;height:12px;margin:0}
 .banner #save-menu-btn:hover{background:#dff4e9;border-color:#176e652b}
