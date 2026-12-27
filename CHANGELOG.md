@@ -2,6 +2,21 @@
 
 本文件记录 2026 年 11 月 9 日（北京时间）对 PAhub 做的一次代码审查和随后的 5 轮修改：每轮的目的、具体改动、接口和命令的变化、对使用者的影响、迁移步骤、测试结果和提交号。时间均为北京时间（UTC+8）。以后的更新请按同样的格式续写在最上面。
 
+## 导入导出问题修复
+
+- 批量导入船厂回复：导入清单逐份落盘，服务中途重启后重试显示“已应用”，不再显示“重复导入”。
+- 同一份回复重复上传后，待处理冲突只列一条（取最新一次上传）。
+- 后台 JSON 快照导入前先列出将被覆盖或删除的图纸并要求确认（新接口 `POST /api/admin/api/import/preview`，只读）；导入接口本身行为不变。只比较图纸和签核，不比较项目配置。
+- Bulk Load 自动忽略第一行表头。
+- Review Tracker、Daily Log 和 Send All 清单的 CSV 对公式开头的内容加 `'`。
+
+## Print Excel 页眉 logo 换成 PG logo
+
+- `pcf/template/PG-PCF-hub.html` 内嵌的 Excel 页眉图换成 `public/pg-logo.jpg`（裁掉白边，3:2，516×344），打印尺寸不变。
+- logo 只影响 PCF 的 Print Excel；原始的 v1.9 / v2.6 source 模板未改。
+- Print Excel 文件名改为 `项目名-图号-版本号-轮次.xlsx`；完整导出（Export Excel）用同样的名字加 `-Full`。缺项自动省略，保留中文。
+- 测试：`npm run hub:build`、`npm run hub:test`（556 通过）。
+
 ## 审查修复 R1–R8：发图事务与 100 张上限、轮次签核、快照恢复、并发保存、NBW 船期（2026-12-26）
 
 ### 目的

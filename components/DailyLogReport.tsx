@@ -5,6 +5,7 @@ import { describeAuditEntry } from '../lib/auditLogDescribe';
 import type { AuditEntry } from '../types';
 import { mergeNewest } from '../lib/audit-merge';
 import { actorLabel, actorOptions, filterActor, actorExport, spreadsheetCell } from '../lib/auditActors';
+import { csvCell } from '../lib/tracker-csv';
 import {
     Calendar,
     Download,
@@ -446,18 +447,12 @@ export const DailyLogReport: React.FC = () => {
     const handleExportCSV = () => {
         const csv = [
             ...(kjx ? [['Change Log:', `${startDate} ~ ${endDate}`], ['Project:', activeProject?.name || 'N/A'], ['Source:', logSource === 'server' ? 'Database writes' : 'Local snapshot'], ['Filters:', getFilterText()], ['Total Events:', String(dailyChanges.length)]].map(cells => cells.map(cell => '"' + spreadsheetCell(cell).replace(/"/g, '""') + '"').join(',')) : [
-                `"Change Log:","${startDate} ~ ${endDate}"`,
-                `"Project:","${activeProject?.name || 'N/A'}"`,
-                `"Source:","${logSource === 'server' ? 'Database writes' : 'Local snapshot'}"`,
-                `"Filters:","${getFilterText()}"`,
-                `"Total Events:","${dailyChanges.length}"`
+                ...[['Change Log:', `${startDate} ~ ${endDate}`], ['Project:', activeProject?.name || 'N/A'], ['Source:', logSource === 'server' ? 'Database writes' : 'Local snapshot'], ['Filters:', getFilterText()], ['Total Events:', String(dailyChanges.length)]].map(cells => cells.map(csvCell).join(','))
             ]),
             '',
             ...(kjx ? [actorExport<ChangeRow>(['Date', 'Time', 'ID', 'Drawing No', 'Title', 'Type', 'Detail', 'Note'], dailyChanges, c => [c.date, c.time, c.customId, c.drawingNo, c.drawingTitle, c.eventType, c.detail, c.note], true)] : [
                 'Date,Time,ID,Drawing No,Title,Type,Detail,Note',
-                ...dailyChanges.map(c =>
-                    `"${c.date}",${c.time},"${c.customId}","${c.drawingNo}","${c.drawingTitle}","${c.eventType}","${c.detail}","${c.note}"`
-                )
+                ...dailyChanges.map(c => [c.date, c.time, c.customId, c.drawingNo, c.drawingTitle, c.eventType, c.detail, c.note].map(csvCell).join(','))
             ])
         ].join('\n');
 

@@ -18,6 +18,8 @@ export interface BulkLoadResult {
   rows: BulkLoadRow[];
   /** 不满 4 列、被跳过的非空行（原文） */
   skipped: string[];
+  /** The first line was a column header and was ignored */
+  headerSkipped: boolean;
 }
 
 const unquote = (value: string): string => {
@@ -63,15 +65,27 @@ export function splitBulkLoadLine(line: string): string[] {
   return fields;
 }
 
+const HEADER_CELLS = [
+  /^(id|no\.?|custom\s*id|序号|编号)$/i,
+  /^(drawing\s*(no\.?|number)|dwg\.?\s*no\.?|code|图号|图纸编号)$/i,
+  /^(discipline|专业)$/i,
+  /^((drawing\s*)?(title|name)|图名|图纸名称|标题)$/i,
+];
+// At least three exact column names, so a real drawing row is never mistaken for a header.
+const isHeaderRow = (parts: string[]) => parts.filter((cell, i) => HEADER_CELLS[i]?.test(cell.trim())).length >= 3;
+
 export function parseBulkLoadText(input: string): BulkLoadResult {
   const rows: BulkLoadRow[] = [];
   const skipped: string[] = [];
+  let headerSkipped = false, first = true;
   for (const raw of input.split('\n')) {
     const line = raw.replace(/\r$/, '');
     if (!line.trim()) continue;
-    const parts = splitBulkLoadLine(line);
+    const parts = splitBulkLoadLine(line.replace(/^\uFEFF/, ''));
+    const isFirst = first; first = false;
+    if (isFirst && isHeaderRow(parts)) { headerSkipped = true; continue; }
     if (parts.length < 4) { skipped.push(line); continue; }
     rows.push({ customId: parts[0], drawingNo: parts[1], discipline: parts[2], title: parts[3] });
   }
-  return { rows, skipped };
+  return { rows, skipped, headerSkipped };
 }

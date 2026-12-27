@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -64,6 +64,28 @@ test('batch preview classifies clean, conflict, unmatched and ignores non-HTML; 
     assert.equal(applied.status, 200); assert.equal(applied.value.results.filter((x:any) => x.category === 'applied').length, 3);
     for (const id of ['dwg-001','dwg-002','dwg-003']) assert.equal((f.hub.db.prepare('SELECT status FROM drawings WHERE id=?').get(id) as any).status, 'Reviewing');
     assert.equal(f.hub.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action='STATUS' AND detail LIKE '%Builder import%' AND project_id='proj-test-001'").get()?.n, 3);
+  } finally { await f.cleanup(); }
+});
+
+test('uploading the same conflict twice lists it once; an apply interrupted before the manifest was saved resumes as applied', async () => {
+  const f = await fixture(); try {
+    const a = await f.record('dwg-001'), b = await f.record('dwg-002');
+    const live = (await (await fetch(f.origin + a.base + 'data', { headers: f.auth })).json()) as any;
+    await f.post(a.base + 'ops', { clientId: 'server', baseRev: live.rev, batchId: randomUUID(), ops: [{ type: 'content.set', commentId: a.commentId, roundId: a.roundId, side: 'reply', baseRev: 0, value: { ...blankContent(), text: 'server', html: 'server' } }] });
+    const conflict = { name: 'conflict.html', body: f.reply(a, 'builder') };
+    await f.preview([conflict]); const second = (await f.preview([conflict, conflict])).value;
+    const pending = await (await fetch(f.origin + '/api/projects/proj-test-001/builder-replies/pending', { headers: f.auth })).json() as any[];
+    assert.deepEqual(pending.map(row => row.importSetId), [second.importSetId]);
+    const set = (await f.preview([{ name: 'clean.html', body: f.reply(b, 'clean') }])).value;
+    const manifest = path.join(process.env.PAHUB_DATA_DIR!, 'pcf', 'proj-test-001', 'imports', set.importSetId, 'manifest.json');
+    const before = JSON.parse(await readFile(manifest, 'utf8'));
+    const batchId = randomUUID();
+    await f.apply(set.importSetId, [set.files[0].id], batchId);
+    // The hub stopped before the manifest recorded the result; the browser retries with a new batch ID.
+    before.rows[0].applyingBatchId = batchId; await writeFile(manifest, JSON.stringify(before));
+    const retry = await f.apply(set.importSetId, [set.files[0].id]);
+    assert.equal(retry.value.results[0].category, 'applied');
+    assert.equal(f.hub.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action='BUILDER_REPLY' AND row_id='dwg-002'").get()!.n, 1, 'not imported twice');
   } finally { await f.cleanup(); }
 });
 

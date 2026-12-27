@@ -1080,6 +1080,7 @@ export const DrawingList: React.FC = () => {
           />
           <div className="nbInline" style={{ justifyContent: 'space-between' }}>
             <span className="nbTag nbTag--accent">Parsed: {parsedBulk.rows.length} valid</span>
+            {parsedBulk.headerSkipped && <span className="nbTag">Header row ignored</span>}
             {parsedBulk.skipped.length > 0 && (
               <span className="statusBadge statusBadge--warn">
                 Skipped: {parsedBulk.skipped.length}

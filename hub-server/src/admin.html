@@ -693,6 +693,20 @@
         document.getElementById('content').innerHTML = '<p>Importing, please wait...</p>';
         const text = await file.text();
         const payload = JSON.parse(text);
+        const preview = await apiCall('/import/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        // PCF conflicts are rejected by the import itself; only ask when the import would actually proceed.
+        if (!preview.conflicts.length && preview.changes.length) {
+          const lines = preview.changes.slice(0, 20).map(c => `${c.action === 'delete' ? 'DELETE' : 'OVERWRITE'}  ${c.projectId} / ${c.customId || c.id}`);
+          if (preview.changes.length > 20) lines.push(`… and ${preview.changes.length - 20} more`);
+          if (!confirm(`${preview.changes.length} drawing(s) differ from this file. Changes made after the file was exported will be lost:\n\n${lines.join('\n')}\n\nImport anyway?`)) {
+            document.getElementById('content').innerHTML = '<p>Import cancelled. Nothing was changed.</p>';
+            return;
+          }
+        }
         const result = await apiCall('/import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

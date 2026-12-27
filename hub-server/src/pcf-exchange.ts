@@ -284,7 +284,7 @@ export class PcfExchange {
       }
       type Row = { drawingNo: string; title: string; round: number | string; approval: string; total: number | string; open: number | string; baseRev: number | string; exportId: string; file: string; status: string; reason: string; drawingId: string };
       const safeName = (value: unknown, fallback: string) => String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/g, '').trim() || fallback;
-      const csvCell = (value: unknown) => { const s = String(value ?? ''); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+      const csvCell = (value: unknown) => { const raw = String(value ?? ''), s = typeof value === 'string' && /^\s*[=+\-@]/.test(raw) && raw !== '-' ? "'" + raw : raw; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
       const stamp = new Date();
       const date = stamp.getFullYear() + String(stamp.getMonth() + 1).padStart(2, '0') + String(stamp.getDate()).padStart(2, '0');
       const columns = ['drawingNo','title','round','approval','total','open','baseRev','exportId','file','status','reason'] as const;

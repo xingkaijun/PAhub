@@ -72,6 +72,6 @@ export const ADMIN_POLICIES: RoutePolicy[] = [
   { method: 'POST', pattern: /^\/api\/admin\/auth$/, capability: 'admin.console', sample: '/api/admin/auth' },
   ...[
     ['GET', 'tables'], ['GET', 'tables/[^/]+/schema'], ['GET', 'tables/[^/]+'], ['POST', 'tables/[^/]+'],
-    ['PUT', 'tables/[^/]+/[^/]+'], ['DELETE', 'tables/[^/]+/[^/]+'], ['POST', 'sql'], ['GET', 'export'], ['POST', 'import'],
+    ['PUT', 'tables/[^/]+/[^/]+'], ['DELETE', 'tables/[^/]+/[^/]+'], ['POST', 'sql'], ['GET', 'export'], ['POST', 'import'], ['POST', 'import/preview'],
   ].map(([method, tail]) => ({ method, pattern: new RegExp('^/api/admin/api/' + tail + '$'), capability: 'admin.console' as const, sample: '/api/admin/api/' + tail.replaceAll('[^/]+', 'projects') })),
 ];
