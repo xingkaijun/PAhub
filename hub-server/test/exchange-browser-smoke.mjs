@@ -32,7 +32,7 @@ try {
   await builder.goto(pathToFileURL(exportedPath).href); await builder.locator('#builder-notice').waitFor();
   console.log('Offline snapshot:', await builder.locator('#builder-notice').innerText());
   assert.equal(await builder.locator('.editor[data-side="owner"]').first().getAttribute('contenteditable'), 'false');
-  assert.equal(await builder.locator('#add-btn').isDisabled(), true);
+  assert.equal(await builder.locator('#add-btn').isEnabled(), true);
   for (let i = 1; i <= 2; i++) await builder.locator('.editor[data-side="reply"]').nth(i - 1).fill('Builder Chrome reply ' + i);
   await builder.screenshot({ path: path.join(artifacts, 'builder-offline.png'), fullPage: true });
   const saveCopy = builder.locator('#builder-unsent #builder-save-copy');

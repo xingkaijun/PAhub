@@ -122,7 +122,7 @@ Send All 单批上限为 **100 张**（按勾选的 Ready 图纸总数计算，�
 
 ## 导出与导入船厂回复
 
-单张或 Send All 导出均生成可断网使用的船厂版 HTML。Owner、图纸属性和轮次锁定，只能填写当前轮次未关闭的意见及解锁的未答复历史意见。图纸未批准时，船厂还可以新增意见（每个文件最多 50 条），或在已有回复的 open 意见下加一轮跟进；新增内容只在船厂栏，导回时与回复一起合并，且不会让图纸轮次多跳一轮。
+单张或 Send All 导出均生成可断网使用的船厂版 HTML。Owner、图纸属性和轮次锁定，只能填写当前轮次未关闭的意见及解锁的未答复历史意见。包括已认可图纸在内，船厂可以新增意见（每个文件最多 50 条），或在已有回复的 open 意见下加一轮跟进；新增内容只在船厂栏，导回时与回复一起合并，且不会让图纸轮次多跳一轮。
 
 1. **打开**：把邮件里的 HTML 附件保存到本机，用浏览器打开。不需要联网或连接文件。
 2. **写回复**：填入 Builder 回复，可添加图片。同一浏览器会在本机保存草稿；重新打开同一份附件可继续。若看到 “This browser cannot save drafts”，请经常生成回复文件。草稿不等于回件。
@@ -134,7 +134,9 @@ PCF 页面还有两个整理工具：筛选栏的人员下拉（Owner 或 Builde
 
 批量预览会标明浏览器短标识和回复序号。同一浏览器对同一导出以最新版本为准；不同浏览器的回件分别参与三方合并。已导入的相同回复不会重复应用；旧版 HTML 仍可上传。看到 **No replies found — this may be the original attachment** 时，请向船厂索取生成的回件。预览同时列出仍无回复的意见；应用后登记尚未填写的轮次回复日期。
 
-同一个导出第一次应用回复时，若图纸是 Waiting Reply，才转为 Reviewing；同一导出的后续回复不再回写状态或推进轮次。每份实际合并了回复的文件在 Log 的 Server 视图记录一条 `BUILDER_REPLY`，重复导回或重试不重复记账。Copy、CSV 包含这些行，Export PDF 单列 “Builder Replies Imported”。
+如果图纸已认可（Approved，Approved with comments 除外），且回件包含有效的新意见或跟进轮次，批量列表会单独提示。**Apply all clean** 会跳过这些文件。点 **Review & reopen…** 查看详情并处理冲突，选择 **Confirm import and reopen** 后，图纸回到 Reviewing，PCF 回到 Under review，审查签署和 APR 清空。既有关闭意见保持关闭。仅有普通回复、重复回件或未接受任何新增项时，不会重新开启已认可图纸。
+
+待回复图纸首次导回当前发件时，从 Waiting Reply 转为 Reviewing 并进入下一轮。每份实际合并了回复的文件在 Log 的 Server 视图记录一条 `BUILDER_REPLY`，重复导回或重试不重复记账。Copy、CSV 包含这些行，Export PDF 单列 “Builder Replies Imported”。
 
 ## 备份与恢复
 

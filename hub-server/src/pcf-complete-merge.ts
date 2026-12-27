@@ -3,7 +3,7 @@ import { fail, type PcfData } from './pcf-model.ts';
 // Complete offline copies keep every business field, including circulation,
 // approval history, legacy deleted records and audit timestamps. Only Hub
 // internals are removed: entity clocks, receipts, client identifiers and IPs.
-const INTERNAL_KEYS = new Set(['clientId', 'clientIp', 'ip', 'receipts', 'ownerHmac']);
+const INTERNAL_KEYS = new Set(['clientId', 'clientIp', 'ip', 'receipts', 'ownerHmac', 'builderSource', 'builderHash', 'builderPage']);
 const CLOCK_KEYS = new Set(['rev', 'statusRev', 'metaRev', 'ownerRev', 'replyRev']);
 
 function stripInternals(value: any, top: boolean) {
