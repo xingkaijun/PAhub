@@ -12,7 +12,7 @@
 
 ## Print Excel 页眉 logo 换成 PG logo
 
-- `pcf/template/PG-PCF-hub.html` 内嵌的 Excel 页眉图换成 `public/pg-logo.jpg`（裁掉白边，3:2，516×344），打印尺寸不变。
+- `pcf/template/PG-PCF-hub.html` 内嵌的 Excel 页眉图换成 `public/pg-logo.jpg`（裁掉白边，3:2，516×344），显示尺寸 72×48pt（原 129×86pt 会压住表头）。
 - logo 只影响 PCF 的 Print Excel；原始的 v1.9 / v2.6 source 模板未改。
 - Print Excel 文件名改为 `项目名-图号-版本号-轮次.xlsx`；完整导出（Export Excel）用同样的名字加 `-Full`。缺项自动省略，保留中文。
 - 测试：`npm run hub:build`、`npm run hub:test`（556 通过）。
